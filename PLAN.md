@@ -1817,7 +1817,10 @@ Constraints the agent has to keep, found in the code (2026-11-25):
 5. **Durable state.** The agent stores each reconcile request with its revision, replays the last one
    at boot, and reports the applied revision in `inventory`.
 6. **Rollout.** A per-node setting `transport` (`ssh` or `agent`) picks the path; the default is `ssh`.
-   B09 moves one node at a time with no machine change; the SSH path goes after the last node.
+   B09 moves one node at a time with no machine change; the SSH path goes after the last node:
+   once every node is on the agent, a deploy removes the control plane's node key and its
+   `authorized_keys` line, after the agents are checked (#604). A node put back on SSH gets a
+   new key from the next deploy.
    The release archive ships `carrel-agent` with the other node programs (#565).
 
 Console streams, the gateway sync, the jump host sync and the off-site backup also use the

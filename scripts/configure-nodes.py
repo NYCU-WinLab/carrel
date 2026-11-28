@@ -66,6 +66,10 @@ Match User ca
     AuthorizedKeysCommandUser nobody
 """
 AUTHORIZED = Path("/root/.ssh/authorized_keys")
+# CT 100's key for node-agent.py over SSH. It exists only while a node uses
+# SSH: once every node uses the agent, the deploy removes it (#604).
+NODE_KEY = "/etc/carrel/node_key"
+NODE_IDENTITY = f"  IdentityFile {NODE_KEY}"
 COMMAND = 'restrict,command="/usr/local/lib/carrel/node-agent.py"'
 BEGIN, END = "# carrel nodes begin", "# carrel nodes end"
 
@@ -182,8 +186,9 @@ def authorized_line(key, exit_address):
 
 def merge_authorized(text, line, key):
     # Exactly one node-agent line: older ones go whatever their key or options.
+    # With no line (every node on the agent, #604) none is left.
     kept = [x for x in text.splitlines() if "/usr/local/lib/carrel/node-agent.py" not in x]
-    return "\n".join([*kept, line]) + "\n"
+    return "\n".join([*kept, *([line] if line else [])]) + "\n"
 
 
 def replace_file(path, text, mode):
@@ -869,7 +874,28 @@ def ksm_off(n, local):
         run("ssh", *peer(n), "root@" + n["address"], KSM_OFF)
 
 
-def ssh_config(existing, nodes):
+def node_identity(text, on):
+    """text with the node key offered in its "Host *" entry, or not (#604).
+
+    The key goes right after "Host *" (after its "User root"), never inside the
+    managed block, so it survives the next rewrite of that block."""
+    out, in_star, pending = [], False, False
+    for line in text.splitlines():
+        if pending and line != "  User root":
+            out.append(NODE_IDENTITY)
+            pending = False
+        if line.startswith("Host "):
+            in_star = line.split()[1:] == ["*"]
+            pending = in_star and on
+        elif in_star and line.strip() == NODE_IDENTITY.strip():
+            continue
+        out.append(line)
+    if pending:
+        out.append(NODE_IDENTITY)
+    return "\n".join(out) + "\n"
+
+
+def ssh_config(existing, nodes, node_key=True):
     block = [BEGIN]
     for n in nodes:
         block.append(f"Host {n['target']}")
@@ -883,7 +909,7 @@ def ssh_config(existing, nodes):
     if BEGIN in existing and END in existing:
         head, rest = existing.split(BEGIN, 1)
         tail = rest.split(END, 1)[1]
-        return head + "\n".join(block) + tail
+        return node_identity(head + "\n".join(block) + tail, node_key)
     # Older files carry a hand-written carrel-node block; the managed block replaces it.
     lines, skip = [], False
     for line in existing.splitlines():
@@ -892,16 +918,68 @@ def ssh_config(existing, nodes):
         if not skip:
             lines.append(line)
     if not lines:
-        lines = ["Host *", "  User root", "  IdentityFile /etc/carrel/node_key", "  IdentitiesOnly yes",
+        lines = ["Host *", "  User root", NODE_IDENTITY, "  IdentitiesOnly yes",
                  "  BatchMode yes", "  StrictHostKeyChecking yes", "  UserKnownHostsFile /etc/carrel/known_hosts",
                  "  ConnectTimeout 10"]
-    return "\n".join([*lines, *block]) + "\n"
+    return node_identity("\n".join([*lines, *block]) + "\n", node_key)
 
 
 def known_hosts(existing, entries):
     hosts = {host for host, _ in entries}
     kept = [x for x in existing.splitlines() if x and x.split()[0] not in hosts]
     return "\n".join([*kept, *(f"{host} {key}" for host, key in entries)]) + "\n"
+
+
+def has_node_key():
+    return ct("sh", "-c", f"test -f {NODE_KEY} && echo yes || true").strip() == "yes"
+
+
+def drop_key(container, script, key):
+    """Remove the forced-command line for key from a container's authorized_keys."""
+    current = run("pct", "exec", container, "--", "sh", "-c", "cat /root/.ssh/authorized_keys 2>/dev/null || true")
+    kept = [x for x in current.splitlines() if not (script in x and x.split()[-2:] == key.split())]
+    if len(kept) == len(current.splitlines()):
+        return
+    run("pct", "exec", container, "--", "sh", "-c",
+        "umask 077 && cat > /root/.ssh/authorized_keys.carrel-next"
+        " && mv /root/.ssh/authorized_keys.carrel-next /root/.ssh/authorized_keys",
+        input="\n".join(kept) + "\n")
+
+
+def retire_node_key():
+    """Remove CT 100's node key once every node uses the agent (#604).
+
+    install-control.py runs it last, after the control plane is healthy and
+    every agent has connected. Each step can run again: a run that stops
+    halfway finishes on the next deploy. Going back to SSH for a node makes
+    a new key on the next deploy."""
+    site = json.loads(SITE.read_text())
+    nodes = targets(site, socket.gethostname().split(".")[0])
+    agents = agent_nodes(site, nodes)
+    if [n for n in nodes if n["name"] not in agents]:
+        return {"node_key": "kept"}
+    if not has_node_key():
+        return {"node_key": "absent"}
+    key = " ".join(ct("cat", NODE_KEY + ".pub").split()[:2])
+    # 1. CT 100 stops offering it.
+    current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
+    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next"
+       " && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=node_identity(current, False))
+    # 2. The gateway and the jump host take the service key only, and answer with it.
+    drop_key("101", GATEWAY_SYNC, key)
+    infra = [GATEWAY]
+    if site.get("ssh_jump"):
+        drop_key("102", JUMP_SYNC, key)
+        infra.append(JUMP)
+    for host in infra:
+        if not json.loads(ct("ssh", "-F", "/etc/carrel/ssh_config", host["target"], input='{"op":"status"}')).get("ok"):
+            raise SystemExit(f"{host['name']} did not answer with the service key; the node key is kept")
+    # 3. The node-agent line in the cluster-wide authorized_keys.
+    if AUTHORIZED.exists():
+        replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text(), None, key), 0o600)
+    # 4. The key itself, last.
+    ct("rm", "-f", NODE_KEY, NODE_KEY + ".pub")
+    return {"node_key": "removed"}
 
 
 def main():
@@ -937,20 +1015,27 @@ def main():
             run("scp", "-q", *peer(n), "/usr/local/lib/carrel/carrel-agent", f"root@{n['address']}:/usr/local/lib/carrel/carrel-agent.carrel-next")
             run("ssh", *peer(n), "root@" + n["address"], "chmod 755 /usr/local/lib/carrel/carrel-agent.carrel-next"
                 " && mv /usr/local/lib/carrel/carrel-agent.carrel-next /usr/local/lib/carrel/carrel-agent")
-    # 2. One forced-command line in the cluster-wide authorized_keys.
-    ct("sh", "-c", 'mkdir -p /etc/carrel && { test -f /etc/carrel/node_key || ssh-keygen -q -t ed25519 -N "" -f /etc/carrel/node_key; }')
-    ct("sh", "-c", "id carrel >/dev/null 2>&1 && chown carrel:carrel /etc/carrel/node_key || true; chmod 600 /etc/carrel/node_key")
-    key = " ".join(ct("cat", "/etc/carrel/node_key.pub").split()[:2])
+    # 2. One forced-command line in the cluster-wide authorized_keys, while a
+    # node uses SSH. With every node on the agent a key that exists stays
+    # until --retire-node-key, after the agents are checked; none is made (#604).
+    ssh_nodes = [n for n in nodes if n["name"] not in agents]
+    key = None
+    if ssh_nodes or has_node_key():
+        ct("sh", "-c", f'mkdir -p /etc/carrel && {{ test -f {NODE_KEY} || ssh-keygen -q -t ed25519 -N "" -f {NODE_KEY}; }}')
+        ct("sh", "-c", f"id carrel >/dev/null 2>&1 && chown carrel:carrel {NODE_KEY} || true; chmod 600 {NODE_KEY}")
+        key = " ".join(ct("cat", NODE_KEY + ".pub").split()[:2])
     ct("sh", "-c", f'{{ test -f {SERVICE_KEY} || ssh-keygen -q -t ed25519 -N "" -C carrel-service -f {SERVICE_KEY}; }}')
     ct("sh", "-c", f"id carrel >/dev/null 2>&1 && chown carrel:carrel {SERVICE_KEY} || true; chmod 600 {SERVICE_KEY}")
     service = " ".join(ct("cat", SERVICE_KEY + ".pub").split()[:2])
-    replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text() if AUTHORIZED.exists() else "", authorized_line(key, me["address"]), key), 0o600)
+    replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text() if AUTHORIZED.exists() else "",
+                                              authorized_line(key, me["address"]) if key else None, key), 0o600)
     # The service key goes into ssh_config before CT 101 and CT 102 take it.
     current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
-    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, BACKUP]))
+    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, BACKUP], node_key=key is not None))
     # 3. The gateway's forced command in CT 101.
-    gateway_key = gateway(service, key)
-    jump_key = jump(service, key) if site.get("ssh_jump") else None
+    keys = [service, *([key] if key else [])]
+    gateway_key = gateway(*keys)
+    jump_key = jump(*keys) if site.get("ssh_jump") else None
     # 4. CT 100: targets, pinned host keys, the node list.
     entries = []
     for n in nodes:
@@ -980,6 +1065,11 @@ def main():
     # 5. Every adapter answers CT 100 with its own name; the gateway answers too.
     report = {}
     for n in nodes:
+        if key is None:
+            # No SSH path: every node is on the agent, which install-control.py
+            # checks once the control plane is up.
+            report[n["name"]] = "agent"
+            continue
         out = ct("ssh", "-F", "/etc/carrel/ssh_config", n["target"], input='{"op":"inventory"}')
         result = json.loads(out)
         if not result.get("ok") or result["result"].get("node") != n["name"]:
@@ -1022,6 +1112,8 @@ if __name__ == "__main__":
             report["plugins_error"] = str(e)
         print(json.dumps(report))
         sys.exit(1 if "plugins_error" in report else 0)
+    elif sys.argv[1:] == ["--retire-node-key"]:
+        print(json.dumps(retire_node_key()))
     elif sys.argv[1:2] == ["--agent-check"] and len(sys.argv) == 3:
         missing = peers_connected(int(sys.argv[2]))
         print(json.dumps({"not_connected": missing}))

@@ -1270,3 +1270,117 @@ def test_a_release_replaced_under_the_same_version_is_installed(tmp_path):
     assert result.returncode == 0, result.stderr
     assert (lib / "snap/1.0.0/plugin").read_bytes() == b"#!/bin/sh\necho fixed\n"
     assert "try-restart carrel-plugin-snap.service" in calls
+
+
+def test_ssh_config_offers_the_node_key_only_while_it_exists():
+    module = load("configure-nodes.py")
+    nodes = module.targets(SITE, "carrel01")
+    infra = [*nodes, module.GATEWAY, module.BACKUP]
+    legacy = "Host *\n  User root\n  IdentityFile /etc/carrel/node_key\n  IdentitiesOnly yes\nHost carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n"
+    with_key = module.ssh_config(legacy, infra)
+    assert with_key.count("  IdentityFile /etc/carrel/node_key\n") == 1
+    without = module.ssh_config(with_key, infra, node_key=False)
+    assert "node_key" not in without
+    assert "Host *\n  User root\n  IdentitiesOnly yes\n" in without
+    assert "Host carrel-gateway\n  HostName 10.200.0.2\n  IdentityFile /etc/carrel/service_key\n" in without
+    assert module.ssh_config(without, infra, node_key=False) == without
+    # A node back on SSH (#604 rollback): the key comes back in "Host *" only, once.
+    back = module.ssh_config(without, infra)
+    assert back.count("  IdentityFile /etc/carrel/node_key\n") == 1
+    assert back.split("Host carrel-node")[0].count("node_key") == 1
+    assert module.ssh_config(back, infra) == back
+    assert "node_key" not in module.ssh_config("", infra, node_key=False)
+
+
+def test_no_node_agent_line_once_every_node_uses_the_agent():
+    module = load("configure-nodes.py")
+    line = module.authorized_line(KEY, "192.168.19.101")
+    existing = "ssh-ed25519 ADMIN admin\n" + line + "\n"
+    assert module.merge_authorized(existing, None, KEY) == "ssh-ed25519 ADMIN admin\n"
+
+
+def retire_fakes(monkeypatch, tmp_path, site, has_key=True, gateway_ok=True):
+    module = load("configure-nodes.py")
+    monkeypatch.setattr(module.socket, "gethostname", lambda: "carrel01")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    module.SITE.write_text(json.dumps(site))
+    monkeypatch.setattr(module, "AUTHORIZED", tmp_path / "authorized_keys")
+    module.AUTHORIZED.write_text(
+        "ssh-ed25519 ADMIN admin\n" + module.authorized_line(KEY, "192.168.19.101") + "\n"
+    )
+    state = {
+        "key": has_key,
+        "ssh_config": "Host *\n  User root\n  IdentityFile /etc/carrel/node_key\n# carrel nodes begin\nHost carrel-gateway\n  HostName 10.200.0.2\n  IdentityFile /etc/carrel/service_key\n# carrel nodes end\n",
+        "101": f'from="10.200.0.3",restrict,command="{module.GATEWAY_SYNC}" ssh-ed25519 SERVICE\n'
+        f'from="10.200.0.3",restrict,command="{module.GATEWAY_SYNC}" {KEY}\n',
+        "102": f'from="10.200.0.3",restrict,command="{module.JUMP_SYNC}" ssh-ed25519 SERVICE\n'
+        f'from="10.200.0.3",restrict,command="{module.JUMP_SYNC}" {KEY}\n',
+    }
+    order = []
+
+    def ct(*args, input=None):
+        command = " ".join(args)
+        if command.startswith("sh -c test -f"):
+            return "yes\n" if state["key"] else ""
+        if args == ("cat", module.NODE_KEY + ".pub"):
+            return KEY + " root@ct100\n"
+        if "cat /etc/carrel/ssh_config" in command and input is None:
+            return state["ssh_config"]
+        if "ssh_config.next" in command:
+            order.append("ssh_config")
+            state["ssh_config"] = input
+            return ""
+        if args[:3] == ("ssh", "-F", "/etc/carrel/ssh_config"):
+            order.append("check " + args[3])
+            return json.dumps({"ok": gateway_ok})
+        if args[0] == "rm":
+            order.append("rm")
+            state["key"] = False
+            return ""
+        raise AssertionError(args)
+
+    def run(*args, input=None):
+        container = args[2]
+        if "cat /root/.ssh/authorized_keys" in args[-1]:
+            return state[container]
+        order.append("drop " + container)
+        state[container] = input
+        return ""
+
+    monkeypatch.setattr(module, "ct", ct)
+    monkeypatch.setattr(module, "run", run)
+    return module, state, order
+
+
+def test_retiring_the_node_key_removes_every_trace_in_order(monkeypatch, tmp_path):
+    site = {**SITE, "agent_nodes": ["carrel01", "carrel02", "carrel03", "carrel04"], "ssh_jump": True}
+    module, state, order = retire_fakes(monkeypatch, tmp_path, site)
+    assert module.retire_node_key() == {"node_key": "removed"}
+    assert order == ["ssh_config", "drop 101", "drop 102", "check carrel-gateway", "check carrel-jump", "rm"]
+    assert "node_key" not in state["ssh_config"]
+    assert KEY not in state["101"] and "ssh-ed25519 SERVICE" in state["101"]
+    assert KEY not in state["102"] and "ssh-ed25519 SERVICE" in state["102"]
+    assert module.AUTHORIZED.read_text() == "ssh-ed25519 ADMIN admin\n"
+    # A second run finds nothing to do.
+    assert module.retire_node_key() == {"node_key": "absent"}
+
+
+def test_the_node_key_stays_while_a_node_uses_ssh_or_the_gateway_fails(monkeypatch, tmp_path):
+    site = {**SITE, "agent_nodes": ["carrel01", "carrel02", "carrel03"]}
+    module, state, order = retire_fakes(monkeypatch, tmp_path, site)
+    assert module.retire_node_key() == {"node_key": "kept"} and order == []
+    site = {**SITE, "agent_nodes": ["carrel01", "carrel02", "carrel03", "carrel04"]}
+    module, state, order = retire_fakes(monkeypatch, tmp_path, site, gateway_ok=False)
+    with pytest.raises(SystemExit, match="node key is kept"):
+        module.retire_node_key()
+    assert "rm" not in order and state["key"]
+    assert KEY in module.AUTHORIZED.read_text()
+
+
+def test_a_deploy_retires_the_node_key_after_the_agents_and_a_rollback_does_not():
+    source = (ROOT / "scripts/install-control.py").read_text()
+    deploy = source.index("    agents(stage)\n")
+    assert source.index('"--retire-node-key"') > deploy
+    assert (
+        "--retire-node-key" not in source[source.index("def agents(") : source.index("def previous_stage(")]
+    )

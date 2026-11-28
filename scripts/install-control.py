@@ -514,6 +514,15 @@ def install(stage, version):
     # The node's agent starts or stops only now, against a healthy control
     # plane: a failed upgrade above never touched it.
     agents(stage)
+    # Last: with every node on the agent and every agent connected, the
+    # control plane's SSH key to the nodes goes (#604). A rollback runs the
+    # older release's configure-nodes.py, which makes a new one.
+    retired = subprocess.run(["python3", str(stage / "configure-nodes.py"), "--retire-node-key"], check=False,
+                             capture_output=True, text=True)
+    if retired.returncode:
+        raise SystemExit("The node key was not removed (" + (retired.stderr or "").strip()[-400:] + "). The control "
+                         "plane and the agents are up; deploy again to retry.")
+    print(retired.stdout.strip())
     for old in sorted(p for p in stage.parent.glob("go-upgrade-*") if p != stage)[: -(KEEP - 1)]:
         shutil.rmtree(old)
 
