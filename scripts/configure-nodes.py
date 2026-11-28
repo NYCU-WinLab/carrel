@@ -67,7 +67,9 @@ Match User ca
 """
 AUTHORIZED = Path("/root/.ssh/authorized_keys")
 # CT 100's key for node-agent.py over SSH. It exists only while a node uses
-# SSH: once every node uses the agent, the deploy removes it (#604).
+# SSH: once every node uses the agent, the deploy removes it (#604). The
+# IdentityFile line under "Host *" stays: ssh skips a missing file, and a
+# release from before #604 keeps that part of ssh_config as it finds it.
 NODE_KEY = "/etc/carrel/node_key"
 NODE_IDENTITY = f"  IdentityFile {NODE_KEY}"
 COMMAND = 'restrict,command="/usr/local/lib/carrel/node-agent.py"'
@@ -874,28 +876,7 @@ def ksm_off(n, local):
         run("ssh", *peer(n), "root@" + n["address"], KSM_OFF)
 
 
-def node_identity(text, on):
-    """text with the node key offered in its "Host *" entry, or not (#604).
-
-    The key goes right after "Host *" (after its "User root"), never inside the
-    managed block, so it survives the next rewrite of that block."""
-    out, in_star, pending = [], False, False
-    for line in text.splitlines():
-        if pending and line != "  User root":
-            out.append(NODE_IDENTITY)
-            pending = False
-        if line.startswith("Host "):
-            in_star = line.split()[1:] == ["*"]
-            pending = in_star and on
-        elif in_star and line.strip() == NODE_IDENTITY.strip():
-            continue
-        out.append(line)
-    if pending:
-        out.append(NODE_IDENTITY)
-    return "\n".join(out) + "\n"
-
-
-def ssh_config(existing, nodes, node_key=True):
+def ssh_config(existing, nodes):
     block = [BEGIN]
     for n in nodes:
         block.append(f"Host {n['target']}")
@@ -909,7 +890,7 @@ def ssh_config(existing, nodes, node_key=True):
     if BEGIN in existing and END in existing:
         head, rest = existing.split(BEGIN, 1)
         tail = rest.split(END, 1)[1]
-        return node_identity(head + "\n".join(block) + tail, node_key)
+        return head + "\n".join(block) + tail
     # Older files carry a hand-written carrel-node block; the managed block replaces it.
     lines, skip = [], False
     for line in existing.splitlines():
@@ -921,7 +902,7 @@ def ssh_config(existing, nodes, node_key=True):
         lines = ["Host *", "  User root", NODE_IDENTITY, "  IdentitiesOnly yes",
                  "  BatchMode yes", "  StrictHostKeyChecking yes", "  UserKnownHostsFile /etc/carrel/known_hosts",
                  "  ConnectTimeout 10"]
-    return node_identity("\n".join([*lines, *block]) + "\n", node_key)
+    return "\n".join([*lines, *block]) + "\n"
 
 
 def known_hosts(existing, entries):
@@ -937,7 +918,8 @@ def has_node_key():
 def drop_key(container, script, key):
     """Remove the forced-command line for key from a container's authorized_keys."""
     current = run("pct", "exec", container, "--", "sh", "-c", "cat /root/.ssh/authorized_keys 2>/dev/null || true")
-    kept = [x for x in current.splitlines() if not (script in x and x.split()[-2:] == key.split())]
+    blob = key.split()[1]
+    kept = [x for x in current.splitlines() if not (script in x and blob in x.split())]
     if len(kept) == len(current.splitlines()):
         return
     run("pct", "exec", container, "--", "sh", "-c",
@@ -950,30 +932,56 @@ def retire_node_key():
     """Remove CT 100's node key once every node uses the agent (#604).
 
     install-control.py runs it last, after the control plane is healthy and
-    every agent has connected. Each step can run again: a run that stops
-    halfway finishes on the next deploy. Going back to SSH for a node makes
-    a new key on the next deploy."""
+    every agent has connected. Nothing changes until the gateway and the jump
+    host answer with the service key alone. Each step can run again: a run that
+    stops halfway finishes on the next deploy. Going back to SSH for a node
+    makes a new key on the next deploy."""
     site = json.loads(SITE.read_text())
     nodes = targets(site, socket.gethostname().split(".")[0])
     agents = agent_nodes(site, nodes)
     if [n for n in nodes if n["name"] not in agents]:
         return {"node_key": "kept"}
+    # The running control plane, not only the site file: a node it still
+    # reaches over SSH keeps the key.
+    live = json.loads(ct("cat", "/etc/carrel/config.json")).get("nodes") or []
+    if sorted(n.get("name") for n in live) != sorted(n["name"] for n in nodes) or any(
+        n.get("transport") != "agent" for n in live
+    ):
+        return {"node_key": "kept"}
     if not has_node_key():
         return {"node_key": "absent"}
     key = " ".join(ct("cat", NODE_KEY + ".pub").split()[:2])
-    # 1. CT 100 stops offering it.
-    current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
-    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next"
-       " && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=node_identity(current, False))
-    # 2. The gateway and the jump host take the service key only, and answer with it.
+    infra = [GATEWAY, *([JUMP] if site.get("ssh_jump") else [])]
+
+    def answers(config):
+        for host in infra:
+            try:
+                ok = json.loads(ct("ssh", "-F", config, "-o", "ControlPath=none", host["target"],
+                                   input='{"op":"status"}')).get("ok")
+            except (SystemExit, ValueError, subprocess.CalledProcessError):
+                ok = False
+            if not ok:
+                return host["name"]
+        return None
+
+    # 1. The service key alone, through a copy of ssh_config without the node key.
+    probe = "/etc/carrel/ssh_config.retire"
+    current = ct("cat", "/etc/carrel/ssh_config")
+    without = "\n".join(x for x in current.splitlines() if x.strip() != f"IdentityFile {NODE_KEY}") + "\n"
+    ct("sh", "-c", f"umask 022 && cat > {probe}", input=without)
+    try:
+        failed = answers(probe)
+    finally:
+        ct("rm", "-f", probe)
+    if failed:
+        raise SystemExit(f"{failed} did not answer with the service key alone; the node key is kept")
+    # 2. The gateway and the jump host drop their node-key lines, and still answer.
     drop_key("101", GATEWAY_SYNC, key)
-    infra = [GATEWAY]
     if site.get("ssh_jump"):
         drop_key("102", JUMP_SYNC, key)
-        infra.append(JUMP)
-    for host in infra:
-        if not json.loads(ct("ssh", "-F", "/etc/carrel/ssh_config", host["target"], input='{"op":"status"}')).get("ok"):
-            raise SystemExit(f"{host['name']} did not answer with the service key; the node key is kept")
+    failed = answers("/etc/carrel/ssh_config")
+    if failed:
+        raise SystemExit(f"{failed} did not answer after its node-key line went; deploy again")
     # 3. The node-agent line in the cluster-wide authorized_keys.
     if AUTHORIZED.exists():
         replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text(), None, key), 0o600)
@@ -1031,7 +1039,7 @@ def main():
                                               authorized_line(key, me["address"]) if key else None, key), 0o600)
     # The service key goes into ssh_config before CT 101 and CT 102 take it.
     current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
-    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, BACKUP], node_key=key is not None))
+    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, BACKUP]))
     # 3. The gateway's forced command in CT 101.
     keys = [service, *([key] if key else [])]
     gateway_key = gateway(*keys)

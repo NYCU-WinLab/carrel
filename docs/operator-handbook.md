@@ -290,19 +290,24 @@ its transport, `config.json` loses the listener keys, and the agent stops after 
 check. The CA, the token and the certificate files stay, so moving back needs no new ones.
 
 The node key. While any node uses SSH, the deploy keeps `/etc/carrel/node_key` in CT 100, its
-`node-agent.py` line in the cluster-wide `authorized_keys`, its lines in CT 101 and CT 102, and the
-`IdentityFile` for it under `Host *` in `/etc/carrel/ssh_config`. Once every node is in
-`agent_nodes`, the deploy removes all 4, last: after the control plane is healthy and every agent
-has connected, and only once the gateway and the jump host answer with `service_key` alone
-(`configure-nodes.py --retire-node-key`, which prints `{"node_key": "removed"}`). From then on:
+`node-agent.py` line in the cluster-wide `authorized_keys`, and its lines in CT 101 and CT 102.
+Once every node is in `agent_nodes` and on the agent in `config.json`, the deploy removes them
+last, after the control plane is healthy and every agent has connected
+(`configure-nodes.py --retire-node-key`, which prints `{"node_key": "removed"}`). It changes
+nothing until the gateway and the jump host answer with `service_key` alone. The
+`IdentityFile /etc/carrel/node_key` line under `Host *` in `/etc/carrel/ssh_config` stays: ssh
+skips a missing file, and a release from before #604 needs the line when it makes a new key.
+
+Move the backup host to `service_key` first (above): the deploy does not check it. From then on:
 
 - A node whose agent is not polling has no console and no jobs until it polls again. Root SSH
   with your own key or a lab certificate is the way in.
 - `carrel -backup` without the running service saves no node files, and logs
   `backup_complete_without_nodes`.
-- To put a node back on SSH, remove it from `agent_nodes` and deploy: the deploy makes a new key and
-  writes the lines again before the control plane starts. A rollback does the same, through the
-  older release's `configure-nodes.py`.
+- To put a node back on SSH, remove it from `agent_nodes`, and from
+  `agent_identity.certificate_nodes` if it is there, in the same edit, and deploy: the deploy makes
+  a new key and writes the lines again before the control plane starts. A rollback, or a deploy of
+  a release from before #604, does the same.
 
 Consoles (`machine_console_url`) go through the agent too, once the agent says it can stream: its
 claims carry `capabilities: ["stream"]`, and `node_list` shows them under `agent`. The claim hands
