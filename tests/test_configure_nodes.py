@@ -887,7 +887,9 @@ def test_agent_identity_is_checked_before_anything_changes():
     no_identity = {k: v for k, v in SITE.items() if k != "agent_identity"}
     assert module.agent_identity(no_identity, nodes, agents) is None
     # The B09 site file's own identity passes the same checks.
-    assert module.agent_identity(SITE, nodes, set(SITE["agent_nodes"]))["certificate_nodes"] == []
+    assert module.agent_identity(SITE, nodes, set(SITE["agent_nodes"]))["certificate_nodes"] == sorted(
+        SITE["agent_nodes"]
+    )
     for bad, says in [
         ({**IDENTITY, "ca_url": "http://ca.winlab.tw"}, "https URL"),
         ({**IDENTITY, "ca_url": "https://ca.winlab.tw/x"}, "https URL"),
