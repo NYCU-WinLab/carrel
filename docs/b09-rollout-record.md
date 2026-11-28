@@ -577,8 +577,8 @@ name for CT 100 `config.json`).
    and no `agent_token_sha256` in `config.json`, logged `agent_connected` within 30 seconds and
    ran jobs. `node_list` shows `certificate_expires` for all 4 and no stale or lagging node.
 3. Probes from each node to `POST /sites/v1/agent/claim` with an empty body, so no job is
-   claimed: the token without a certificate got 403 on all 4; the certificate got 400 (signed in,
-   body refused).
+   claimed: the token without a certificate got 403 on all 4; on carrel04 the certificate got 400
+   (signed in, body refused). The other 3 show theirs by connecting and running jobs.
 
 Expiry drill on carrel04:
 
