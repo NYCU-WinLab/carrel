@@ -562,3 +562,34 @@ The same day, before the agents:
 
 `node_key` and its `authorized_keys` line stay until the agents sign in with step-ca certificates
 (#601) and the boot replay passes a reboot test (#603), so `agent_nodes` can still go back to SSH.
+
+## 15.17 Certificate sign-in for the node agents (0.19.0, 2026-11-28)
+
+All 4 agents sign in with their step-ca certificate only (PLAN 8.6, #601). Their tokens are
+refused. Each deploy was `deploy-go.py --release v0.19.0` after editing `certificate_nodes` in
+`/etc/carrel/site.json` on carrel01 (backup `site.json.bak-20261129-0609-601flip`, and the same
+name for CT 100 `config.json`).
+
+1. The agents were enrolled on 2026-11-26 with a one-time `carrel-agents` token. On 2026-11-28
+   at 22:06Z each logged `certificate_renewed` once, a third of the way through its 7 days, and
+   the new certificate (to 2026-12-05) was on disk.
+2. carrel04 first, then the other 3. After each deploy every listed node had `agent_certificate`
+   and no `agent_token_sha256` in `config.json`, logged `agent_connected` within 30 seconds and
+   ran jobs. `node_list` shows `certificate_expires` for all 4 and no stale or lagging node.
+3. Probes from each node to `POST /sites/v1/agent/claim` with an empty body, so no job is
+   claimed: the token without a certificate got 403 on all 4; the certificate got 400 (signed in,
+   body refused).
+
+Expiry drill on carrel04:
+
+| Step | Result |
+|---|---|
+| A 1 hour certificate for carrel04 with a throwaway key (the CA minimum), before expiry | 400, signed in |
+| The same certificate after it expired | 403 |
+| Re-enrol carrel04 by the handbook (one-time token on the operator machine, `-enroll` over root SSH, restart) | new key, `agent_connected` 30 seconds after the restart, `certificate_expires` 2026-12-05T23:15:58Z |
+
+The throwaway certificate and key were deleted from carrel04 after the drill.
+
+`node_key` and its `authorized_keys` line are still in place: consoles fall back to SSH while an
+agent is not polling, and `configure-nodes.py` checks inventory over SSH and writes the line again
+on every deploy. Removing them is #604.
