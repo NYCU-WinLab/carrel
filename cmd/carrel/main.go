@@ -169,7 +169,7 @@ func main() {
 	}
 	// Before any operation is recovered: the snapshot tools are the
 	// snapshot plugin's from this release on (#663).
-	if migrated, err := carrel.MigrateSnapshots(store); err != nil {
+	if migrated, err := carrel.MigrateSnapshots(store, cfg.HomeSite()); err != nil {
 		slog.Error("snapshot_migration_failed", "error", err)
 		fatal()
 	} else if migrated["moved"] != 0 || migrated["dropped"] != nil {

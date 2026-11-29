@@ -41,7 +41,7 @@ var snapshotPluginTools = []D{
 // A row under a name the ledger holds, alike in configuration and size, is
 // dropped and named in the result; one that differs stops it (#723). The plugin's tool and quota rows are written
 // on the first move only, so a later report's values are not undone.
-func MigrateSnapshots(s *Store) (result D, err error) {
+func MigrateSnapshots(s *Store, site string) (result D, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			result, err = nil, fmt.Errorf("snapshot migration: %v", r)
@@ -81,7 +81,7 @@ func MigrateSnapshots(s *Store) (result D, err error) {
 			}
 			rec := pluginObject{ID: id, Plugin: "snapshot", Kind: "snapshot", Name: snap.Name, VMID: snap.VMID, State: "ready",
 				Charge: map[string]float64{"snapshots": 1, "snapshot_gb": float64(snap.DiskGB)}, Holds: []string{"freeze", "migrate", "backfill"},
-				DiskGB: snap.DiskGB, OperationID: snap.OperationID, Configuration: snap.Configuration}
+				DiskGB: snap.DiskGB, OperationID: snap.OperationID, Configuration: snap.Configuration, Site: site}
 			tx.Put(pluginObjectRows, id, n, decode(string(encoded(rec))))
 			// Delete by the row key: a data id that differs would leave the
 			// core row behind and stop the next start.

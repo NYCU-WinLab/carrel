@@ -193,7 +193,7 @@ func snapshotScenario(g *goldenRun, fb *flakyBackend, b *fakeBackend) {
 	// without those rows the move goes through.
 	migrate := func(step string) {
 		g.p.Store.SiteRemove("migration", snapshotMigration)
-		result, err := MigrateSnapshots(g.p.Store)
+		result, err := MigrateSnapshots(g.p.Store, "")
 		g.lines = append(g.lines, fmt.Sprintf("%s migrate %s %v", step, normalize(encoded(result)), err))
 	}
 	migrate("l")

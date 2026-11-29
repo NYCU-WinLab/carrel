@@ -91,3 +91,10 @@ func (e *Execution) objectSite(o pluginObject) site {
 	}
 	return e.P.siteNamed(o.Site)
 }
+
+// HomeSite is the name of the config's first site.
+func (c Config) HomeSite() string { return (&Platform{Config: c}).home().Name }
+
+// recordSite is the site a plugin record belongs to: a record from before it
+// had a site reads as home (#1037).
+func recordSite(o pluginObject, home string) string { return or(o.Site, home) }
