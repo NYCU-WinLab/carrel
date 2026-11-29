@@ -41,7 +41,9 @@ var zonePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a
 // whatever needs it says so instead of calling the provider with no zone.
 func (e *Execution) siteZone() zoneAccess {
 	e.requireSiteNames()
-	return zoneAccess{Name: specialZone, ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken}
+	z := zoneAccess{Name: specialZone, ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken}
+	requireProviderKeys(z)
+	return z
 }
 
 // requireSiteNames refuses a name under the site's own domain on a site with
@@ -51,6 +53,17 @@ func (e *Execution) requireSiteNames() {
 	if e.P.Config.dnsOff() {
 		fail("unsupported", "This site does not support site_names: "+noDNSProvider,
 			D{"feature": "site_names", "site": e.P.siteName(), "sites_with_feature": []string{}, "recovery": "revise_request"})
+	}
+	requireProviderKeys(zoneAccess{ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken})
+}
+
+// requireProviderKeys is the last guard before a request leaves for the DNS
+// provider: a zone with no id or no token (one of the two keys set without
+// the other) sends nothing.
+func requireProviderKeys(z zoneAccess) {
+	if z.ID == "" || z.Token == "" {
+		fail("unsupported", "The DNS provider is half configured: set both cloudflare_zone and cloudflare_token, or neither",
+			D{"feature": "site_names", "sites_with_feature": []string{}, "recovery": "revise_request"})
 	}
 }
 

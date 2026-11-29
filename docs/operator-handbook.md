@@ -124,7 +124,10 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    turn a provider off on a site that has names under `domain`: remove those names first.
    Carrel keeps such names as they are, stops renewing their certificates and moving their
    records, adds no new one, and logs `site_names_paused` on every maintenance pass. A member
-   can still remove them, and carrel then leaves their DNS records for the operator. Once a
+   can still remove them, and carrel then leaves their DNS records for the operator. Such a
+   leftover record carries the comment `carrel:b09:grant:<id>` of the removed grant, so a later
+   grant of the same name meets it as foreign: delete the record at the provider before that
+   name is granted again, or approve the new grant with `adopt`. Once a
    kept certificate expires the gateway refuses every later configuration, as it does for any
    expired certificate (issue #1000).
 5. Workstation, with binaries built on the sandbox:

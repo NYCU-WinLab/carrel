@@ -143,6 +143,10 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 			r["app"] = without(app, "tenant_n", "vmid")
 			return r
 		}
+		publish := "Publish the port with domain_add when the app should answer on HTTPS."
+		if e.P.Config.dnsOff() {
+			publish = "This site has no DNS provider, so domain_add with sub is unavailable; publish a TCP port with a deployment_apply publication instead."
+		}
 		token := "cdt_" + random(32)
 		app["agent_token"] = digest(token)
 		hook := ""
@@ -156,7 +160,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 		r["agent_token"] = token
 		if pull {
 			r["webhook_url"] = e.P.appOrigin() + "/apps/v1/hooks/" + hook
-			r["next_steps"] = pullNextSteps(app)
+			r["next_steps"] = pullNextSteps(app, publish)
 			return r
 		}
 		r["workflow"] = e.appWorkflow(t, app)
@@ -165,7 +169,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 			"Run install on the machine over SSH with the agent token on its standard input, from the client: printf '%s\\n' <agent_token> | ssh <machine> <install, quoted for the remote shell>. The token then appears in no command line on the machine. Run by hand, install asks for the token instead. It needs sudo.",
 			"Commit workflow to " + str(r["workflow_path"]) + " on the linked branch and adjust the build step.",
 			"Write runtime secrets to /srv/apps/" + name + "/env on the machine; they never pass through carrel.",
-			"Publish the port with domain_add when the app should answer on HTTPS.",
+			publish,
 		}
 		return r
 	case "app_deploy", "app_rollback":

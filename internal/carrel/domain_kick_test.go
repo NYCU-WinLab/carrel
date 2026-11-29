@@ -19,7 +19,7 @@ func TestDomainRetriesWhenCertificateIsLate(t *testing.T) {
 		w.Write([]byte(`{"success":true,"result":[]}`))
 	}))
 	defer cf.Close()
-	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CertificateDir = cf.URL, "test", t.TempDir()
+	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CloudflareToken, p.Config.CertificateDir = cf.URL, "test", "test", t.TempDir()
 	// Origin issuance in the full pass must fail fast against the fake, never
 	// reach real Let's Encrypt while holding the certificate lock.
 	p.Config.ACMEDirectory = cf.URL

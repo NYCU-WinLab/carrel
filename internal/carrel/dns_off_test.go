@@ -191,7 +191,7 @@ func TestPreviewRefusedWithoutDNSProvider(t *testing.T) {
 	img := "ghcr.io/alice/hook@sha256:" + strings.Repeat("a", 64)
 	do(t, a, "POST", "/services/v1/deploy/alice/hook", "good", strings.NewReader(`{"image":"`+img+`"}`))
 	report(t, a, `{"revision":2,"services":[{"id":"t1-hook","current":"v2","versions":[{"version":"v2","state":"ready"}]}]}`)
-	p.Config.CloudflareZone = ""
+	p.Config.CloudflareZone, p.Config.CloudflareToken = "", ""
 	code, out := do(t, a, "POST", "/services/v1/deploy/alice/hook", "pr7", strings.NewReader(`{"image":"`+img+`"}`))
 	if code != 409 || obj(out["error"])["feature"] != "site_names" {
 		t.Fatalf("preview: %d %s", code, encoded(out))
@@ -264,5 +264,58 @@ func TestSiteNamesPausedAfterProviderRemoved(t *testing.T) {
 	r := app.Call(ctx, "domain_add", D{"machine": "web", "name": grant.Name, "target_port": 8080, "dry_run": true}, person("alice", false))
 	if failure := obj(r["error"]); failure["code"] != "unsupported" || failure["feature"] != "site_names" {
 		t.Fatalf("%s", encoded(r))
+	}
+}
+
+// The app_link hints do not point a member at a name the site cannot publish.
+func TestAppLinkHintsWithoutDNSProvider(t *testing.T) {
+	p, _ := dnsOffFixture(t)
+	p.Config.AppsDir = t.TempDir()
+	app := NewApp(p, nil)
+	for i, mode := range []string{"", "pull"} {
+		machine := "web" + mode
+		seedMachine(p, machine, 1001+i)
+		in := D{"machine": machine, "name": "site" + mode, "repo": "https://git.example.org/a/b.git", "start": "./run", "port": 8000}
+		if mode != "" {
+			in["mode"] = mode
+		} else {
+			in["repo"] = "alice/site"
+		}
+		r := app.Call(context.Background(), "app_link", in, person("alice", false))
+		assertOK(t, r)
+		if steps := string(encoded(r["next_steps"])); strings.Contains(steps, "Publish the port with domain_add") || !strings.Contains(steps, "no DNS provider") {
+			t.Fatalf("%q: %s", mode, steps)
+		}
+	}
+}
+
+// A site with one of the two provider keys sends nothing to the provider. The
+// guard where a name is planned and the backstop where the request leaves each
+// refuse alone, so each is tried with the other out of the way.
+func TestHalfConfiguredProviderSendsNothing(t *testing.T) {
+	for what, set := range map[string]func(*Config){
+		"zone only":  func(c *Config) { c.CloudflareZone = "zone" },
+		"token only": func(c *Config) { c.CloudflareToken = "token" },
+	} {
+		p, hits := dnsOffFixture(t)
+		set(&p.Config)
+		e := p.execution(context.Background())
+		tenant := D{"n": 1, "slug": "alice"}
+		for guard, call := range map[string]func(){
+			"checkName guard": func() { e.checkName(tenant, "exact", "video.winlab.tw", "", "") },
+			"siteZone":        func() { e.siteZone() },
+			"backstop": func() {
+				e.cfIn(zoneAccess{Name: specialZone, ID: p.Config.CloudflareZone, Token: p.Config.CloudflareToken}, "GET", "", nil)
+			},
+		} {
+			err := attempt(call)
+			if failure := obj(failureResult(err)["error"]); failure["code"] != "unsupported" {
+				t.Fatalf("%s, %s: %v", what, guard, err)
+			}
+		}
+		r := NewApp(p, nil).Call(context.Background(), "domain_request", D{"name": "video.winlab.tw", "reason": "a talk"}, person("alice", false))
+		if hits.Load() != 0 || obj(r["error"])["code"] != "unsupported" && obj(obj(r["operation"])["error"])["code"] != "unsupported" {
+			t.Fatalf("%s: %d provider calls, %s", what, hits.Load(), encoded(r))
+		}
 	}
 }

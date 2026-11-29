@@ -24,6 +24,7 @@ func (e *Execution) CF(method, path string, body any) D {
 
 // cfIn reads or writes a DNS record of zone z.
 func (e *Execution) cfIn(z zoneAccess, method, path string, body any) D {
+	requireProviderKeys(z)
 	return e.cloudflare(z.Token, method, "/zones/"+z.ID+"/dns_records"+path, body)
 }
 
