@@ -197,6 +197,8 @@ message Operation {
   // plugin_failed.
   string error_code = 9;
   // When failed: a JSON object of further facts, such as {"recovery":
-  // "revise_request"}. Its keys are added to the error carrel returns.
+  // "revise_request"}. Its keys are added to the error carrel returns. The key
+  // made_nothing: true on a failed create or delete says the plugin checked and
+  // changed nothing, so carrel drops the object record.
   string error_details = 10;
 }
