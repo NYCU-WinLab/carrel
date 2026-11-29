@@ -302,7 +302,7 @@ func (p *pve) start(ctx context.Context, r *run) (string, error) {
 		// them: without one PVE puts a container's every mount point on
 		// "local", which is not the guest storage and often cannot hold one.
 		form := url.Values{"vmid": {fmt.Sprint(r.VMID)}, "storage": {r.Target}}
-		// The guest joins the tenant pool: the token holds Pool.Allocate there only.
+		// The guest joins the tenant pool, when the env names one.
 		if p.pool != "" {
 			form.Set("pool", p.pool)
 		}

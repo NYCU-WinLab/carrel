@@ -67,10 +67,11 @@ ROLES = {
     "CarrelFreezeGuest": "Datastore.AllocateSpace",
     "CarrelFreezeNode": "Sys.Audit",
     "CarrelFreezeSDN": "SDN.Use",
-    "CarrelFreezePool": "Pool.Allocate",
 }
-# A restore names this pool, so PVE checks Pool.Allocate on it; the token gets
-# nothing on any other pool or on the infra guests outside it.
+# A thaw restores into this pool. PVE checks VM.Allocate on /vms/<vmid> or on
+# /pool/<pool> for a restore that names one, never Pool.Allocate, so the token
+# gets no grant on the pool here; the plugin sends the pool only when its env
+# names it, which this script writes after it makes sure the pool exists.
 POOL = "carrel-tenants"
 SDN_ZONES = ("tenants", "private")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
@@ -149,7 +150,7 @@ def pvesh_storages():
 
 
 def ensure_pool():
-    """Create the tenant pool when pvesh does not list it, so the ACL on it has a path."""
+    """Create the tenant pool when pvesh does not list it, so a restore naming it succeeds."""
     out = subprocess.run(["pvesh", "get", "/pools", "--output-format", "json"], text=True, capture_output=True,
                          check=True).stdout
     if not any(p.get("poolid") == POOL for p in json.loads(out or "[]")):
@@ -175,7 +176,6 @@ def acls(node, backup, guest):
         out[f"/storage/{guest}"] = "CarrelFreezeGuest"
     for zone in SDN_ZONES:
         out[f"/sdn/zones/{zone}"] = "CarrelFreezeSDN"
-    out[f"/pool/{POOL}"] = "CarrelFreezePool"
     return out
 
 

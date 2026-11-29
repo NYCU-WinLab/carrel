@@ -96,16 +96,18 @@ def paths(state):
 SDN = {
     "/sdn/zones/tenants": "CarrelFreezeSDN",
     "/sdn/zones/private": "CarrelFreezeSDN",
-    # A restore names the tenant pool (#984): Pool.Allocate on it and on no other pool.
-    "/pool/carrel-tenants": "CarrelFreezePool",
 }
 
 
 def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
     m, state, tmp = node
+    pools = []
+    monkeypatch.setattr(m, "ensure_pool", lambda: pools.append(m.POOL))
     run(m, monkeypatch, "--backup-storage", "pbs-qct-7", "--guest-storage", "rs822rp1")
     out = json.loads(capsys.readouterr().out)
     assert out["freeze_token"] == "created" and out["node"] == "pve"
+    # The pool exists before the env names it (#984).
+    assert pools == ["carrel-tenants"]
     assert "secret" not in json.dumps(out)
     assert state["roles"] == {
         "CarrelFreezeVM": "VM.Audit VM.Backup VM.Allocate VM.Config.Options",
@@ -113,8 +115,9 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
         "CarrelFreezeGuest": "Datastore.AllocateSpace",
         "CarrelFreezeNode": "Sys.Audit",
         "CarrelFreezeSDN": "SDN.Use",
-        "CarrelFreezePool": "Pool.Allocate",
     }
+    # No grant on /pool/...: PVE checks VM.Allocate, not Pool.Allocate, for a restore naming a pool,
+    # and Pool.Allocate would let the token edit the pool's members or delete it (#984).
     assert paths(state) == {
         **SDN,
         "/vms": "CarrelFreezeVM",

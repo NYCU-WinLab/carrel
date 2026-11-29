@@ -15,7 +15,7 @@
 //	CARREL_BACKUP_STORAGE the backup storage; with none the site cannot freeze
 //	CARREL_FREEZE_VERIFY_WAIT seconds to wait for a backup's verification, 1800 unless set
 //	CARREL_GUEST_STORAGE  the site's guest storage, where a thaw restores the disks
-//	CARREL_TENANT_POOL    the PVE pool a thaw restores the machine into, carrel-tenants unless set
+//	CARREL_TENANT_POOL    the PVE pool a thaw restores the machine into; with none a restore names no pool
 package freeze
 
 import (
@@ -40,9 +40,6 @@ import (
 
 // Version is set at build time.
 var Version = "0.0.0-dev"
-
-// defaultPool is the PVE pool of every tenant guest, unless CARREL_TENANT_POOL names another.
-const defaultPool = "carrel-tenants"
 
 // noStorage is the reason carrel gives for a site without backup storage.
 const noStorage = "The site has no backup storage (backup_storage) to freeze machines to"
@@ -675,11 +672,10 @@ func newServer() *server {
 			s.problem = err.Error()
 		}
 		if p != nil {
-			// The pool a restored guest joins, where the token holds Pool.Allocate (#984).
-			p.pool = defaultPool
-			if v := strings.TrimSpace(os.Getenv("CARREL_TENANT_POOL")); v != "" {
-				p.pool = v
-			}
+			// The pool a restored guest joins (#984). Only configure-freeze-plugin.py
+			// writes it, after it creates the pool: naming a pool PVE does not have
+			// fails every restore, so a site that never ran the script sends none.
+			p.pool = strings.TrimSpace(os.Getenv("CARREL_TENANT_POOL"))
 		}
 		s.pve = p
 	}

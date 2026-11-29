@@ -48,7 +48,7 @@ The plugin reads its own environment, never the control plane config:
 | `CARREL_PVE_CA` | `/etc/carrel/plugins/freeze-ca.pem` unless set |
 | `CARREL_BACKUP_STORAGE` | the backup storage to freeze to |
 | `CARREL_GUEST_STORAGE` | the site's guest storage (the node agent's `storage`), where a thaw restores the disks |
-| `CARREL_TENANT_POOL` | the PVE pool a thaw restores the machine into, `carrel-tenants` unless set; the token holds `Pool.Allocate` on `/pool/<pool>` only |
+| `CARREL_TENANT_POOL` | the PVE pool a thaw restores the machine into; `configure-freeze-plugin.py` creates `carrel-tenants` and writes it. Unset, a restore names no pool. PVE checks `VM.Allocate` on `/vms/<vmid>` or `/pool/<pool>` for it |
 | `CARREL_SITE` | this carrel site's name, the site file's `site` (such as `b09`); every backup note names it |
 | `CARREL_FREEZE_VERIFY_WAIT` | seconds to wait for a backup's verification, 0 to 3600, `1800` unless set |
 
