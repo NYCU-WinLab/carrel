@@ -258,6 +258,10 @@ func (e *Execution) SweepBackups() D {
 	for _, f := range frozenRows(e.S) {
 		keep = append(keep, str(f["backup_note"]))
 		volids = append(volids, str(f["backup_volid"]))
+		// A freeze whose result named no backup: its run keys find it.
+		for _, k := range arr(f["freeze_runs"]) {
+			keys = append(keys, str(k))
+		}
 		if b := obj(f["freeze_backup"]); len(b) > 0 {
 			keep = append(keep, str(b["note"]))
 			volids = append(volids, str(b["volid"]))
@@ -377,6 +381,10 @@ func (e *Execution) PerformFreeze() {
 	// the result looks like, or the backup would be the only trace of it.
 	if !backupVolume.MatchString(str(backup["volid"])) || num(backup["size"]) <= 0 || backup["verification"] != "ok" || str(backup["note"]) == "" {
 		slog.Error("freeze_result_unexpected", "vmid", m["vmid"], "result", r)
+		// The result names no backup the record could carry, so the record
+		// keeps the run key: the sweep keeps the backup by it, and an admin
+		// finds the record by backup_unexpected.
+		plan["unexpected"] = true
 	}
 	e.P.writer.Lock()
 	defer e.P.writer.Unlock()
@@ -406,6 +414,10 @@ func (e *Execution) FinishFreeze(t D) D {
 		// (freeze_backup): it may hold a disk the new backup lacks. The run
 		// keys go, as the record names this run's backup.
 		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"]})
+		if boolean(plan["unexpected"]) {
+			frozen["backup_unexpected"] = true
+			frozen["freeze_runs"] = m["freeze_runs"]
+		}
 		e.Transaction(func(tx *Execution) {
 			putFrozen(tx.S, n, frozen)
 			m["state"] = "deleting"

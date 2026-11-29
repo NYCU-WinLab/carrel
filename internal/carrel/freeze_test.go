@@ -1168,6 +1168,37 @@ func TestARefreezeKeepsTheBackupAnEarlierRunKept(t *testing.T) {
 	}
 }
 
+// A freeze result that names no backup still writes the record, which keeps
+// the run key so the sweep keeps the backup, and is marked for an admin.
+func TestAMalformedFreezeResultKeepsTheRunKey(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "freeze" {
+			return D{"volid": "pbs:backup/vm/10100/x", "size": 1 << 30, "verification": "ok"}, nil
+		}
+		return inner(r, target)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if f == nil || f["backup_unexpected"] != true || len(arr(f["freeze_runs"])) == 0 {
+		t.Fatalf("record %s", encoded(f))
+	}
+	var sweep D
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			sweep = r
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	awaitState(t, p, opOf(run), "succeeded")
+	if !contains(arr(sweep["keep_keys"]), str(arr(f["freeze_runs"])[0])) {
+		t.Fatalf("keep_keys %v", sweep["keep_keys"])
+	}
+}
+
 // Just after a start no node has reported the freeze plugin yet: a freeze
 // waits for one rather than fail as unsupported, which no retry resumes.
 func TestAFreezeWaitsForTheAgentsAfterAStart(t *testing.T) {
