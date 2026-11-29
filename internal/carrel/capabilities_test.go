@@ -11,7 +11,7 @@ import (
 func TestSiteFeaturesGateTools(t *testing.T) {
 	p, _, _ := originFixture(t)
 	p.Config.Site = "b09"
-	p.Config.BackupStorage, p.Config.Fetch, p.Config.ServiceHosts = "", false, nil
+	p.Config.Fetch, p.Config.ServiceHosts = false, nil
 	p.Config.Nodes = p.Config.Nodes[:1]
 	e := p.execution(context.Background())
 	member := person("alice", false)
@@ -41,7 +41,8 @@ func TestSiteFeaturesGateTools(t *testing.T) {
 		t.Fatalf("member node_drain: %v", r)
 	}
 	// With the features configured, the gate lets the tools through.
-	p.Config.BackupStorage, p.Config.Fetch = "pbs", true
+	p.Config.Fetch = true
+	reportFreeze(p)
 	for _, tool := range []string{"machine_freeze", "iso_import"} {
 		if r := attempt(func() { p.requireFeature(tool) }); r != nil {
 			t.Fatalf("%s: %v", tool, r)

@@ -101,6 +101,12 @@ func (r *recorder) Call(ctx context.Context, req D, target string) (any, error) 
 		defer r.mu.Unlock()
 		return D{"certificates": clone(r.served)}, nil
 	}
+	if isFreezeJob(req) {
+		r.mu.Lock()
+		r.sent = append(r.sent, target+" "+normalize(encoded(req)))
+		r.mu.Unlock()
+		return freezeShim(req, func(l D) (any, error) { return r.Call(ctx, merge(l, D{"shim": true}), target) })
+	}
 	r.mu.Lock()
 	if req["op"] == "sync" && target == "carrel-gateway" {
 		r.served = D{}
@@ -108,7 +114,9 @@ func (r *recorder) Call(ctx context.Context, req D, target string) (any, error) 
 			r.served[name] = fingerprint(obj(pair)["fullchain"])
 		}
 	}
-	r.sent = append(r.sent, target+" "+normalize(encoded(req)))
+	if !boolean(req["shim"]) {
+		r.sent = append(r.sent, target+" "+normalize(encoded(req)))
+	}
 	r.mu.Unlock()
 	m := obj(req["machine"])
 	switch req["op"] {
@@ -579,7 +587,7 @@ func goldenScenario(g *goldenRun) {
 	call("keys", "ssh_key_remove", D{"id": added["id"]}, alice)
 	// Freeze and thaw (issue #190).
 	call("freeze", "machine_freeze", D{"machine": "box", "confirm": "box"}, alice)
-	g.p.Config.BackupStorage = "pbs"
+	reportFreeze(g.p)
 	call("freeze", "machine_freeze", D{"machine": "box", "confirm": "box"}, alice)
 	call("freeze", "machine_power", D{"machine": "box", "action": "shutdown"}, alice)
 	call("freeze", "machine_freeze", D{"machine": "box", "confirm": "wrong"}, alice)

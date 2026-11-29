@@ -16,7 +16,7 @@ import (
 func freezeSite(t *testing.T) (*Platform, *fakeBackend, *[]string) {
 	t.Helper()
 	p, b := fixture(t)
-	p.Config.BackupStorage = "pbs"
+	reportFreeze(p)
 	seen := &[]string{}
 	b.call = func(r D, target string) (any, error) {
 		op := str(r["op"])
@@ -104,7 +104,9 @@ func TestFreezeRefusals(t *testing.T) {
 			m["state"] = "imported_unverified"
 			p.Store.Put("machines", 10100, 1, m)
 		}, "conflict", "not normalized"},
-		{"no backup storage", func(p *Platform, b *fakeBackend) { p.Config.BackupStorage = "" }, "unsupported", "no backup storage"},
+		{"no backup storage", func(p *Platform, b *fakeBackend) {
+			p.Hub.Hello("carrel01", "s", AgentProtocol, "test", []PluginInfo{{Name: "freeze", Reason: "no backup storage"}})
+		}, "unsupported", "no backup storage"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, b, seen := freezeSite(t)
