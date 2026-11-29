@@ -2943,3 +2943,26 @@ def test_storage_usage_on_a_thin_pool_is_unmeasured(monkeypatch, tmp_path, capsy
     out = json.loads(capsys.readouterr().out)["result"]
     assert [s["tenant_n"] for s in out] == [1, 2]
     assert all(s["available"] is False and s["accounting"] == "lvmthin_unmeasured" for s in out)
+
+
+def test_thin_snapshots_come_from_lvs(monkeypatch):
+    module = load("node-agent.py")
+    calls = []
+    lvs = [
+        {"lv_name": "vm-100-disk-0", "lv_size": "1"},
+        {"lv_name": "snap_vm-10100-disk-0_by_hand", "lv_size": "107374182400"},
+        {"lv_name": "snap_vm-10100-disk-1_by_hand", "lv_size": "2147483648"},
+        {"lv_name": "snap_vm-10100-state-x", "lv_size": "5"},
+    ]
+
+    def run(*args, **kw):
+        calls.append(list(args))
+        return json.dumps({"report": [{"lv": lvs}]})
+
+    monkeypatch.setattr(module, "run", run)
+    found = module.thin_snapshots({"vgname": "pve", "thinpool": "data"})
+    assert found == [
+        {"vmid": 10100, "name": "by_hand", "bytes": 107374182400},
+        {"vmid": 10100, "name": "by_hand", "bytes": 2147483648},
+    ]
+    assert calls[0][-1] == "pve" and "pool_lv=data" in calls[0]
