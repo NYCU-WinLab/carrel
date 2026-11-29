@@ -379,7 +379,7 @@ func (e *Execution) Usage(t D) D {
 		}
 	}
 	// A freeze in flight holds the disk its frozen machine will take.
-	used["frozen_gb"] = num(used["frozen_gb"]) + e.reservedDisks("", n)
+	used["frozen_gb"] = num(used["frozen_gb"]) + e.reservedDisks(str(e.Op["id"]), n)
 	// A gone machine keeps its address; its record charges the rest.
 	used["ips"] = num(used["ips"]) + float64(len(e.goneRecords(n)))
 	used["services"] = len(e.S.Objects("services", n))

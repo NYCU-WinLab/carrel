@@ -202,9 +202,12 @@ func (s *Store) RecentOperations(tenant, limit int) []D {
 
 // PruneOperations deletes finished operations older than the retention. A
 // cleanup_failed operation still holds resources that only its retry
-// releases, so it stays.
+// releases, so it stays. A freeze reservation whose operation or machine is
+// gone has no owner left to release it, so it goes too (reservedDisks
+// already counts it as nothing).
 func (s *Store) PruneOperations() {
 	s.Exec("DELETE FROM objects WHERE kind='operations' AND json_extract(data,'$.state') IN ('succeeded','failed','rolled_back') AND json_extract(data,'$.updated_at') < ?", now()-operationRetention)
+	s.Exec("DELETE FROM objects WHERE kind=? AND (id NOT IN (SELECT id FROM objects WHERE kind='operations') OR CAST(json_extract(data,'$.vmid') AS TEXT) NOT IN (SELECT id FROM objects WHERE kind='machines'))", freezeReservations)
 }
 
 func (s *Store) Get(kind, id string) D {
