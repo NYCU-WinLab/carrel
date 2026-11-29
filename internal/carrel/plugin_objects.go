@@ -615,10 +615,10 @@ func (e *Execution) pluginUsage(n int, used D) {
 	}
 }
 
-// heldSample is what a fresh storage sample says the tenant's disk objects
-// hold, in GiB, and whether there is one.
-func (e *Execution) heldSample(n int) (float64, bool) {
-	u, ok := rowOf[storageUsage](e.S, "storage_usage", fmt.Sprint(n))
+// heldSample is what a fresh storage sample of one site says the tenant's
+// disk objects hold there, in GiB, and whether there is one.
+func (e *Execution) heldSample(n int, site string) (float64, bool) {
+	u, ok := rowOf[storageUsage](e.S, "storage_usage", e.P.storageKey(n, site))
 	// RefreshStorage dates a sample by this clock. One dated ahead of it was
 	// not: it would stay fresh for as long as it is ahead.
 	age := now() - u.SampledAt
@@ -628,11 +628,29 @@ func (e *Execution) heldSample(n int) (float64, bool) {
 	return math.Round(float64(u.RetainedSnapshotBytes)/GiB*100) / 100, true
 }
 
+// heldTotal adds the fresh samples of every site the tenant has one on: the
+// tenant-wide quota reads it until it is per site (#1039). Without a sample,
+// or with a stale one on any site, there is none.
+func (e *Execution) heldTotal(n int) (float64, bool) {
+	total, found := 0.0, false
+	for _, s := range e.P.Sites() {
+		if _, ok := rowOf[storageUsage](e.S, "storage_usage", e.P.storageKey(n, s.Name)); !ok {
+			continue
+		}
+		held, fresh := e.heldSample(n, s.Name)
+		if !fresh {
+			return 0, false
+		}
+		total, found = total+held, true
+	}
+	return math.Round(total*100) / 100, found
+}
+
 // measuredNow are the plugin dimensions a fresh sample counts for tenant n,
 // and what it says is held; none without one.
 func (e *Execution) measuredNow(n int) (map[string]bool, float64) {
 	out := map[string]bool{}
-	held, ok := e.heldSample(n)
+	held, ok := e.heldTotal(n)
 	if !ok {
 		return out, 0
 	}
@@ -714,7 +732,7 @@ func (e *Execution) objectStorage(t D, dims []string) D {
 	if len(measured) == 0 {
 		return nil
 	}
-	_, fresh := e.heldSample(integer(t["n"]))
+	_, fresh := e.heldTotal(integer(t["n"]))
 	out := e.storageView(t)
 	for _, d := range measured {
 		out[d+"_counts"] = map[bool]string{true: "held", false: "declared"}[fresh]

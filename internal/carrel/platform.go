@@ -426,10 +426,27 @@ func (e *Execution) Quota(t D, delta ...D) D {
 // sampled every 300 seconds and after each snapshot operation.
 const snapshotSampleMaxAge = 900
 
-// storageView is the tenant's last storage sample as a member sees it.
+// storageView is the tenant's last storage sample as a member sees it: the
+// sites' samples added, the oldest date.
 func (e *Execution) storageView(t D) D {
-	if u, ok := rowOf[storageUsage](e.S, "storage_usage", str(t["n"])); ok {
-		return D{"accounting": u.Accounting, "available": u.Available, "retained_snapshot_bytes": u.RetainedSnapshotBytes, "sampled_at": u.SampledAt, "unique_total_bytes": u.UniqueTotalBytes}
+	var sum storageUsage
+	found := false
+	for _, s := range e.P.Sites() {
+		u, ok := rowOf[storageUsage](e.S, "storage_usage", e.P.storageKey(integer(t["n"]), s.Name))
+		if !ok {
+			continue
+		}
+		if !found {
+			sum, found = u, true
+			continue
+		}
+		sum.Available = sum.Available && u.Available
+		sum.RetainedSnapshotBytes += u.RetainedSnapshotBytes
+		sum.UniqueTotalBytes += u.UniqueTotalBytes
+		sum.SampledAt = math.Min(sum.SampledAt, u.SampledAt)
+	}
+	if found {
+		return D{"accounting": sum.Accounting, "available": sum.Available, "retained_snapshot_bytes": sum.RetainedSnapshotBytes, "sampled_at": sum.SampledAt, "unique_total_bytes": sum.UniqueTotalBytes}
 	}
 	return D{"available": false, "retained_snapshot_bytes": nil, "accounting": "pending_sample"}
 }

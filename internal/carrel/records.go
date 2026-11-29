@@ -23,18 +23,18 @@ type certificateRecord struct {
 	TenantN  int    `json:"tenant_n"`
 }
 
-// storageUsage is a tenant's snapshot storage, added across nodes.
+// storageUsage is a tenant's snapshot storage on one site, added across its nodes.
 type storageUsage struct {
 	Accounting            string  `json:"accounting"`
 	Available             bool    `json:"available"`
 	OperationID           string  `json:"operation_id,omitempty"`
 	RetainedSnapshotBytes int64   `json:"retained_snapshot_bytes"`
 	SampledAt             float64 `json:"sampled_at"`
-	// Sites holds the same sample per site (#1037); the other fields add
-	// every site, as before sites had names.
-	Sites            map[string]storageUsage `json:"sites,omitempty"`
-	TenantN          int                     `json:"tenant_n"`
-	UniqueTotalBytes int64                   `json:"unique_total_bytes"`
+	// Site is the site the sample is of; a row without one is the home
+	// site's, as every row from before sites had names (#1048).
+	Site             string `json:"site,omitempty"`
+	TenantN          int    `json:"tenant_n"`
+	UniqueTotalBytes int64  `json:"unique_total_bytes"`
 }
 
 // guestReport is what the guest reporter last sent. A missing report reads

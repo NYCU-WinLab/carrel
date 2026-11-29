@@ -1,5 +1,7 @@
 package carrel
 
+import "fmt"
+
 // unnamedSite names a site whose config has no site key: the name every
 // site had before sites were named, and B09's name (#828, #1035).
 const unnamedSite = "b09"
@@ -90,4 +92,14 @@ func (e *Execution) objectSite(o pluginObject) site {
 		return e.P.siteOf(str(m["node"]))
 	}
 	return e.P.siteNamed(o.Site)
+}
+
+// storageKey is the row key of a tenant's storage sample on a site: the
+// tenant number on the home site, as before sites had names, and
+// "<tenant>:<site>" on another (#1048).
+func (p *Platform) storageKey(tenant int, site string) string {
+	if site == "" || site == p.home().Name {
+		return fmt.Sprint(tenant)
+	}
+	return fmt.Sprintf("%d:%s", tenant, site)
 }

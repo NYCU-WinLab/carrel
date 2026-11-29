@@ -86,21 +86,34 @@ func twoSites(p *Platform) {
 	}
 }
 
-// A tenant's storage sample adds every node, and also each site on its own,
-// which per-site quota reads (#1037).
+// A tenant's storage sample is added across the nodes of one site, one row
+// per tenant and site: the home site under the tenant number, another under
+// "<tenant>:<site>" (#1048).
 func TestStorageSampleIsKeptPerSite(t *testing.T) {
 	p, _, _ := nodeFixture(t)
 	twoSites(p)
 	for i, node := range []string{"carrel01", "carrel02", "carrel03"} {
 		p.Store.Put("machines", 10100+i, 1, D{"vmid": 10100 + i, "tenant_n": 1, "name": "m", "node": node})
 	}
-	p.execution(context.Background()).RefreshStorage()
-	u, ok := rowOf[storageUsage](p.Store, "storage_usage", "1")
-	if !ok || u.UniqueTotalBytes != 30 || u.Sites["b09"].UniqueTotalBytes != 20 || u.Sites["gpu"].UniqueTotalBytes != 10 {
-		t.Fatalf("%+v", u)
+	e := p.execution(context.Background())
+	e.RefreshStorage()
+	home, ok1 := rowOf[storageUsage](p.Store, "storage_usage", "1")
+	gpu, ok2 := rowOf[storageUsage](p.Store, "storage_usage", "1:gpu")
+	if !ok1 || !ok2 || home.UniqueTotalBytes != 20 || home.Site != "b09" || gpu.UniqueTotalBytes != 10 || gpu.Site != "gpu" {
+		t.Fatalf("%+v %+v", home, gpu)
 	}
-	if !u.Sites["gpu"].Available || u.Sites["gpu"].SampledAt != u.SampledAt {
-		t.Fatalf("%+v", u.Sites["gpu"])
+	// A snapshot quota check reads only its own site's sample.
+	p.Store.Put("storage_usage", "1:gpu", 1, D{"tenant_n": 1, "site": "gpu", "available": true, "retained_snapshot_bytes": 3 * GiB, "sampled_at": now()})
+	p.Store.Put("storage_usage", "1", 1, D{"tenant_n": 1, "available": true, "retained_snapshot_bytes": 5 * GiB, "sampled_at": now()})
+	if h, _ := e.heldSample(1, "gpu"); h != 3 {
+		t.Errorf("gpu %v", h)
+	}
+	// A row from before sites had a site reads as the home site's.
+	if h, ok := e.heldSample(1, "b09"); !ok || h != 5 {
+		t.Errorf("home %v %v", h, ok)
+	}
+	if _, ok := e.heldSample(2, "gpu"); ok {
+		t.Error("another tenant has no sample")
 	}
 }
 

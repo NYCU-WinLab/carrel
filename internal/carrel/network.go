@@ -559,11 +559,16 @@ func (e *Execution) Reconcile() D {
 }
 
 // RefreshStorage asks each node about the machines it holds and adds a
-// tenant's samples across nodes: in all, and per site under "sites"
-// (#1037), which per-site quota reads.
+// tenant's samples across the nodes of one site, one row per tenant and site
+// (#1048). The home site keeps the tenant number as its row key; another
+// site's row is "<tenant>:<site>".
 func (e *Execution) RefreshStorage() {
 	_ = attempt(func() {
-		totals, sites := map[int]D{}, map[int]D{}
+		type key struct {
+			tenant int
+			site   string
+		}
+		samples := map[key]D{}
 		add := func(old, sample D) D {
 			if len(old) == 0 {
 				return clone(sample)
@@ -579,24 +584,17 @@ func (e *Execution) RefreshStorage() {
 			name := e.P.siteOf(n.Name).Name
 			machines := filter(e.S.Objects("machines"), func(m D) bool { return e.P.nodeOf(m).Name == n.Name })
 			for _, sample := range dicts(e.Call(D{"op": "storage_usage", "machines": machines}, n.Target)) {
-				t := integer(sample["tenant_n"])
-				totals[t] = add(totals[t], sample)
-				if sites[t] == nil {
-					sites[t] = D{}
-				}
-				sites[t][name] = add(obj(sites[t][name]), sample)
+				k := key{integer(sample["tenant_n"]), name}
+				samples[k] = add(samples[k], sample)
 			}
 		}
 		// Dated by this clock, not a node's: the snapshot quota trusts a
 		// sample by its age (heldSample).
 		at := now()
-		for t, sample := range totals {
+		for k, sample := range samples {
 			sample["sampled_at"] = at
-			for _, s := range sites[t] {
-				obj(s)["sampled_at"] = at
-			}
-			sample["sites"] = sites[t]
-			e.Put("storage_usage", t, t, sample)
+			sample["site"] = k.site
+			e.Put("storage_usage", e.P.storageKey(k.tenant, k.site), k.tenant, sample)
 		}
 	})
 }
