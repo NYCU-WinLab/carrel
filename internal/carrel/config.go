@@ -29,7 +29,8 @@ type Config struct {
 	// so a bench can hide one for its control arm. It is server config, not a
 	// tool argument, so the agent under test cannot see or change its arm.
 	SkillsHidden []string `json:"skills_hidden,omitempty"`
-	// Site names this control plane's site in catalog_get, such as b09.
+	// Site names this control plane's site in catalog_get and in the owner
+	// tag of its DNS records, such as b09.
 	Site string `json:"site,omitempty"`
 	// Domain is the site's own DNS zone: tenants get *.<slug>.<domain>.
 	// Empty: winlab.tw.

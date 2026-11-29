@@ -87,7 +87,7 @@ func (e *Execution) DomainProxy(a, w D) D {
 // gatewayRecord is the grant's own A record once it points at the site.
 func (e *Execution) gatewayRecord(z zoneAccess, g domainGrant) D {
 	for _, r := range dicts(e.cfIn(z, "GET", "?name="+url.QueryEscape(g.Name), nil)["result"]) {
-		if r["comment"] == g.owner() && r["type"] == "A" && r["content"] == e.P.Config.PublicAddress {
+		if e.P.ownsRecord(r, "grant", g.ID) && r["type"] == "A" && r["content"] == e.P.Config.PublicAddress {
 			return r
 		}
 	}

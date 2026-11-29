@@ -715,8 +715,8 @@ with `adopt`, may replace existing A, AAAA or CNAME records at the name. An appr
 a wildcard its catch-all `*.<base>` or one label under it, as a domain row that carries the
 grant's id; quota counts it like any domain. Each grant has its own certificate lineage
 `_grant-<id>` (DNS-01, the same 7-day budget as tenant wildcards) and its own site block at the
-gateway. Its A record, comment `carrel:b09:grant:<id>`, is written or moved only once the gateway
-holds that certificate, so an adopted name keeps answering where it did until carrel serves it;
+gateway. Its A record, comment `carrel:<site>:grant:<id>` (`carrel:b09:` on a site with no
+`site`, #828), is written or moved only once the gateway holds that certificate, so an adopted name keeps answering where it did until carrel serves it;
 a lone foreign A record changes in place. Removing a grant's last domain keeps the grant and its
 record; the maintenance pass releases a grant unused for 30 days (record, gateway site,
 certificate, grant; the request reads `released`). An adopted name is not restored on release:

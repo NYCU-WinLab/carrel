@@ -97,7 +97,7 @@ func TestGrantRecordAdoptsOnlyWhenAllowed(t *testing.T) {
 	}
 	g.Adopt = true
 	e.GrantRecord(g, false)
-	if len(dns.log) != 1 || !strings.HasPrefix(dns.log[0], "PATCH") || dns.records[g.Name][0]["comment"] != g.owner() || dns.records[g.Name][0]["content"] != "140.113.60.184" {
+	if len(dns.log) != 1 || !strings.HasPrefix(dns.log[0], "PATCH") || dns.records[g.Name][0]["comment"] != p.dnsOwner("grant", g.ID) || dns.records[g.Name][0]["content"] != "140.113.60.184" {
 		t.Fatal(dns.log, dns.records[g.Name])
 	}
 	// Once it is carrel's, the record stays put; removal deletes it.

@@ -109,6 +109,12 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    `domain` is the site's own DNS zone, where tenants get `*.<slug>.<domain>` (default
    `winlab.tw`); `public_host` is the name members reach SSH ports and the jump host at (default
    `carrel.<domain>`). Both are fixed for the life of a site: names already handed out keep them.
+   `site` names the site in `catalog_get` and in the comment carrel writes on each DNS record
+   it owns, `carrel:<site>:tenant:<n>` or `carrel:<site>:grant:<id>`. A site with no `site`
+   writes `carrel:b09:`, the tag every site wrote before tags named the site. Two sites that
+   share a zone need a `site` each, or each takes the other's records for its own. Setting
+   `site` later is safe: a record with the old tag stays carrel's and takes the new tag the
+   next time carrel writes or checks it.
    The DNS provider is optional. A site that sets neither `cloudflare_zone` nor
    `cloudflare_token` runs without one: members register, machines, networks and public ports
    work, and `catalog_get` shows the feature `site_names` as unavailable. Names under `domain`
@@ -125,7 +131,7 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    Carrel keeps such names as they are, stops renewing their certificates and moving their
    records, adds no new one, and logs `site_names_paused` on every maintenance pass. A member
    can still remove them, and carrel then leaves their DNS records for the operator. Such a
-   leftover record carries the comment `carrel:b09:grant:<id>` of the removed grant, so a later
+   leftover record carries the comment `carrel:<site>:grant:<id>` of the removed grant, so a later
    grant of the same name meets it as foreign: delete the record at the provider before that
    name is granted again, or approve the new grant with `adopt`. Once a kept certificate
    expires the gateway leaves that name out and carrel logs `gateway_certificate_expired` on
