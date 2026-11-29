@@ -475,6 +475,26 @@ func thawRecord(f D, node nodeRef) D {
 	return m
 }
 
+// nodesWithoutThaw are the nodes that do not report the freeze plugin's thaw
+// operation, which Place must skip: a thaw saved on one would never start.
+// When no node reports it (an agent has not yet connected), nothing is
+// skipped and the operation waits for a report as before.
+func (e *Execution) nodesWithoutThaw() []string {
+	var without []string
+	capable := false
+	for _, n := range e.P.Nodes() {
+		if _, ok := e.P.pluginOperation(n.Name, frozenPlugin, "thaw"); ok {
+			capable = true
+		} else {
+			without = append(without, n.Name)
+		}
+	}
+	if !capable {
+		return nil
+	}
+	return without
+}
+
 func (e *Execution) ThawMachine(a, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	f := e.frozenMachine(t, a["machine"])
@@ -500,7 +520,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		node = ref
 	} else {
-		node, admission = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]))
+		node, admission = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw()...)
 	}
 	if dry {
 		return D{"machine": D{"name": f["name"], "state": "thaw_planned"}, "dry_run": true, "quota_after": after, "admission": admission}
