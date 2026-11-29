@@ -669,7 +669,7 @@ machine row: finish those with the older release first.
    and its storage.
 
 A failed deploy that restores the previous binaries, and `install-control.py rollback`, run the
-move back with the newer binary before they put the older one in place. If it refuses, carrel stays
+move back with the newer binary before they put the older one in place. If it refuses or cannot run, carrel stays
 stopped and the deploy says why: fix what it names, run step 2 in CT 100, then start carrel. A
 rollback with `--database` puts back a copy from before the upgrade, which holds the core rows, and
 skips the move back.
