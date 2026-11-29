@@ -71,9 +71,12 @@ Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
 | 2026-10-24 | The lab website moves onto a tenant: `winlab.tw` and `www.winlab.tw` may be granted as exact special names. `www` stays reserved as a tenant slug, and the zone's wildcard is never granted (section 6.10) |
 | 2026-11-25 | One control plane manages several sites. Each site runs a site agent that connects out to the control plane, pulls the desired state and reports the actual state (section 8.4) |
 | 2026-11-25 | A member may pair their own Proxmox host as a private site. Its owner has root on it, so carrel treats it as untrusted: only the owner's tenants use it, and its quota counts only there (section 8.4) |
-| 2026-11-25 | Features outside the core become plugins that run next to the site agent, and each site reports which it supports. Snapshot and freeze are the first two (section 8.5) |
+| 2026-11-25 | Features outside the core become plugins that run next to the site agent, and each site reports which it supports. Snapshot and freeze are the first two (section 8.5; the "every other feature is a plugin" part is superseded 2026-11-29) |
 | 2026-11-12 | Functions: a container image that sleeps without memory and wakes from a microVM snapshot on a request. The contract is an OCI image that serves HTTP, so the same image runs on AWS Lambda. Pet machines stay the default. Built since: the host agent and the control plane side (section 7.11) |
 | 2026-11-28 | Functions are renamed to services (#908): the contract is an OCI image that serves HTTP, the Cloud Run service contract, and a minimum instance count can keep one awake. Compute has two nouns: a machine has state, a service has none; whether either sleeps is a setting. `app` stays the deployment of a repository. The rename breaks the API with no alias: 1 function existed |
+| 2026-11-11 | A call without `site` is filled in while the tenant can use exactly 1 site. From the moment it can use 2, the call is refused and the error lists the sites it can use. A result always names the site (section 8.4, issue #217) |
+| 2026-11-27 | Addresses are hybrid: lab sites share a stretched `10.200.N.0/24` over EVPN; a private site uses `10.<site>.<tenant>.0/24` over a WireGuard star and is untrusted (section 8.4, issue #567) |
+| 2026-11-29 | The core is what every deployment shape needs. Any other feature is optional in 1 of 3 ways: a site capability, a control plane module that a setting switches, or a plugin next to the site agent. Migrate and drain are core on a site of 2 or more nodes. This replaces "every other feature is a plugin" of 2026-11-25 (section 8.5) |
 
 ### 1.6 Current core and deferred work
 
@@ -1736,37 +1739,74 @@ kinds:
 A private site joins through a WireGuard gateway to a lab site, and the lab site treats its traffic
 as external. Its public entry either goes through the lab site's address, which needs an admin's
 approval and can be revoked at the lab gateway, or through the owner's own address, which carrel
-only records. A lab name such as `*.winlab.tw` always needs approval. The address plan and the
-trust model for both kinds are decided in issue #567. Until a second site exists, a tenant's
-machines stay in one site.
+only records. A lab name such as `*.winlab.tw` always needs approval.
 
-### 8.5 Core and plugins
+A private site is 1 machine, or several machines in 1 cluster of their own. Either way it joins as
+1 site. A third shape runs no lab at all: someone installs carrel alone, with a control plane of
+their own, and their first site is a lab site from that control plane's view.
 
-The core is what every site must run: machines, images, tenant networks and isolation, tenants,
-quota, requests, keys, audit, capacity and reconcile. Every other feature is a plugin that runs next
-to the site agent. A site reports which plugins it runs and what each one needs (a capability), and
-a tool whose plugin a site lacks fails there with a message that names the sites that have it. The
-plugin contract is in issue #564.
+Addresses are hybrid (issue #567, decided 2026-11-27). Lab sites share each tenant's
+`10.200.N.0/24`, stretched over EVPN, and trust each other. A private site uses
+`10.<site>.<tenant>.0/24`, reached over a WireGuard star to a lab site, with no shared EVPN. Issue
+#567 still has to state the limits, the IPv6 plan for private sites, how ids are issued and the
+threat model.
 
-| Group | Tools | Core or plugin | Needs from a site | Coupling to the core today |
-|---|---|---|---|---|
-| Machines | `machine_create`, `_list`, `_get`, `_delete`, `_power`, `_resize`, `_rename`, `_access`, `_metrics`, `_media`, `_console_url`, `_nic_attach`, `_nic_detach` | core | Proxmox | not applicable |
-| Images | `image_import`, `_list`, `_delete`, `iso_import` | core | storage for images | not applicable |
-| Tenant networks | `network_create`, `_list`, `_delete`, `deployment_plan`, `deployment_apply` | core | the EVPN and VXLAN zones | not applicable |
-| Tenants and quota | `whoami`, `quota_get`, `quota_request`, `quota_set`, `request_*`, `tenant_*`, `ssh_key_*`, `audit_log`, `usage_report` | core | nothing | not applicable |
-| Operations | `catalog_get`, `capacity_get`, `operation_get`, `operation_retry`, `reconcile_run`, `node_list`, `platform_power` | core | nothing | not applicable |
-| Snapshot | `snapshot_create`, `_list`, `_delete`, `_rollback` | plugin | ZFS or LVM-thin | medium: capacity (`capacity.go`, `nodes.go`) and quota (`snapshot_gb` in `platform.go`) read snapshot sizes, and `migrate.go` checks for snapshots |
-| Freeze | `machine_freeze`, `machine_thaw` | plugin | a Proxmox Backup Server | high: the gateway keeps a frozen machine's names as 503 routes (`gateway_sources.go`), and `execute.go` and `operations.go` hold freeze steps |
-| Migrate and drain | `machine_migrate`, `node_drain`, `node_undrain` | plugin | 2 or more nodes | low: placement skips drained nodes (`nodes.go`), `admin.go` routes the tools |
-| Public entry | `domain_*`, `port_*`, `public_ip_*`, `vip_*`, `zone_*` and IPv6 | plugin, installed on every lab site | a public address | high: `network.go`, `intent.go` (`deployment_apply`) and `freeze.go` all build entries |
-| Connectivity | `vpn_client_*`, `peer_*`, `machine_ca_backfill` and the jump host | plugin | a gateway; the lab SSH CA | high: `platform.go`, `machine_access.go` and `netbox.go` read it |
-| Deploy | `app_*`, `runner_*`, `service_*` | plugin | apps: none; services: a service host | medium: apps and services publish through public entry (`domains.go`, `gateway.go`) and have their own config |
-| NetBox sync | none (background) | plugin | a NetBox | low: `public_ips.go` and a few hooks |
+A call without `site` is filled in while the tenant can use exactly 1 site. Once it can use 2 or
+more, such a call is refused and the error lists the sites the tenant can use with their access
+rules. A result always names the site that was used (issue #217, decided 2026-11-11).
 
-Coupling counts how many core files name the feature (grep of `internal/carrel`, 2026-11-25). Low
-coupling moves first. Snapshot is still the first plugin, because its long operation tests the
-operation shape of the contract (issue #564). Freeze goes second: a frozen machine keeps its names
-as public entry state, so the contract must let one plugin ask another to hold state.
+### 8.5 Core and optional features
+
+The core is what every deployment shape needs to run a tenant's machines: a single paired machine,
+a private cluster, a lab site and a standalone install (section 8.4). Every other feature is
+optional. Optional does not mean a plugin: a feature is placed by 3 tests, in order.
+
+1. Does every shape need it? Then it is core and always on.
+2. If not, does it work on 1 node against 1 machine, with value in a release cadence of its own or
+   in an author outside the team? Then it is a plugin: a separate program next to the site agent,
+   under the contract of issue #564.
+3. Otherwise it stays in the carrel code behind a switch. A site capability is on when the site
+   has what the feature needs. A control plane module is on when a setting names the outside
+   service it works with.
+
+A site's capabilities and plugins are known to the control plane, and `catalog_get` lists them under
+`sites[].features` and `sites[].plugins`. A tool whose feature a site lacks fails there with a
+message that says what is missing and names the sites that have it.
+
+| Group | Tools | Placement | Needs from a site |
+|---|---|---|---|
+| Machines | `machine_create`, `_list`, `_get`, `_delete`, `_power`, `_resize`, `_rename`, `_access`, `_metrics`, `_media`, `_console_url`, `_nic_attach`, `_nic_detach` | core | Proxmox and guest storage |
+| Images | `image_list`, `_delete` and the platform images | core | storage for images |
+| Tenant networks and isolation | `network_create`, `_list`, `_delete`, `peer_*`, `vip_*`, `deployment_plan`, `deployment_apply`, machine egress and the tenant DNS resolver | core | the tenant network of the site's kind (section 8.4) and an uplink |
+| Tenants and quota | `whoami`, `quota_get`, `quota_request`, `quota_set`, `request_*`, `tenant_*`, `ssh_key_*`, `audit_log`, `usage_report`, sign-in through an OIDC provider | core | nothing |
+| Operations | `catalog_get`, `capacity_get`, `operation_get`, `operation_retry`, `reconcile_run`, `node_list`, `platform_power`, the site agent | core | nothing |
+| SSH into a machine | the SSH line of `machine_get` | core as an outcome | a public port where the site has a public address, else a jump host or the lab site's |
+| Migrate and drain | `machine_migrate`, `node_drain`, `node_undrain` | core, on when the site can | 2 or more nodes |
+| Control plane backup | none (a timer) | core, where a control plane runs | a backup target outside the cluster |
+| Image import | `image_import`, `iso_import` | site capability | an image fetcher |
+| Public entry | `domain_*`, `port_*`, `public_ip_*`, `zone_*` and IPv6 | site capability | an exit node with a public address; names also need the DNS module |
+| Connectivity | `vpn_client_*` and the jump host | site capability | a gateway that outside clients can reach |
+| Services | `service_*` | site capability | a service host |
+| DNS and certificates | none (used by public entry and by the control plane's own name) | control plane module | a DNS provider account and an ACME directory |
+| Apps | `app_*`, `runner_*` | control plane module | nothing; publishing an app needs public entry |
+| NetBox sync | none (background) | control plane module | a NetBox |
+| Lab identity | `machine_ca_backfill`, portal keys, the alumni schedule | control plane module | the lab SSH user CA, the portal, a Keycloak group |
+| Import from another host | `machine_import`, `source_add` | control plane module | a source Proxmox host |
+| Snapshot | `snapshot_create`, `_list`, `_delete`, `_rollback` | plugin | ZFS or LVM-thin |
+| Freeze | `machine_freeze`, `machine_thaw` | plugin | backup storage |
+| Tag | `tag_*` | plugin (the example of the author guide) | nothing |
+| Scheduled backups | planned, issue #572 | plugin | backup storage |
+
+A plugin holds no root on a node. Work that needs root stays in the site agent's closed set of
+operations, so the same rule fits a lab site, where other tenants share the node, and a private
+site, where the owner already has root. The core keeps each plugin's object records, holds and quota
+dimensions (issues #663, #664), so a plugin moves the work on the node, not the state.
+
+The code does not match this table yet. On 2026-11-29 a single paired machine could not join at
+all: the installer requires a public address, an exit node and a ZFS pool, tenant registration
+requires the DNS module, the control plane knows 1 site, and freeze accepts only a Proxmox Backup
+Server. `docs/evaluations/2026-11-29-core-boundary.md` lists the 21 points, every unfinished
+milestone item against this table, the order of work and the decisions still open.
 
 ### 8.6 Site agent protocol (issue #560)
 
@@ -2168,7 +2208,8 @@ old host.
   with other tenants (section 8.4).
 - A control plane of several replicas with consensus. One control plane plus a tested restore is
   the plan (issue #571).
-- Plugins loaded into the control plane process. Plugins run next to the site agent.
+- Plugins loaded into the control plane process. Plugins run next to the site agent, and an
+  optional part of the control plane is a module that a setting switches (section 8.5).
 
 ### 11.3 Milestones
 
@@ -2251,14 +2292,15 @@ M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about 
 |---|---|
 | admission | the physical capacity check at create or start, separate from quota |
 | agent | the member's own AI client (Claude Code, Codex, any MCP client); not the site agent or `carrel-deployd` |
-| capability | something a site can do beyond the core, provided by a plugin, such as snapshots or freeze (section 8.5) |
+| capability | something a site can do beyond the core, because of what it has (a public address, a service host) or a plugin it runs (section 8.5) |
 | control plane | the one carrel service that holds the database and serves MCP, CT 100 at B09 |
-| core | what every site runs, with no plugin (section 8.5) |
+| core | what every deployment shape needs to run a tenant's machines (section 8.5) |
 | `carrel-deployd` | the agent a member installs in a machine to receive app releases (section 7.9) |
 | exit node | the node with the public address; does SNAT and DNAT |
 | fetch network | the reserved network `N = 255`, used only by the image fetcher's namespace on each node |
 | grant | one allocation: a port, a domain (own or special), a peer rule, a snapshot |
 | lab site | a site run by the lab admins (section 8.4) |
+| module | an optional part of the control plane that a setting switches, such as NetBox sync (section 8.5) |
 | managed machine | a machine carrel can configure and check from outside: cloud-init keys and addresses, the SSH check |
 | plugin | a separate program next to the site agent that adds one capability (section 8.5) |
 | primary network | the tenant's routed `/24`, where every machine's `net0` sits |
