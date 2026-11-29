@@ -248,6 +248,21 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	}
 	// The plugin run's key names the backup: a retry asks after the run, and
 	// the plugin keeps the backup only while the machine has not run since.
+	// Reserve the frozen disk before the plan is saved, so the plugin never
+	// starts without one. The checks run again in the same transaction as the
+	// reservation, counting other operations' reservations (the writer lock
+	// is held), so two freezes cannot both pass on the same free space. A
+	// retry of this operation keeps its reservation: reserveFrozen is
+	// idempotent and nothing here releases it.
+	if !resumed {
+		e.Transaction(func(tx *Execution) {
+			if !pending {
+				tx.refuseFrozenTotal(m)
+				tx.Quota(t, delta)
+			}
+			tx.reserveFrozen(str(tx.Op["id"]), n, m)
+		})
+	}
 	e.Op["freeze"] = D{"vmid": m["vmid"], "freeze_id": e.Op["id"], "resumed": resumed}
 	e.P.Operations.Save(e.Op)
 	return D{"machine": D{"name": m["name"], "state": "freezing"}, "dry_run": false, "quota_after": e.Quota(t, delta)}
@@ -271,7 +286,12 @@ func (e *Execution) freezeChecks(n int, m D) {
 	if held := e.freezeHeld(n, m); len(held) > 0 {
 		fail("conflict", "Release "+str(held[0]["name"])+" first: it is a shared resource that a frozen machine cannot keep", D{"recovery": "resolve_prerequisite", "held": held})
 	}
-	// The site's cap on frozen disk space across every tenant (#192).
+	e.refuseFrozenTotal(m)
+}
+
+// refuseFrozenTotal enforces the site's cap on frozen disk space across every
+// tenant (#192). It counts the reservations of other operations, not this one's.
+func (e *Execution) refuseFrozenTotal(m D) {
 	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+e.reservedDisks(str(e.Op["id"]))+num(m["disk_gb"]) > limit {
 		fail("quota_exceeded", "The site's space for frozen machines is used up", D{"dimension": "frozen_total_gb", "recovery": "contact_administrator"})
 	}
@@ -442,6 +462,7 @@ func (e *Execution) FinishFreeze(t D) D {
 	m := e.S.Get("machines", str(plan["vmid"]))
 	if m == nil {
 		if committed {
+			e.Transaction(func(tx *Execution) { tx.releaseFrozen(str(e.Op["id"])) })
 			return D{"machine": e.PublicFrozen(frozenRow(e.S, plan["vmid"])), "dry_run": false, "quota_after": e.Quota(t)}
 		}
 		fail("not_found", "The machine was deleted while freezing")
@@ -458,6 +479,7 @@ func (e *Execution) FinishFreeze(t D) D {
 		}
 		e.Transaction(func(tx *Execution) {
 			putFrozen(tx.S, n, frozen)
+			tx.releaseFrozen(str(e.Op["id"]))
 			m["state"] = "deleting"
 			tx.Put("machines", m["vmid"], n, m)
 		})

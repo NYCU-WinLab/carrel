@@ -466,6 +466,12 @@ func (o *Operations) handleError(e *Execution, err any) {
 			op["error"] = merge(obj(op["error"]), D{"plugin_object": "not_settled"})
 		}
 	}
+	// A freeze that failed for certain gives its reserved disk back. One whose
+	// run may still be going (its key is kept) keeps it, or the race would
+	// reopen while the backup runs. A retry reserves again.
+	if _, definite := err.(Failure); definite && op["tool"] == "machine_freeze" && !pendingFreezeRun(op, "freeze_run") {
+		e.Transaction(func(tx *Execution) { tx.releaseFrozen(str(op["id"])) })
+	}
 	slog.Log(context.Background(), failureLevel(err), "operation_failed", "operation", op["id"], "tool", op["tool"], "code", obj(op["error"])["code"], "error_type", fmt.Sprintf("%T", err))
 	if op["tool"] == "deployment_apply" && textAt(obj(op["args"]), "on_failure", "rollback") == "rollback" {
 		op["state"] = "cleaning_up"
