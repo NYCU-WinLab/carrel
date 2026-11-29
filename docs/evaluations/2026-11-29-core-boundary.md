@@ -2,7 +2,7 @@
 
 Follows #564 and #664. Feeds #189, #217, #567, #568 and #570. Date: 2026-11-29.
 
-**Answer: the line between core and optional cannot be drawn per feature alone. It needs 2 axes:
+**The line between core and optional cannot be drawn per feature alone. It needs 2 axes:
 whether every deployment shape needs the feature, and where its code has to run.** Tested that way,
 the main work is not moving more features into plugins. It is removing optional dependencies that
 the core hard-codes today. A single spare machine cannot join carrel at all: 14 points in the
