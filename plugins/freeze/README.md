@@ -1,10 +1,10 @@
 # freeze
 
-The carrel plugin for parking machines (#664): `machine_freeze` and `machine_thaw`, through the
+The carrel plugin for parking machines (#664): carrel's `machine_freeze` and `machine_thaw` run its `freeze` and `thaw` operations through the
 Proxmox VE HTTP API. A frozen machine is a record of the `frozen` object kind; it charges
 `frozen_gb` and keeps the machine's name, address, domains and ports.
 
-`machine_freeze` runs: the plugin takes a stop-mode backup of the stopped machine to the backup
+`freeze` runs: the plugin takes a stop-mode backup of the stopped machine to the backup
 storage (`vzdump`), waits for the backup server to verify it, protects it, then removes the machine
 from the node. A failed, unverified or cancelled backup is removed and the machine stays. If the
 removal itself fails the backup is kept, since a half removed machine leaves it the only whole copy.
@@ -13,7 +13,7 @@ finds the task again. The core checks the site's release list (public IPs, speci
 domains) before it calls the plugin; the plugin refuses a running machine and one with snapshots.
 carrel does not route to the plugin until the last sub-issue of #664.
 
-`machine_thaw` restores the backup under the old VMID (`qmrestore` or `vzrestore`, every disk to the
+`thaw` restores the backup under the old VMID (`qmrestore` or `vzrestore`, every disk to the
 site's guest storage, as the node agent does), checks that the guest is there, unlocked and named as the frozen record
 says, and only then removes the backup. carrel sends the frozen record's facts as the machine:
 `vmid`, `kind`, `name`, `backup_volid`, `backup_storage` and `backup_note`. A restore that fails
@@ -24,16 +24,17 @@ with the backup kept and says so, and an admin on the node removes the half with
 alone is not enough: an unlocked half looks like the machine or like another guest. A thaw that
 finds a guest with the machine's name while the backup is still on the storage, and did not restore
 it in its own run, refuses and keeps the backup; an admin removes the guest as above if it is a
-half, or removes the backup with `frozen_delete` if it is the machine. A backup that cannot be removed after the
+half, or removes the backup with `frozen-delete` if it is the machine. A backup that cannot be removed after the
 restore does not fail the thaw: the result carries `thaw_backup` (`volid`, `note`) so `machine_delete`
-can remove it later with `frozen_delete`. A thaw asked again after it finished changes nothing.
+can remove it later with `frozen-delete`. A thaw asked again after it finished changes nothing.
 
-Two operations are for admins only. `frozen_delete` removes a frozen machine's backup (`volid`, and
+Two operations are for admins only. `frozen-delete` removes a frozen machine's backup (`volid`, and
 `note` to match the record), and with `vmid`, `kind` and `name` first removes a cut-off restore of
-that machine. `backup_sweep` lists the freeze backups no record names (`keep` notes, `keep_volids`)
-and, only when `older_than` is given, removes the listed ones older than that many seconds. Both
-touch only backups whose notes start with `carrel-freeze`, on the site's backup storage. Freeze notes
-do not name the site, so two sites on one datastore must not both sweep with `older_than`.
+that machine. `backup-sweep` lists the freeze backups no record names (`keep` notes, `keep_keys`
+run keys, `keep_volids`) and, only when `older_than` is given, removes the listed ones older than
+that many seconds. A freeze note names the site (`carrel-freeze <site> <key>`), as the node agent's
+did since #202: the sweep, and `frozen-delete` without a `note`, touch only this site's backups on
+the site's backup storage, so another site may freeze into the same datastore.
 
 ## Settings
 
@@ -47,9 +48,10 @@ The plugin reads its own environment, never the control plane config:
 | `CARREL_PVE_CA` | `/etc/carrel/plugins/freeze-ca.pem` unless set |
 | `CARREL_BACKUP_STORAGE` | the backup storage to freeze to |
 | `CARREL_GUEST_STORAGE` | the site's guest storage (the node agent's `storage`), where a thaw restores the disks |
+| `CARREL_SITE` | this carrel site's name, the site file's `site` (such as `b09`); every backup note names it |
 | `CARREL_FREEZE_VERIFY_WAIT` | seconds to wait for a backup's verification, 0 to 3600, `1800` unless set |
 
-Probe says unsupported when no backup storage or guest storage is set, or when the token lacks `VM.Audit`,
+Probe says unsupported when no backup storage, guest storage or site is set, or when the token lacks `VM.Audit`,
 `VM.Backup`, `VM.Allocate` and `VM.Config.Options` on `/vms`, `Datastore.Audit`,
 `Datastore.AllocateSpace` and `Datastore.Allocate` on the storage, `Datastore.AllocateSpace` on the
 guest storage, or `Sys.Audit` on

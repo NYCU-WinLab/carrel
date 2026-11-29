@@ -401,12 +401,38 @@ def exclusive(directory):
         os.close(fd)
 
 
-def undo(stage, stamp, before, had_release, configured, activated, retire_key=False):
+def move_frozen_back():
+    """Move the frozen machine records back to core rows with the binary in place,
+    which carrel is stopped on, before an older one replaces it (#720). That
+    release reads only core rows: its backup sweep would take a frozen
+    machine's backup for an orphan, and its only copy with it. A binary
+    without the flag has nothing to move. Returns the reason it refused, or None."""
+    shown = subprocess.run(["pct", "exec", CT, "--", "/usr/local/bin/carrel", "-h"], capture_output=True, text=True,
+                           check=False)
+    if "move-frozen-back" not in (shown.stdout or "") + (shown.stderr or ""):
+        return None
+    moved = subprocess.run(["pct", "exec", CT, "--", "runuser", "-u", "carrel", "--", "/usr/local/bin/carrel",
+                            "-move-frozen-back"], capture_output=True, text=True, check=False)
+    if moved.returncode:
+        return ((moved.stderr or "") + (moved.stdout or "")).strip()[-600:] or f"exit {moved.returncode}"
+    return None
+
+
+def undo(stage, stamp, before, had_release, configured, activated, retire_key=False, frozen_back=True):
     """Put back what upgrade stamp replaced, and start carrel again.
 
-    retire_key: the run found no node key, so one it made goes again (#934)."""
-    # Every step runs even if one fails: the service must come back.
+    retire_key: the run found no node key, so one it made goes again (#934).
+    frozen_back: move the frozen machine records back first; not when the
+    database copy from before the upgrade was put back, which has none and
+    which the newer binary must not open."""
+    # Every step runs even if one fails: the service must come back, unless
+    # the older release would lose a frozen machine's backup.
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "stop", "carrel"], check=False)
+    refused = move_frozen_back() if activated and frozen_back else None
+    if refused:
+        print("ERROR: carrel -move-frozen-back refused, so carrel stays stopped: the older release's sweep would "
+              "remove the backups of frozen machines. Fix what it names, run it in CT 100 with the newer binary, "
+              "then start carrel. " + refused, file=sys.stderr)
     if configured or activated:
         names = json.dumps(CONFIGURED + (ACTIVATED if activated else []))
         subprocess.run(["pct", "exec", CT, "--", "python3", "/usr/local/lib/carrel/install-control.py", "ct",
@@ -452,6 +478,8 @@ def undo(stage, stamp, before, had_release, configured, activated, retire_key=Fa
         if error is not None:
             print("WARNING: could not remove the node key a failed deploy made: " + error, file=sys.stderr)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "daemon-reload"], check=False)
+    if refused:
+        raise SystemExit("Rolled back with carrel stopped: carrel -move-frozen-back refused. " + refused)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "start", "carrel"], check=False)
 
 
@@ -658,7 +686,7 @@ def roll_back(database):
                 # Nothing was replaced: the running release comes back as it was.
                 subprocess.run(["pct", "exec", CT, "--", "systemctl", "start", "carrel"], check=False)
                 raise
-        undo(stage, stamp, before, False, True, True)
+        undo(stage, stamp, before, False, True, True, frozen_back=not database)
         (stage / "rolled-back").write_text(json.dumps({"at": int(time.time()), "database": bool(database)}) + "\n")
         try:
             health = healthy(previous, host_name)

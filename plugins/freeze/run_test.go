@@ -183,7 +183,7 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func freezeReq(key string) *pluginpb.StartRequest {
-	return &pluginpb.StartRequest{IdempotencyKey: key, Operation: "machine_freeze", Reservation: "res-1",
+	return &pluginpb.StartRequest{IdempotencyKey: key, Operation: "freeze", Reservation: "res-1",
 		Params:  `{"machine":"10100","confirm":"box"}`,
 		Machine: `{"vmid":10100,"kind":"vm","power_state":"stopped"}`}
 }
@@ -240,7 +240,7 @@ func TestFreezeBacksUpVerifiesAndRemovesTheMachine(t *testing.T) {
 	if err := json.Unmarshal([]byte(op.Result), &res); err != nil || !res.Gone || res.Backup.Volid != volid || res.Backup.Verification != "ok" || res.Backup.Size <= 0 {
 		t.Fatalf("result %s: %v", op.Result, err)
 	}
-	if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 || n.backups[volid].notes != "carrel-freeze k1" {
+	if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 || n.backups[volid].notes != "carrel-freeze b09 k1" {
 		t.Fatalf("node: exists=%v backups=%+v", n.exists, n.backups)
 	}
 	// Only the disks of the config, which the backup holds, are removed.
@@ -326,7 +326,7 @@ func TestTheSameKeyIsTheSameOperation(t *testing.T) {
 		t.Fatalf("again %+v, calls %v", again, n.calls)
 	}
 	other := freezeReq("k1")
-	other.Operation = "machine_thaw"
+	other.Operation = "thaw"
 	if _, err := s.StartOperation(context.Background(), other); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("another operation under the key: %v", err)
 	}

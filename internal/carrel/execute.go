@@ -429,7 +429,7 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			// A thaw whose backup could not be removed: the machine is going, so is its backup.
 			if backup := obj(m["thaw_backup"]); len(backup) > 0 {
 				if problem := attempt(func() {
-					e.freezeAdmin(e.P.nodeOf(m).Name, "frozen_delete", D{"volid": backup["volid"], "note": backup["note"]})
+					e.freezeAdmin(e.P.nodeOf(m).Name, "frozen-delete", D{"volid": backup["volid"], "note": backup["note"]})
 				}); problem != nil {
 					slog.Warn("thaw_backup_not_removed", "vmid", m["vmid"], "volid", backup["volid"])
 				}

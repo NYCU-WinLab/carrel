@@ -90,11 +90,20 @@ func dropFreezeKey(op D, field string) {
 // freezeCall runs operation of the freeze plugin on node to its end and
 // returns its result. A failed run fails the call with the plugin's code; it
 // first gives ended the plugin's answer (nil for a refused start), which lets
-// the caller drop the run's key. A run the
-// plugin cannot be asked about for pluginPatience fails backend_unavailable
-// and keeps its key.
+// the caller drop the run's key, unless that run was sent before. A run the
+// plugin cannot be asked about for pluginPatience in a row fails
+// backend_unavailable and keeps its key.
 func (e *Execution) freezeCall(node, operation, key string, params, machine D, reservation string, ended func(D)) D {
+	// After a restart the agents report their plugins a moment after
+	// recovery resumes the operations: wait for this node's report as for a
+	// plugin that does not answer, rather than fail a run carrel has not
+	// heard the end of.
 	op, ok := e.P.pluginOperation(node, frozenPlugin, operation)
+	for waited := time.Now(); !ok && time.Since(waited) < pluginPatience; op, ok = e.P.pluginOperation(node, frozenPlugin, operation) {
+		if !sleep(e.Ctx, pluginPoll) {
+			panic(e.Ctx.Err())
+		}
+	}
 	pl, _ := e.P.pluginInfo(node, frozenPlugin)
 	if !ok {
 		fail("backend_unavailable", fmt.Sprintf("Node %s does not report the freeze plugin with operation %s", node, operation),
@@ -120,6 +129,9 @@ func (e *Execution) freezeCall(node, operation, key string, params, machine D, r
 				panic(e.Ctx.Err())
 			}
 			if err == nil {
+				// Patience runs from the first of the failures in a row,
+				// not from the first of the run.
+				unreachable = time.Time{}
 				return obj(v)
 			}
 			code := str(obj(failureResult(err)["error"])["backend_code"])

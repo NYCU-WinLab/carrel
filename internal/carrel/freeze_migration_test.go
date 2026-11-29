@@ -157,3 +157,50 @@ func TestTheSweepKeepsTheBackupsOfMigratedRecords(t *testing.T) {
 		t.Fatalf("the sweep may remove a migrated backup: %s", encoded(sweep))
 	}
 }
+
+// A freeze an older release began may have saved its backup without
+// removing the machine: with no frozen rows at all, the first start still
+// refuses it, and a later start of this release does not look again.
+func TestMigrateFrozenRefusesAnOlderFreezeWithNoRows(t *testing.T) {
+	p, _ := fixture(t)
+	p.Store.Put("operations", "op1", 1, D{"id": "op1", "tool": "machine_freeze", "state": "running", "tenant_n": 1, "args": D{"machine": "box"},
+		"freeze": D{"vmid": 10100, "backup": D{"volid": "pbs:backup/vm/10100/x"}}})
+	if r, err := MigrateFrozen(p.Store); err == nil || !strings.Contains(err.Error(), "let it end first") || p.Store.SiteGet("migration", frozenMigration) != nil {
+		t.Fatalf("%v %v", r, err)
+	}
+	p.Store.Remove("operations", "op1")
+	if _, err := MigrateFrozen(p.Store); err != nil || p.Store.SiteGet("migration", frozenMigration) == nil {
+		t.Fatal(err)
+	}
+	// A freeze of this release running at a restart is its own.
+	p.Store.Put("operations", "op2", 1, D{"id": "op2", "tool": "machine_freeze", "state": "running", "tenant_n": 1, "args": D{"machine": "box"}})
+	if _, err := MigrateFrozen(p.Store); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A freeze that failed before carrel heard the end of its run may have left
+// the machine's only copy: the sweep keeps every run's backup until the
+// freeze succeeds.
+func TestTheSweepKeepsTheBackupsOfAFailedFreeze(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	p.Store.Put("operations", "opf", 1, D{"id": "opf", "tool": "machine_freeze", "state": "failed", "tenant_n": 1, "args": D{"machine": "box"},
+		"freeze_run": D{"runs": 2, "key": "opf-2"}})
+	p.Store.Put("operations", "ops", 1, D{"id": "ops", "tool": "machine_freeze", "state": "succeeded", "tenant_n": 1, "args": D{"machine": "box"},
+		"freeze_run": D{"runs": 1}})
+	var sweep D
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			sweep = r
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	assertOK(t, run)
+	awaitState(t, p, opOf(run), "succeeded")
+	keys := arr(sweep["keep_keys"])
+	if !contains(keys, "opf-1") || !contains(keys, "opf-2") || contains(keys, "ops-1") {
+		t.Fatalf("keep_keys %v", keys)
+	}
+}

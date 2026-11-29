@@ -643,8 +643,9 @@ kind in `plugin_objects` (`freeze/frozen/<vmid>/<vmid>`), which keeps the machin
   on every node that may run a machine.
 - Write `/etc/carrel/plugins/freeze.env` (root's, mode 0600) on each node with the variables in
   [`plugins/freeze/README.md`](../plugins/freeze/README.md): the token, this node's PVE name, the
-  backup storage (`CARREL_BACKUP_STORAGE`) and the guest storage (`CARREL_GUEST_STORAGE`). Copy
-  the cluster CA to `/etc/carrel/plugins/freeze-ca.pem`, mode 0644.
+  backup storage (`CARREL_BACKUP_STORAGE`), the guest storage (`CARREL_GUEST_STORAGE`) and the
+  site's name (`CARREL_SITE`, the site file's `site`). Copy the cluster CA to
+  `/etc/carrel/plugins/freeze-ca.pem`, mode 0644.
 - The token needs the privileges that README lists; Probe names any that are missing, and
   `catalog_get` shows the reason under `sites[].features.machine_freeze`.
 - `backup_storage` and `freeze_verify_wait` in `config.json` are read and ignored from this release
@@ -667,8 +668,11 @@ machine row: finish those with the older release first.
 3. Start the older release. Its node agent thaws a backup the plugin made: each row names the volume
    and its storage.
 
-A failed deploy that restores the previous binaries does not run the move back. The older release
-then sees no frozen machine; stop it at once and run the move back with the newer binary.
+A failed deploy that restores the previous binaries, and `install-control.py rollback`, run the
+move back with the newer binary before they put the older one in place. If it refuses, carrel stays
+stopped and the deploy says why: fix what it names, run step 2 in CT 100, then start carrel. A
+rollback with `--database` puts back a copy from before the upgrade, which holds the core rows, and
+skips the move back.
 
 ## Import sources
 

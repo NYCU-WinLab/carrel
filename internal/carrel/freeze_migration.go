@@ -33,16 +33,17 @@ func MigrateFrozen(s *Store) (result D, err error) {
 	s.Transaction(func(tx *Store) {
 		rows := tx.Rows("SELECT id, tenant, data FROM objects WHERE kind='frozen' ORDER BY id")
 		done := tx.SiteGet("migration", frozenMigration)
-		if len(rows) == 0 {
-			if done == nil {
-				tx.SitePut("migration", frozenMigration, D{"moved": 0, "at": now()})
-			}
+		if len(rows) == 0 && done != nil {
 			return
 		}
 		frozen := map[string]D{}
 		for _, r := range rows {
 			frozen[str(r["id"])] = decode(str(r["data"]))
 		}
+		// A freeze or a thaw an older release began is finished by that
+		// release, frozen rows or none: its saved plan does not say whether
+		// the machine was removed. The first start of this release, and each
+		// start that finds rows an older one wrote, checks.
 		for _, op := range tx.ActiveOperations() {
 			ref := str(obj(op["args"])["machine"])
 			named := false
@@ -52,6 +53,10 @@ func MigrateFrozen(s *Store) (result D, err error) {
 			if contains(frozenFreezeTools, op["tool"]) || op["tool"] == "machine_delete" && named {
 				panic(fmt.Sprintf("operation %s (%s) is still %s: let it end first", op["id"], op["tool"], op["state"]))
 			}
+		}
+		if len(rows) == 0 {
+			tx.SitePut("migration", frozenMigration, D{"moved": 0, "at": now()})
+			return
 		}
 		for _, r := range rows {
 			f := frozen[str(r["id"])]

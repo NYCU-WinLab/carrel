@@ -1,7 +1,7 @@
 // Package freeze is the freeze plugin: it parks a stopped carrel machine as a
 // backup on the site's backup storage and brings it back (#664). The
 // plugin declares the operations and the object kind, probes the site and
-// runs machine_freeze (#717), machine_thaw, the delete of a frozen
+// runs the freeze (#717), the thaw, the delete of a frozen
 // machine's backup and the backup sweep (#718).
 //
 // It serves the plugin contract on the socket systemd passes as fd 3, and
@@ -51,6 +51,11 @@ type server struct {
 	// guestStorage is the site's guest storage, from CARREL_GUEST_STORAGE:
 	// a thaw restores the disks there, as the node agent does.
 	guestStorage string
+	// site is this carrel site, from CARREL_SITE. Every backup note names
+	// it (carrel-freeze <site> <key>), as the node agent's did since #202:
+	// another site may freeze into the same datastore, and its backups are
+	// not this plugin's to remove.
+	site string
 	// problem says why the plugin cannot run here, or "".
 	problem string
 	// verifyWait is how long to wait for the backup server to verify a backup.
@@ -70,7 +75,7 @@ func Describe() *pluginpb.DescribeResponse {
 		Objects: []*pluginpb.ObjectKind{{Name: "frozen", Gone: true,
 			Charges: []*pluginpb.Charge{{Dimension: "frozen_gb", Amount: 1, Per: "disk_gb"}}}},
 		Operations: []*pluginpb.OperationType{
-			{Name: "machine_freeze", Member: true, Toolset: "machines", DryRun: true, Idempotent: true,
+			{Name: "freeze", Member: true, Toolset: "machines", DryRun: true, Idempotent: true,
 				ObjectKind: "frozen", ObjectEffect: "create", ObjectParam: "machine", Stopped: true, Confirm: true,
 				Description: "Park a stopped machine: carrel backs it up to the Proxmox Backup Server, verifies the backup and only then removes it from the cluster. " +
 					"While frozen it releases vcpu, memory_mb, disk_gb and machines and charges its disk size to frozen_gb; its name, internal address, domains, ports and peers stay. " +
@@ -79,7 +84,7 @@ func Describe() *pluginpb.DescribeResponse {
 					"confirm must equal the machine name. Bring it back with machine_thaw.",
 				ParamsSchema: `{"type":"object","properties":{` + machineSchema + `,"confirm":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,31}$"}},` +
 					`"required":["machine","confirm"],"additionalProperties":false}`},
-			{Name: "machine_thaw", Member: true, Toolset: "machines", DryRun: true,
+			{Name: "thaw", Member: true, Toolset: "machines", DryRun: true,
 				ObjectKind: "frozen", ObjectEffect: "delete", ObjectParam: "machine",
 				Description: "Restore a frozen machine from its backup as a new machine with the same name and internal address. " +
 					"Checks the normal quota like machine_create and fails with quota_exceeded when it is short; the machine comes back stopped, start it with machine_power. " +
@@ -133,7 +138,7 @@ func done(key, state string) *pluginpb.Operation {
 	return &pluginpb.Operation{IdempotencyKey: key, State: state, Done: true, Result: "{}"}
 }
 
-// parse checks a start of machine_freeze and returns the machine's VMID and kind.
+// parse checks a start of freeze and returns the machine's VMID and kind.
 func parse(req *pluginpb.StartRequest) (vmid int, kind string, err error) {
 	var params struct {
 		Machine string `json:"machine"`
@@ -142,7 +147,7 @@ func parse(req *pluginpb.StartRequest) (vmid int, kind string, err error) {
 		VMID int    `json:"vmid"`
 		Kind string `json:"kind"`
 	}
-	if req.Operation != "machine_freeze" {
+	if req.Operation != "freeze" {
 		return 0, "", refuse(codes.InvalidArgument, "no operation %q", req.Operation)
 	}
 	if json.Unmarshal([]byte(req.Params), &params) != nil || json.Unmarshal([]byte(req.Machine), &machine) != nil {
@@ -191,9 +196,9 @@ func (s *server) StartOperation(ctx context.Context, req *pluginpb.StartRequest)
 		return nil, refuse(codes.FailedPrecondition, "%s", s.problem)
 	}
 	switch req.Operation {
-	case "machine_thaw", "frozen_delete":
+	case "thaw", "frozen-delete":
 		return s.startThaw(ctx, req)
-	case "backup_sweep":
+	case "backup-sweep":
 		return s.sweep(ctx, req)
 	}
 	vmid, kind, err := parse(req)
@@ -219,7 +224,7 @@ func (s *server) StartOperation(ctx context.Context, req *pluginpb.StartRequest)
 		return done(req.IdempotencyKey, "succeeded"), nil
 	}
 	r := &run{Key: req.IdempotencyKey, Operation: req.Operation, Kind: kind, VMID: vmid,
-		Phase: "backup", Storage: s.storage, Note: "carrel-freeze " + req.IdempotencyKey}
+		Phase: "backup", Storage: s.storage, Note: s.notePrefix() + req.IdempotencyKey}
 	if err := s.prove(ctx, r); err != nil {
 		return nil, refuse(codes.Unavailable, "%v", err)
 	}
@@ -361,7 +366,7 @@ func (s *server) follow(ctx context.Context, r *run) {
 	}()
 	for !r.Done {
 		var again bool
-		if r.Operation != "machine_freeze" {
+		if r.Operation != "freeze" {
 			if again = s.followThaw(ctx, r); !again {
 				return
 			}
@@ -589,9 +594,9 @@ func (s *server) Cancel(ctx context.Context, req *pluginpb.CancelRequest) (*plug
 	if s.problem != "" {
 		return &pluginpb.Operation{IdempotencyKey: r.Key, State: "running", Task: r.UPID, Message: s.problem}, nil
 	}
-	if !r.Done && r.Operation != "machine_freeze" {
+	if !r.Done && r.Operation != "freeze" {
 		// A restore can be stopped; a half it leaves is removed by the next look.
-		if r.Operation == "machine_thaw" && r.Phase == "restore" && !r.Cancelled {
+		if r.Operation == "thaw" && r.Phase == "restore" && !r.Cancelled {
 			if r.UPID != "" {
 				if ended, _, err := s.pve.taskStatus(ctx, r.UPID); err == nil && !ended {
 					if err := s.pve.stopTask(ctx, r.UPID); err != nil {
@@ -628,7 +633,8 @@ func NewServer() pluginpb.PluginServer { return newServer() }
 func newServer() *server {
 	s := &server{runs: store{dir: os.Getenv("STATE_DIRECTORY")}, now: time.Now,
 		storage:      strings.TrimSpace(os.Getenv("CARREL_BACKUP_STORAGE")),
-		guestStorage: strings.TrimSpace(os.Getenv("CARREL_GUEST_STORAGE")), verifyWait: defaultVerifyWait}
+		guestStorage: strings.TrimSpace(os.Getenv("CARREL_GUEST_STORAGE")), site: strings.TrimSpace(os.Getenv("CARREL_SITE")),
+		verifyWait: defaultVerifyWait}
 	if v := strings.TrimSpace(os.Getenv("CARREL_FREEZE_VERIFY_WAIT")); v != "" {
 		// Seconds; at most an hour, as the node agent bounded it.
 		n, err := strconv.Atoi(v)
@@ -653,6 +659,8 @@ func newServer() *server {
 		s.problem = noStorage
 	case s.guestStorage == "":
 		s.problem = "CARREL_GUEST_STORAGE must name the site's guest storage, where a thaw restores the disks"
+	case !sitePattern.MatchString(s.site):
+		s.problem = "CARREL_SITE must name this carrel site, as the site file's site does: backups are told apart by it"
 	case s.runs.dir == "":
 		s.problem = "no STATE_DIRECTORY"
 	case token == "" || node == "":
@@ -674,5 +682,11 @@ func Problem(p pluginpb.PluginServer) string {
 	}
 	return ""
 }
+
+// sitePattern is a site name, as the site file's site.
+var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// notePrefix starts the notes of every backup a freeze of this site makes.
+func (s *server) notePrefix() string { return freezeNote + s.site + " " }
 
 var backupVolume = regexp.MustCompile(`^[a-z][a-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)

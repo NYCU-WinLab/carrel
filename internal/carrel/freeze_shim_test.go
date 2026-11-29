@@ -39,6 +39,9 @@ func freezePluginInfo() PluginInfo {
 // reportFreeze has every node report the freeze plugin, beside others.
 func reportFreeze(p *Platform, others ...PluginInfo) {
 	pluginPoll = time.Millisecond
+	if msg := CheckPlugins(append([]PluginInfo{freezePluginInfo()}, others...)); msg != "" {
+		panic(msg)
+	}
 	for _, n := range p.Config.Nodes {
 		p.Hub.Hello(n.Name, "s", AgentProtocol, "test", append([]PluginInfo{freezePluginInfo()}, others...))
 		p.Hub.Heartbeat(n.Name, "s", uint64(time.Now().UnixNano()), nil)
@@ -56,17 +59,17 @@ func isFreezeJob(r D) bool { return r["op"] == "plugin" && r["plugin"] == frozen
 func freezeLegacy(r D, target string) []D {
 	params, m := obj(r["params"]), obj(r["machine"])
 	switch r["operation"] {
-	case "machine_freeze":
+	case "freeze":
 		return []D{{"op": "freeze", "machine": m, "freeze_id": r["idempotency_key"]}}
-	case "machine_thaw":
+	case "thaw":
 		return []D{{"op": "thaw", "machine": merge(m, D{"node": target}), "volid": m["backup_volid"], "storage": m["backup_storage"]}}
-	case "frozen_delete":
+	case "frozen-delete":
 		out := []D{}
 		if params["vmid"] != nil {
 			out = append(out, D{"op": "thaw", "machine": pick(params, "vmid", "kind", "name"), "volid": params["volid"], "discard": true})
 		}
 		return append(out, D{"op": "backup_remove", "machine": D{"vmid": params["vmid"]}, "volid": params["volid"], "note": params["note"]})
-	case "backup_sweep":
+	case "backup-sweep":
 		return []D{merge(D{"op": "backup_sweep"}, params)}
 	}
 	return nil
@@ -89,15 +92,15 @@ func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
 	}
 	result := D{}
 	switch r["operation"] {
-	case "machine_freeze":
+	case "freeze":
 		b := obj(last)
 		if b["verification"] != "ok" || b["volid"] == nil {
 			return D{"idempotency_key": key, "state": "failed", "done": true, "error": "the backup was not verified; it was removed"}, nil
 		}
 		result = D{"gone": true, "backup": pick(b, "volid", "size", "note", "verification")}
-	case "machine_thaw":
+	case "thaw":
 		result = pick(obj(last), "thaw_backup")
-	case "backup_sweep":
+	case "backup-sweep":
 		result = obj(last)
 	}
 	return D{"idempotency_key": key, "state": "succeeded", "done": true, "result": result}, nil

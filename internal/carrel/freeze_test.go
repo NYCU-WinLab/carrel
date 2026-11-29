@@ -365,7 +365,7 @@ type keptBackend struct {
 }
 
 func (k keptBackend) Call(ctx context.Context, r D, target string) (any, error) {
-	if isFreezeJob(r) && r["operation"] == "machine_freeze" {
+	if isFreezeJob(r) && r["operation"] == "freeze" {
 		return D{"idempotency_key": r["idempotency_key"], "state": "failed", "done": true,
 			"error": "the machine was not removed; the backup is kept", "error_details": string(encoded(k.details))}, nil
 	}
@@ -1105,5 +1105,14 @@ func TestFreezeRemovesTheRecordWhenReconcileFails(t *testing.T) {
 	}
 	if !deleted || p.Store.Get("machines", "10100") != nil || frozenRow(p.Store, 10100) == nil {
 		t.Fatal("the machine record stayed, or the frozen row is missing")
+	}
+}
+
+// The freeze plugin's Describe passes the check an agent and the hub run on
+// every plugin report: a name the check refuses would leave the plugin
+// unsupported on every node.
+func TestTheFreezePluginPassesTheAgentCheck(t *testing.T) {
+	if msg := CheckPlugins([]PluginInfo{freezePluginInfo()}); msg != "" {
+		t.Fatal(msg)
 	}
 }

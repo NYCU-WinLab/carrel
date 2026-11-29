@@ -26,18 +26,19 @@ const sweepAgeSchema = `"older_than":{"type":"integer","minimum":3600,"maximum":
 // machine: carrel calls them to delete a frozen machine and to sweep.
 func adminOperations() []*pluginpb.OperationType {
 	return []*pluginpb.OperationType{
-		{Name: "frozen_delete", DryRun: true, Idempotent: true, Destructive: true,
+		{Name: "frozen-delete", DryRun: true, Idempotent: true, Destructive: true,
 			Description: "Remove the backup of a frozen machine, after carrel has deleted the frozen record. " +
 				"With vmid, kind and name it first removes what a cut-off thaw restored under that VMID, if the guest is that machine's half. " +
-				"Only a backup whose notes start with carrel-freeze is removed.",
+				"Only a backup whose notes are the given note, or start with carrel-freeze and this site, is removed.",
 			ParamsSchema: `{"type":"object","properties":{"volid":{"type":"string","minLength":1,"maxLength":256},` +
 				`"note":{"type":"string","maxLength":256},"vmid":{"type":"integer","minimum":1},` +
 				`"kind":{"type":"string","enum":["vm","ct"]},"name":{"type":"string","minLength":1,"maxLength":63}},` +
 				`"required":["volid"],"additionalProperties":false}`},
-		{Name: "backup_sweep", DryRun: true, Idempotent: true, Destructive: true,
-			Description: "List the freeze backups on the backup storage that no record names: not in keep (notes) and not in keep_volids. " +
+		{Name: "backup-sweep", DryRun: true, Idempotent: true, Destructive: true,
+			Description: "List this site's freeze backups on the backup storage that no record names: not in keep (notes), not made under a key in keep_keys and not in keep_volids. " +
 				"With older_than (seconds) it also removes the listed ones older than that. A backup whose age is unknown stays.",
 			ParamsSchema: `{"type":"object","properties":{"keep":{"type":"array","maxItems":100000,"items":{"type":"string","maxLength":256}},` +
+				`"keep_keys":{"type":"array","maxItems":100000,"items":{"type":"string","maxLength":128}},` +
 				`"keep_volids":{"type":"array","maxItems":100000,"items":{"type":"string","maxLength":256}},` + sweepAgeSchema + `},"additionalProperties":false}`},
 	}
 }
@@ -70,11 +71,15 @@ func (s *server) guestOf(ctx context.Context, kind string, vmid int, name string
 	return guestForeign, nil
 }
 
-// ownBackup says whether the notes of a backup are those of a freeze, and
-// the record's note when it gave one.
-func ownBackup(b *backup, note string) bool {
+// ownBackup says whether the notes of a backup are the record's note when it
+// gave one, which may be a note from before #202 without a site, or else
+// those of a freeze of this site.
+func (s *server) ownBackup(b *backup, note string) bool {
 	notes := strings.TrimSpace(b.Notes)
-	return strings.HasPrefix(notes, freezeNote) && (note == "" || notes == note)
+	if note != "" {
+		return strings.HasPrefix(notes, freezeNote) && notes == note
+	}
+	return strings.HasPrefix(notes, s.notePrefix())
 }
 
 func (s *server) volumeOK(volid string) error {
@@ -88,7 +93,7 @@ func (s *server) runKey(req *pluginpb.StartRequest) error {
 	if req.DryRun {
 		return nil
 	}
-	if req.Reservation == "" && req.Operation == "machine_thaw" {
+	if req.Reservation == "" && req.Operation == "thaw" {
 		return refuse(codes.InvalidArgument, "a thaw needs carrel's reservation")
 	}
 	if !keyPattern.MatchString(req.IdempotencyKey) {
@@ -97,7 +102,7 @@ func (s *server) runKey(req *pluginpb.StartRequest) error {
 	return nil
 }
 
-// parseThaw reads a start of machine_thaw. carrel sends the frozen record's
+// parseThaw reads a start of thaw. carrel sends the frozen record's
 // facts: the VMID, the kind, the name and the backup's volume and note.
 func (s *server) parseThaw(req *pluginpb.StartRequest) (*run, error) {
 	var params struct {
@@ -133,7 +138,7 @@ func (s *server) parseThaw(req *pluginpb.StartRequest) (*run, error) {
 		Volid: f.Volid, Storage: s.storage, Target: s.guestStorage, Note: strings.TrimSpace(f.Note)}, nil
 }
 
-// parseDelete reads a start of frozen_delete.
+// parseDelete reads a start of frozen-delete.
 func (s *server) parseDelete(req *pluginpb.StartRequest) (*run, error) {
 	var p struct {
 		Volid string `json:"volid"`
@@ -172,12 +177,12 @@ func volidVMID(volid string) int {
 	return n
 }
 
-// startThaw starts machine_thaw or frozen_delete. Everything is checked
+// startThaw starts thaw or frozen-delete. Everything is checked
 // before anything is sent: a refusal proves nothing ran.
 func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pluginpb.Operation, error) {
 	var r *run
 	var err error
-	if req.Operation == "machine_thaw" {
+	if req.Operation == "thaw" {
 		r, err = s.parseThaw(req)
 	} else {
 		r, err = s.parseDelete(req)
@@ -186,14 +191,14 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 		return nil, err
 	}
 	backupVMID := volidVMID(r.Volid)
-	if backupVMID <= 0 || (req.Operation == "machine_thaw" && backupVMID != r.VMID) {
+	if backupVMID <= 0 || (req.Operation == "thaw" && backupVMID != r.VMID) {
 		return nil, refuse(codes.InvalidArgument, "the backup volume does not belong to the machine")
 	}
 	b, err := s.pve.backupVolid(ctx, r.Storage, backupVMID, r.Volid)
 	if err != nil {
 		return nil, refuse(codes.Unavailable, "list the backups: %v", err)
 	}
-	if b != nil && !ownBackup(b, r.Note) {
+	if b != nil && !s.ownBackup(b, r.Note) {
 		return nil, refuse(codes.FailedPrecondition, "the backup %s is not the backup of a frozen machine", r.Volid)
 	}
 	state := guestAbsent
@@ -202,7 +207,7 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 			return nil, refuse(codes.Unavailable, "read the guest: %v", err)
 		}
 	}
-	if req.Operation == "machine_thaw" {
+	if req.Operation == "thaw" {
 		switch {
 		case state == guestForeign:
 			return nil, refuse(codes.FailedPrecondition, "the VMID %d is in use by another guest; if it is an unlocked cut-off restore of this machine, %s",
@@ -211,7 +216,7 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 			// No run of this key restored it: an unlocked cut-off restore
 			// also looks whole. Never remove the only backup on that guess.
 			return nil, refuse(codes.FailedPrecondition, "the VMID %d holds a guest named %s while the backup %s is still on the storage; "+
-				"it may be a cut-off restore that was unlocked, so the backup is kept: if it is, %s; if it is the restored machine, remove the backup with frozen_delete",
+				"it may be a cut-off restore that was unlocked, so the backup is kept: if it is, %s; if it is the restored machine, remove the backup with frozen-delete",
 				r.VMID, r.Name, r.Volid, destroyHint(r.Kind, r.VMID, false))
 		case state == guestWhole && b == nil:
 			// A thaw that finished and removed its backup, asked again.
@@ -232,7 +237,7 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 	case r.Done:
 	case state == guestHalf:
 		r.Phase = "discard"
-	case req.Operation == "machine_thaw" && state == guestAbsent:
+	case req.Operation == "thaw" && state == guestAbsent:
 		r.Phase = "restore"
 	default:
 		r.Phase = "remove"
@@ -369,7 +374,7 @@ func (s *server) followDiscard(ctx context.Context, r *run) bool {
 		// A restore that failed: its half is gone.
 		s.lose(r, r.Error+"; the half restored machine was removed")
 		return false
-	case r.Operation == "machine_thaw":
+	case r.Operation == "thaw":
 		// A cut-off thaw of an earlier run: restore again.
 		r.Phase, r.UPID, r.Before, r.SentAt = "restore", "", nil, 0
 		var api *apiError
@@ -391,7 +396,7 @@ func (s *server) followRemove(ctx context.Context, r *run) bool {
 		slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
 		return false
 	}
-	if b != nil && !ownBackup(b, r.Note) {
+	if b != nil && !s.ownBackup(b, r.Note) {
 		s.fail(r, "the backup "+r.Volid+" is not the backup of a frozen machine")
 		return false
 	}
@@ -402,7 +407,7 @@ func (s *server) followRemove(ctx context.Context, r *run) bool {
 			left, cause = b, err.Error()
 		}
 	}
-	if r.Operation == "machine_thaw" {
+	if r.Operation == "thaw" {
 		r.Done, r.State, r.Result = true, "succeeded", thawResult(r, left)
 		if left != nil {
 			slog.Warn("freeze_thaw_backup_kept", "key", r.Key, "volid", left.Volid, "error", cause)
@@ -423,6 +428,7 @@ func (s *server) followRemove(ctx context.Context, r *run) bool {
 func (s *server) sweep(ctx context.Context, req *pluginpb.StartRequest) (*pluginpb.Operation, error) {
 	var p struct {
 		Keep       []string `json:"keep"`
+		KeepKeys   []string `json:"keep_keys"`
 		KeepVolids []string `json:"keep_volids"`
 		OlderThan  int64    `json:"older_than"`
 	}
@@ -433,11 +439,18 @@ func (s *server) sweep(ctx context.Context, req *pluginpb.StartRequest) (*plugin
 	if err != nil {
 		return nil, refuse(codes.Unavailable, "list the backups: %v", err)
 	}
+	// A key names the note a freeze of this site writes under it.
+	keep := slices.Clone(p.Keep)
+	for _, k := range p.KeepKeys {
+		keep = append(keep, s.notePrefix()+k)
+	}
 	orphans, removed, failed := []string{}, []string{}, []string{}
 	for i := range list {
 		b := &list[i]
 		notes := strings.TrimSpace(b.Notes)
-		if !strings.HasPrefix(notes, freezeNote) || slices.Contains(p.Keep, notes) || slices.Contains(p.KeepVolids, b.Volid) || !backupVolume.MatchString(b.Volid) {
+		// Another site's backups, and those without a site, are never this
+		// sweep's: only the record that names one removes it.
+		if !strings.HasPrefix(notes, s.notePrefix()) || slices.Contains(keep, notes) || slices.Contains(p.KeepVolids, b.Volid) || !backupVolume.MatchString(b.Volid) {
 			continue
 		}
 		orphans = append(orphans, b.Volid)

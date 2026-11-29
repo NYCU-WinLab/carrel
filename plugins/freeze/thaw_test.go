@@ -17,7 +17,7 @@ import (
 	"github.com/NYCU-WinLab/carrel/internal/pluginpb"
 )
 
-const frozenNote = "carrel-freeze k1"
+const frozenNote = "carrel-freeze b09 k1"
 
 // thawNode is a fake PVE node for thaws: VMID 10100 is frozen, its backup is
 // on the storage, and the guest is not on the node.
@@ -179,14 +179,14 @@ func thawSite(t *testing.T) (*server, *thawNode) {
 }
 
 func thawReq(key string) *pluginpb.StartRequest {
-	return &pluginpb.StartRequest{IdempotencyKey: key, Operation: "machine_thaw", Reservation: "res-2",
+	return &pluginpb.StartRequest{IdempotencyKey: key, Operation: "thaw", Reservation: "res-2",
 		Params: `{"machine":"10100"}`,
 		Machine: `{"vmid":10100,"kind":"vm","name":"box","power_state":"stopped","backup_volid":"` + volid +
 			`","backup_storage":"pbs","backup_note":"` + frozenNote + `"}`}
 }
 
 func deleteReq(key, params string) *pluginpb.StartRequest {
-	return &pluginpb.StartRequest{IdempotencyKey: key, Operation: "frozen_delete", Params: params}
+	return &pluginpb.StartRequest{IdempotencyKey: key, Operation: "frozen-delete", Params: params}
 }
 
 func resultOf(t *testing.T, op *pluginpb.Operation) map[string]any {
@@ -485,15 +485,21 @@ func TestSweepListsOnlyBackupsNoRecordOwns(t *testing.T) {
 	s, n := thawSite(t)
 	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
 	n.backups = map[string]*thawBackup{
-		"pbs:backup/vm/1/a": {notes: "carrel-freeze owned", ctime: old, verified: "ok"},
-		"pbs:backup/vm/2/a": {notes: "carrel-freeze by-volume", ctime: old, verified: "ok"},
-		"pbs:backup/vm/3/a": {notes: "carrel-freeze orphan", ctime: old, verified: "ok", protected: 1},
-		"pbs:backup/vm/4/a": {notes: "carrel-freeze young", ctime: time.Now().Unix(), verified: "ok"},
+		"pbs:backup/vm/1/a": {notes: "carrel-freeze b09 owned", ctime: old, verified: "ok"},
+		"pbs:backup/vm/2/a": {notes: "carrel-freeze b09 by-volume", ctime: old, verified: "ok"},
+		"pbs:backup/vm/3/a": {notes: "carrel-freeze b09 orphan", ctime: old, verified: "ok", protected: 1},
+		"pbs:backup/vm/4/a": {notes: "carrel-freeze b09 young", ctime: time.Now().Unix(), verified: "ok"},
 		"pbs:backup/vm/5/a": {notes: "nightly job", ctime: old, verified: "ok"},
-		"pbs:backup/vm/6/a": {notes: "carrel-freeze no-age", verified: "ok"},
+		"pbs:backup/vm/6/a": {notes: "carrel-freeze b09 no-age", verified: "ok"},
+		// Another site's backup on the same datastore, and one from before
+		// #202 without a site: neither is this sweep's.
+		"pbs:backup/vm/7/a": {notes: "carrel-freeze b10 orphan", ctime: old, verified: "ok"},
+		"pbs:backup/vm/8/a": {notes: "carrel-freeze siteless", ctime: old, verified: "ok"},
+		// A freeze's run whose fate carrel has not heard: kept by its key.
+		"pbs:backup/vm/9/a": {notes: "carrel-freeze b09 op9-1", ctime: old, verified: "ok"},
 	}
-	req := &pluginpb.StartRequest{Operation: "backup_sweep", DryRun: true,
-		Params: `{"keep":["carrel-freeze owned"],"keep_volids":["pbs:backup/vm/2/a"],"older_than":604800}`}
+	req := &pluginpb.StartRequest{Operation: "backup-sweep", DryRun: true,
+		Params: `{"keep":["carrel-freeze b09 owned"],"keep_keys":["op9-1"],"keep_volids":["pbs:backup/vm/2/a"],"older_than":604800}`}
 	op := start(t, s, req)
 	res := resultOf(t, op)
 	orphans, _ := res["orphans"].([]any)
@@ -501,18 +507,18 @@ func TestSweepListsOnlyBackupsNoRecordOwns(t *testing.T) {
 	for _, o := range orphans {
 		got = append(got, o.(string))
 	}
-	if !op.Done || len(got) != 3 || n.called("DELETE") != 0 || len(n.backups) != 6 {
+	if !op.Done || len(got) != 3 || n.called("DELETE") != 0 || len(n.backups) != 9 {
 		t.Fatalf("op %+v calls %v", op, n.calls)
 	}
 	// Listing only: no older_than, nothing removed.
-	req.DryRun, req.Params = false, `{"keep":["carrel-freeze owned"],"keep_volids":["pbs:backup/vm/2/a"]}`
+	req.DryRun, req.Params = false, `{"keep":["carrel-freeze b09 owned"],"keep_keys":["op9-1"],"keep_volids":["pbs:backup/vm/2/a"]}`
 	if op := start(t, s, req); len(resultOf(t, op)["removed"].([]any)) != 0 || n.called("DELETE") != 0 {
 		t.Fatalf("op %+v", op)
 	}
 	// With older_than only the old orphan with a known age goes.
-	req.Params = `{"keep":["carrel-freeze owned"],"keep_volids":["pbs:backup/vm/2/a"],"older_than":604800}`
+	req.Params = `{"keep":["carrel-freeze b09 owned"],"keep_keys":["op9-1"],"keep_volids":["pbs:backup/vm/2/a"],"older_than":604800}`
 	op = start(t, s, req)
-	if removed := resultOf(t, op)["removed"].([]any); len(removed) != 1 || removed[0] != "pbs:backup/vm/3/a" || len(n.backups) != 5 {
+	if removed := resultOf(t, op)["removed"].([]any); len(removed) != 1 || removed[0] != "pbs:backup/vm/3/a" || len(n.backups) != 8 {
 		t.Fatalf("op %+v backups %v", op, n.backups)
 	}
 }

@@ -391,6 +391,71 @@ def test_a_rollback_that_cannot_clear_the_jump_generations_warns_and_starts_carr
     assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls
 
 
+def frozen_node(module, monkeypatch, tmp_path, flag=True, refuse=False):
+    """A failed deploy whose binary in CT 100 may know -move-frozen-back (#720)."""
+    node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate")
+    plain = module.subprocess.run
+
+    def run(args, **kw):
+        out = plain(args, **kw)
+        if tuple(args[-1:]) == ("-h",):
+            return SimpleNamespace(
+                returncode=0, stdout="", stderr="  -move-frozen-back\n" if flag else "  -version\n"
+            )
+        if "-move-frozen-back" in args and refuse:
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="operation op1 (machine_freeze) is still running"
+            )
+        return out
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return node
+
+
+MOVE_BACK = (
+    "pct",
+    "exec",
+    "100",
+    "--",
+    "runuser",
+    "-u",
+    "carrel",
+    "--",
+    "/usr/local/bin/carrel",
+    "-move-frozen-back",
+)
+START = ("pct", "exec", "100", "--", "systemctl", "start", "carrel")
+
+
+def test_a_rollback_moves_the_frozen_records_back_before_the_older_binary(tmp_path, monkeypatch):
+    """The older release's sweep reads only core rows: it must find them again (#720)."""
+    module = load("install-control.py")
+    node = frozen_node(module, monkeypatch, tmp_path)
+    with pytest.raises(RuntimeError):
+        module.host(staged(tmp_path), "1.0.0")
+    stopped = ("pct", "exec", "100", "--", "systemctl", "stop", "carrel")
+    stop = max(i for i, c in enumerate(node.calls) if c == stopped)
+    restore = next(i for i, c in enumerate(node.calls) if c[6:8] == ("ct", "restore"))
+    assert stop < node.calls.index(MOVE_BACK) < restore < node.calls.index(START)
+
+
+def test_a_rollback_whose_move_back_refuses_keeps_carrel_stopped(tmp_path, monkeypatch, capsys):
+    module = load("install-control.py")
+    node = frozen_node(module, monkeypatch, tmp_path, refuse=True)
+    with pytest.raises(SystemExit, match="move-frozen-back refused"):
+        module.host(staged(tmp_path), "1.0.0")
+    assert START not in node.calls
+    assert "still running" in capsys.readouterr().err
+
+
+def test_a_binary_without_the_move_back_has_nothing_to_move(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = frozen_node(module, monkeypatch, tmp_path, flag=False)
+    with pytest.raises(RuntimeError):
+        module.host(staged(tmp_path), "1.0.0")
+    assert MOVE_BACK not in node.calls and START in node.calls
+
+
 def test_a_rollback_that_clears_the_jump_generations_does_not_warn(tmp_path, monkeypatch, capsys):
     module = load("install-control.py")
     Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate", jump=True)
