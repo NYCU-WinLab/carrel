@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/NYCU-WinLab/carrel/compare/freeze-v0.1.0...freeze-v0.2.0) (2026-11-29)
+
+
+### Features
+
+* run freeze and thaw in the freeze plugin ([#941](https://github.com/NYCU-WinLab/carrel/issues/941)) ([f1ad6ad](https://github.com/NYCU-WinLab/carrel/commit/f1ad6addc1114ff58b670bd99fff1bf4843c9929))
+
 ## 0.1.0 (2026-11-28)
 
 

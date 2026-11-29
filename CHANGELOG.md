@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.22.0](https://github.com/NYCU-WinLab/carrel/compare/v0.21.0...v0.22.0) (2026-11-29)
+
+
+### Features
+
+* add the freeze plugin token setup script ([#944](https://github.com/NYCU-WinLab/carrel/issues/944)) ([c3f42a0](https://github.com/NYCU-WinLab/carrel/commit/c3f42a0beb7888400d80ea183ca1da1b66e0242f))
+* add the tag plugin, written from the plugin guide ([#942](https://github.com/NYCU-WinLab/carrel/issues/942)) ([e67d542](https://github.com/NYCU-WinLab/carrel/commit/e67d5422d127576cfbd68ac869ac6067cbbf32a7))
+* **carrel:** drop an object record when a failed create or delete reports made_nothing ([#962](https://github.com/NYCU-WinLab/carrel/issues/962)) ([d39498a](https://github.com/NYCU-WinLab/carrel/commit/d39498addb24cfe58b1fd2159a66b790d963ab9c))
+* run freeze and thaw in the freeze plugin ([#941](https://github.com/NYCU-WinLab/carrel/issues/941)) ([f1ad6ad](https://github.com/NYCU-WinLab/carrel/commit/f1ad6addc1114ff58b670bd99fff1bf4843c9929))
+
 ## [0.21.0](https://github.com/NYCU-WinLab/carrel/compare/v0.20.1...v0.21.0) (2026-11-29)
 
 
