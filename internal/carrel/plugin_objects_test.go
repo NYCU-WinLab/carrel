@@ -457,3 +457,23 @@ func TestAPluginObjectGoesOnMadeNothing(t *testing.T) {
 		t.Fatal("a delete that reported made_nothing kept the record")
 	}
 }
+
+// A VMID is held on one site (#1037): a record whose VMID another site's
+// record holds is refused, and nothing is reserved or charged.
+func TestNoVMIDCanExistOnTwoSites(t *testing.T) {
+	p, _ := withCopyPlugin(t)
+	other := pluginObject{ID: "copies/copy/10100/theirs", Plugin: "copies", Kind: "copy", Name: "theirs", VMID: 10100, State: "ready", Site: "gpu"}
+	p.Store.Put(pluginObjectRows, other.ID, 1, decode(string(encoded(other))))
+	r := member(p, "copies_take", D{"machine": "web", "name": "mine", "wait_seconds": 5})
+	if f := failure(r); f["code"] != "conflict" || !strings.Contains(str(f["message"]), "10100") {
+		t.Fatalf("a VMID held on another site was reserved: %s", encoded(r))
+	}
+	if _, ok := copyRow(p, "mine"); ok || num(quotaUsed(p, "copies")) != 0 {
+		t.Fatal("the refused record was kept or charged")
+	}
+	// The same site is not refused.
+	other.Site, other.Name, other.ID = "b09", "ours", "copies/copy/10100/ours"
+	p.Store.Put(pluginObjectRows, other.ID, 1, decode(string(encoded(other))))
+	p.Store.Remove(pluginObjectRows, "copies/copy/10100/theirs")
+	assertOK(t, member(p, "copies_take", D{"machine": "web", "name": "mine", "wait_seconds": 5}))
+}

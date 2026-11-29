@@ -354,6 +354,23 @@ func pluginObjectID(plugin, kind string, vmid any, name string) string {
 	return fmt.Sprintf("%s/%s/%d/%s", plugin, kind, integer(vmid), name)
 }
 
+// recordSite is the site a record is held on: a record from before sites
+// has none and reads as the first site.
+func (p *Platform) recordSite(name string) string {
+	return or(name, p.home().Name)
+}
+
+// refuseVMIDOnAnotherSite keeps a VMID on one site (#1037): a record with
+// the VMID already held by a record of another site refuses the new one. The
+// rule is checked when the record is reserved, not by an index.
+func (e *Execution) refuseVMIDOnAnotherSite(id string, vmid int, site string) {
+	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
+		if o.VMID == vmid && o.ID != id && e.P.recordSite(o.Site) != site {
+			fail("conflict", fmt.Sprintf("VMID %d is held on site %s", vmid, e.P.recordSite(o.Site)), D{"recovery": "contact_administrator"})
+		}
+	}
+}
+
 // planPluginObject checks an object operation against the record, the quota
 // and the node, and changes nothing. It returns the record's id, the record
 // if there is one, and what a create charges the record.
@@ -383,6 +400,7 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			}
 			fail("conflict", titled(op.ObjectKind)+" exists", D{"recovery": "revise_request", "state": row.State})
 		}
+		e.refuseVMIDOnAnotherSite(id, integer(m["vmid"]), e.P.siteOf(m).Name)
 		charge := pluginCharge(k, m)
 		q := e.Quota(t, e.pluginDelta(integer(t["n"]), charge))
 		// A measured dimension holds nothing new yet, so there is no size to
