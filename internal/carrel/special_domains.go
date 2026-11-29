@@ -160,8 +160,13 @@ func (e *Execution) zoneRecords(z zoneAccess) []D {
 // now, at the name carrel writes for it.
 func (e *Execution) recordOfOwn(r D) bool {
 	comment, name := str(r["comment"]), str(r["name"])
-	if comment == acmeOwner || comment == originOwner || comment == zoneProbeOwner {
+	if comment == acmeOwner || comment == zoneProbeOwner {
 		return true
+	}
+	// The origin record is this site's only at its own host: in a zone shared
+	// with another site, that site's origin record is someone else's.
+	if comment == originOwner {
+		return name == e.P.Config.OriginHost()
 	}
 	if id, ok := strings.CutPrefix(comment, e.P.dnsOwner("grant", "")); ok {
 		g, held := rowOf[domainGrant](e.S, "domain_grants", id)
@@ -300,6 +305,18 @@ func (e *Execution) checkGrantOverlap(t D, kind, name, ignore, ignoreGrant, zone
 		}
 		if recorded == name && (addressRecord(r) && kind != "srv" || r["type"] == "SRV" && kind == "srv") {
 			existing = true
+		}
+		// Someone else's wildcard address record already answers for an exact
+		// name (or an SRV base) under it; an exact record would shadow it, so
+		// it needs adopt like any existing record.
+		if !covering(kind) && addressRecord(r) && strings.HasPrefix(recorded, "*.") {
+			target := name
+			if kind == "srv" {
+				target = srvBase(name)
+			}
+			if under(target, strings.TrimPrefix(recorded, "*.")) && target != strings.TrimPrefix(recorded, "*.") {
+				existing = true
+			}
 		}
 		// Someone else's address at the name an SRV record would speak for
 		// is taken over only with adopt.

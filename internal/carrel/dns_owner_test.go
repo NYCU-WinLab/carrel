@@ -100,7 +100,8 @@ func TestZoneScanTakesOnlyCurrentOwnRecords(t *testing.T) {
 		{"api.winlab.tw", "", true},
 		// Carrel's own challenge, origin and probe records, on any site.
 		{"_acme-challenge.api.winlab.tw", "carrel:acme", false},
-		{"api.winlab.tw", "carrel:origin", false},
+		// The origin record is this site's only at its own host.
+		{"api.winlab.tw", "carrel:origin", true},
 		{"_carrel-probe.api.winlab.tw", "carrel:zone-probe", false},
 	} {
 		dns.records = map[string][]D{c.name: {{"id": "y", "type": "A", "name": c.name, "content": "192.0.2.9", "comment": c.comment}}}
@@ -116,6 +117,9 @@ func TestZoneScanTakesOnlyCurrentOwnRecords(t *testing.T) {
 	if e.recordOfOwn(D{"type": "A", "name": "www.winlab.tw", "comment": "carrel:stg:grant:g9"}) {
 		t.Error("took a record at another name for the grant's")
 	}
+	if !e.recordOfOwn(D{"type": "A", "name": p.Config.OriginHost(), "comment": "carrel:origin"}) {
+		t.Error("did not take the origin record at this site's origin host")
+	}
 	// A wildcard over carrel's own records is no conflict, named site or not;
 	// over another site's record it is.
 	for _, site := range []string{"", "b09", "stg"} {
@@ -123,7 +127,6 @@ func TestZoneScanTakesOnlyCurrentOwnRecords(t *testing.T) {
 		for _, r := range []D{
 			{"id": "a", "type": "TXT", "name": "_acme-challenge.x.shop.winlab.tw", "comment": "carrel:acme"},
 			{"id": "b", "type": "TXT", "name": "_carrel-probe.x.shop.winlab.tw", "comment": "carrel:zone-probe"},
-			{"id": "c", "type": "A", "name": "x.shop.winlab.tw", "content": "192.0.2.9", "comment": "carrel:origin"},
 		} {
 			dns.records = map[string][]D{str(r["name"]): {r}}
 			if err := attempt(func() { e.checkGrantOverlap(who, "wildcard", "*.shop.winlab.tw", "", "", "winlab.tw") }); err != nil {
