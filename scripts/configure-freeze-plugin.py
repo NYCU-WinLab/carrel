@@ -15,8 +15,10 @@ plugin checks for in its Probe (plugins/freeze/pve.go), and nothing else:
 Its secret lives in /etc/pve/priv, which the cluster shares and only root can
 read, so every node uses the same token; each node adds its own /nodes ACL
 and its guest storage's, noted beside the secret. Two runs never overlap: each takes
-a cluster lock, a directory made in /etc/pve (pmxcfs makes it atomically on every
-node, and drops one nobody renewed after two minutes), and waits for it up to 90 seconds.
+a cluster lock, a directory made in /etc/pve that pmxcfs makes atomically on every
+node, and waits for it up to 90 seconds. A run stops after 60 seconds with the lock,
+and a lock left by a run that died is removed after two minutes when the next run
+asks for it, as PVE's own cfs_lock does.
 A rerun keeps exactly the ACLs some node's run noted, and an administrator's
 NoAccess, and removes every other ACL of the token; --remove takes the token
 and all of them away, on every node. A token that expires is replaced.
@@ -32,7 +34,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -43,9 +47,13 @@ NODES = Path("/etc/pve/priv/carrel-freeze-nodes.json")
 LOCAL = Path("/etc/pve/local")
 CLUSTER_CA = Path("/etc/pve/pve-root-ca.pem")
 # A directory in the cluster file system is a lock every node sees: mkdir
-# either makes it or fails, and pmxcfs removes a stale one by itself.
+# either makes it or fails. pmxcfs removes one older than two minutes only
+# when a contender asks, with utime(lock, (0, 0)).
 LOCK = Path("/etc/pve/priv/lock/carrel-freeze")
 LOCK_WAIT = 90
+# A run holding the lock stops well before pmxcfs lets another take it, as
+# PVE's cfs_lock does with 60 seconds.
+LOCK_HOLD = 60
 SITE = Path("/etc/carrel/site.json")
 PLUGIN_ENV = Path("/etc/carrel/plugins")
 ENV = PLUGIN_ENV / "freeze.env"
@@ -77,12 +85,27 @@ def cluster_lock():
         except FileExistsError:
             if time.monotonic() >= deadline:
                 raise SystemExit(f"Another run holds {LOCK}; wait for it, then run this again")
+            # Ask pmxcfs to drop the lock if it expired: a run that died leaves it.
+            with contextlib.suppress(OSError):
+                os.utime(LOCK, (0, 0))
             time.sleep(1)
+
+    def expired(signum, frame):
+        raise SystemExit(
+            f"This run held {LOCK} for {LOCK_HOLD} seconds and stopped; check the token's ACLs and run it again"
+        )
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(LOCK_HOLD)
     try:
         yield
     finally:
-        with contextlib.suppress(OSError):
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+        try:
             LOCK.rmdir()
+        except OSError as e:
+            print(f"Could not release {LOCK} ({e}); the next run takes it after two minutes", file=sys.stderr)
 
 
 def pveum(*args, optional=False):

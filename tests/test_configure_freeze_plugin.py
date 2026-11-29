@@ -286,3 +286,42 @@ def test_a_run_holding_the_lock_stops_the_next_and_releases_it(node, monkeypatch
     assert not m.LOCK.exists()
     run(m, monkeypatch, "--remove")
     assert not m.LOCK.exists()
+
+
+def test_a_stale_lock_is_taken_after_asking_pmxcfs_to_drop_it(node, monkeypatch, capsys):
+    m, state, _ = node
+    m.LOCK.mkdir(parents=True)
+    monkeypatch.setattr(m, "LOCK_WAIT", 5)
+    monkeypatch.setattr(m.time, "sleep", lambda s: None)
+    asked = []
+
+    def utime(path, times):
+        # pmxcfs removes an expired lock when a contender sets its times to 0.
+        asked.append((Path(path), times))
+        Path(path).rmdir()
+
+    monkeypatch.setattr(m.os, "utime", utime)
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert asked == [(m.LOCK, (0, 0))]
+    assert state["tokens"] == ["carrel-freeze"]
+    assert not m.LOCK.exists()
+
+
+def test_the_lock_is_released_when_the_run_fails_or_runs_too_long(node, monkeypatch, capsys):
+    m, _, _ = node
+    alarms = []
+    monkeypatch.setattr(m.signal, "alarm", lambda s: alarms.append(s))
+    monkeypatch.setattr(m, "pvesh_storages", lambda: (_ for _ in ()).throw(RuntimeError("pvesh failed")))
+    with pytest.raises(RuntimeError, match="pvesh failed"):
+        run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert alarms == [m.LOCK_HOLD, 0]
+    assert m.LOCK_HOLD < 120
+    assert not m.LOCK.exists()
+
+    def stall():
+        m.signal.getsignal(m.signal.SIGALRM)(m.signal.SIGALRM, None)
+
+    monkeypatch.setattr(m, "pvesh_storages", stall)
+    with pytest.raises(SystemExit, match="held .* for 60 seconds"):
+        run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert not m.LOCK.exists()
