@@ -14,9 +14,10 @@ plugin checks for in its Probe (plugins/freeze/pve.go), and nothing else:
 
 Its secret lives in /etc/pve/priv, which the cluster shares and only root can
 read, so every node uses the same token; each node adds its own /nodes ACL
-and its guest storage's. Run it on one node at a time. A rerun removes any
-other ACL of the token, but keeps the freeze roles' ACLs on other nodes and
-storages; --remove takes the token and all of them away, on every node.
+and its guest storage's, noted beside the secret. Run it on one node at a time.
+A rerun keeps exactly the ACLs some node's run noted, and an administrator's
+NoAccess, and removes every other ACL of the token; --remove takes the token
+and all of them away, on every node. A token that expires is replaced.
 The script writes this node's environment file for the plugin, root's and
 mode 0600, with the site's name from /etc/carrel/site.json, which every
 backup note carries, and copies the cluster CA where the plugin's dynamic
@@ -32,6 +33,9 @@ import subprocess
 from pathlib import Path
 
 SECRET = Path("/etc/pve/priv/carrel-freeze.json")
+# Which storages each node uses, shared like the secret: a rerun keeps
+# exactly the ACLs some node needs.
+NODES = Path("/etc/pve/priv/carrel-freeze-nodes.json")
 LOCAL = Path("/etc/pve/local")
 CLUSTER_CA = Path("/etc/pve/pve-root-ca.pem")
 SITE = Path("/etc/carrel/site.json")
@@ -112,17 +116,23 @@ def acls(node, backup, guest):
     return out
 
 
-def kept(acl, want):
-    """Whether a rerun keeps an ACL of the token: this run's, or a freeze role's
-    on another node or storage, which that node's run added."""
-    path, role = acl.get("path", ""), acl.get("roleid")
-    if want.get(path) == role:
-        return True
-    parts = path.split("/")
-    if len(parts) != 3 or parts[0] or not NAME.fullmatch(parts[2]):
-        return False
-    return (parts[1], role) in (("nodes", "CarrelFreezeNode"), ("storage", "CarrelFreezeGuest"),
-                                ("storage", "CarrelFreezeBackup"))
+def nodes_file():
+    try:
+        nodes = json.loads(NODES.read_text())
+    except (OSError, ValueError):
+        return {}
+    return nodes if isinstance(nodes, dict) else {}
+
+
+def needed(nodes):
+    """Every ACL some node's run asked for, as (path, role) pairs."""
+    out = set()
+    for name, n in nodes.items():
+        if NAME.fullmatch(name) and isinstance(n, dict):
+            backup, guest = n.get("backup"), n.get("guest")
+            if isinstance(backup, str) and isinstance(guest, str) and STORAGE.fullmatch(backup) and STORAGE.fullmatch(guest):
+                out |= set(acls(name, backup, guest).items())
+    return out
 
 
 def write(path, text, mode):
@@ -148,7 +158,7 @@ def remove():
     pveum("user", "token", "remove", "root@pam", TOKEN, optional=True)
     for role in ROLES:
         pveum("role", "delete", role, optional=True)
-    for path in (SECRET, ENV, CA):
+    for path in (SECRET, NODES, ENV, CA):
         path.unlink(missing_ok=True)
         path.with_name(path.name + ".tmp").unlink(missing_ok=True)
     if (
@@ -168,7 +178,7 @@ def main():
     )
     parser.add_argument("--guest-storage", help="the PVE storage a thawed machine's disks go to")
     parser.add_argument(
-        "--remove", action="store_true", help="remove the token, its roles and this node's files"
+        "--remove", action="store_true", help="remove the token, its roles and ACLs on every node, and this node's files"
     )
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -188,11 +198,12 @@ def main():
         state = "preserved"
         # Without privilege separation a token holds all of root@pam's
         # privileges, whatever its ACLs say.
-        if str(token.get("privsep")) != "1" or str(token.get("expire", 0)) != "0":
-            pveum("user", "token", "modify", "root@pam", TOKEN, "--privsep", "1", "--expire", "0")
+        if str(token.get("privsep")) != "1":
+            pveum("user", "token", "modify", "root@pam", TOKEN, "--privsep", "1")
             state = "preserved, separated"
-    else:
-        # A token without its file has a secret nobody can read again: replace it.
+    if not (SECRET.exists() and token_exists) or str(token.get("expire") or 0) != "0":
+        # A token without its file has a secret nobody can read again, and an
+        # expiring one's secret must not live on: replace it.
         if token_exists:
             pveum("user", "token", "remove", "root@pam", TOKEN)
         token = json.loads(
@@ -220,10 +231,15 @@ def main():
     for role, privs in ROLES.items():
         pveum("role", "modify" if role in have else "add", role, "--privs", privs)
     want = acls(node, backup, guest)
+    nodes = nodes_file()
+    nodes[node] = {"backup": backup, "guest": guest}
+    write(NODES, json.dumps(nodes, sort_keys=True), 0o600)
+    keep = needed(nodes)
     for a in listed("acl", "list"):
-        if a.get("ugid") == TOKEN_ID and not kept(a, want):
+        # An administrator's NoAccess on a guest or path stays: it denies what /vms grants.
+        if a.get("ugid") == TOKEN_ID and a.get("roleid") != "NoAccess" and (a.get("path"), a.get("roleid")) not in keep:
             pveum("acl", "delete", a["path"], "--tokens", TOKEN_ID, "--roles", a["roleid"])
-    for path, role in want.items():
+    for path, role in sorted(keep):
         pveum("acl", "modify", path, "--tokens", TOKEN_ID, "--roles", role)
     authorization = json.loads(SECRET.read_text())["authorization"]
     PLUGIN_ENV.mkdir(mode=0o755, parents=True, exist_ok=True)
