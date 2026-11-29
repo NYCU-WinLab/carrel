@@ -21,7 +21,7 @@ import (
 // require released first; the site's freeze_release list picks among them.
 var freezeReleasable = []string{"public_ips", "special_ports", "special_domains"}
 
-var backupVolume = regexp.MustCompile(`^[a-z][a-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
+var backupVolume = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
 
 // backupStore is the storage a backup volume is on, its prefix: a release
 // before #720 needs it to thaw the machine after a rollback.

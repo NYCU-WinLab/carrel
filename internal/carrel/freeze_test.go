@@ -1321,3 +1321,16 @@ func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
 		t.Fatalf("the thaw was placed on %v", m)
 	}
 }
+
+func TestBackupVolumeAcceptsUpperCaseStorageID(t *testing.T) {
+	for _, v := range []string{"Backup:backup/vzdump-qemu-100-x.vma.zst", "backup:backup/vzdump-qemu-100-x.vma.zst"} {
+		if !backupVolume.MatchString(v) {
+			t.Errorf("backupVolume rejected %q", v)
+		}
+	}
+	for _, v := range []string{"1backup:backup/x", "-b:backup/x", ":backup/x"} {
+		if backupVolume.MatchString(v) {
+			t.Errorf("backupVolume accepted %q", v)
+		}
+	}
+}
