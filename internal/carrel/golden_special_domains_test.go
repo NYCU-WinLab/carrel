@@ -20,7 +20,7 @@ func TestGoldenSpecialDomains(t *testing.T) {
 	p, b, _ := originFixture(t)
 	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": "0123456789abcdef0123456789abcdef", "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
 	p.Config.CloudflareAPI = dns.serve(t).URL
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	p.Config.ZoneDir = t.TempDir()
 	p.sshProbe = func(context.Context, D) bool { return true }
 	e := p.execution(context.Background())

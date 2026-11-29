@@ -55,14 +55,14 @@ func parseCloneURL(raw string) string {
 	return ""
 }
 
-func pullNextSteps(app D) []string {
+func pullNextSteps(app D, publish string) []string {
 	return []string{
 		"Run install on the machine over SSH with the agent token on its standard input, from the client: printf '%s\\n' <agent_token> | ssh <machine> <install, quoted for the remote shell>. It needs sudo.",
 		"For a private repository, add the deploy key that app_get shows after install to the repository as a read-only deploy key. A public https URL needs none.",
 		"The agent checks the branch every minute. For a deploy within seconds, have the repository call webhook_url (POST, any body) on push. A call also builds the branch head again when its last build failed. Keep webhook_url secret: anyone with it can make the agent build, though only the linked branch is ever built; app_webhook_rotate replaces it.",
 		"Keep symbolic links in the built tree relative and inside it: the agent refuses a release with an absolute link or one that leaves the release directory.",
 		"Write runtime secrets to /srv/apps/" + str(app["name"]) + "/env on the machine; they never pass through carrel.",
-		"Publish the port with domain_add when the app should answer on HTTPS.",
+		publish,
 	}
 }
 

@@ -43,7 +43,9 @@ var zonePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a
 // maintenance removes them on a site with no gateway too (#991).
 func (e *Execution) siteZone() zoneAccess {
 	e.P.requireNamed("site_names")
-	return zoneAccess{Name: specialZone, ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken}
+	z := zoneAccess{Name: specialZone, ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken}
+	requireProviderKeys(z)
+	return z
 }
 
 // requireSiteNames refuses a name under the site's own domain on a site with
@@ -54,6 +56,17 @@ func (e *Execution) requireSiteNames() {
 	// Before the provider: a name needs the gateway that serves it.
 	e.P.requireNamed("domains")
 	e.P.requireNamed("site_names")
+	requireProviderKeys(zoneAccess{ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken})
+}
+
+// requireProviderKeys is the last guard before a request leaves for the DNS
+// provider: a zone with no id or no token (one of the two keys set without
+// the other) sends nothing.
+func requireProviderKeys(z zoneAccess) {
+	if z.ID == "" || z.Token == "" {
+		fail("unsupported", "The DNS provider is half configured: set both cloudflare_zone and cloudflare_token, or neither",
+			D{"feature": "site_names", "sites_with_feature": []string{}, "recovery": "revise_request"})
+	}
 }
 
 // siteNamePaused reports a domain under the site's own domain on a site that

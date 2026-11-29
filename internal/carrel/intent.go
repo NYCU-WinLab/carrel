@@ -377,6 +377,11 @@ func (e *Execution) DeploymentApply(t, a, w D) D {
 	}
 	deployment := obj(op["deployment"])
 	e.CheckBindings(t, deployment)
+	// A saved checkpoint skips DeploymentPlan, so a provider turned off since
+	// is met here, before any machine is provisioned.
+	if len(arr(obj(deployment["grants"])["domains"])) > 0 {
+		e.requireSiteNames()
+	}
 	e.Reconcile()
 	for _, vmid := range arr(deployment["machines"]) {
 		m := e.Machine(t, vmid)

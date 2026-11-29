@@ -14,7 +14,7 @@ func TestRequestFlowEdges(t *testing.T) {
 	ctx, who, admin := context.Background(), person("alice", false), person("root", true)
 	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": "0123456789abcdef0123456789abcdef", "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
 	p.Config.CloudflareAPI = dns.serve(t).URL
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	app := NewApp(p, nil)
 	p.Store.SitePut("public_pool", "netbox", D{"ranges": []any{D{"start": "203.0.113.10/24", "end": "203.0.113.11/24"}}})
 	cases := []struct {
@@ -77,7 +77,7 @@ func TestRequestFlowPendingCap(t *testing.T) {
 	ctx, who := context.Background(), person("alice", false)
 	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": "0123456789abcdef0123456789abcdef", "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
 	p.Config.CloudflareAPI = dns.serve(t).URL
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	app := NewApp(p, nil)
 	p.Store.SitePut("public_pool", "netbox", D{"ranges": []any{D{"start": "203.0.113.10/24", "end": "203.0.113.20/24"}}})
 	file := func(tool string, i int) D {

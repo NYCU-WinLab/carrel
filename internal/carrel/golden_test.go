@@ -347,7 +347,7 @@ func goldenText(t *testing.T, scenario func(*goldenRun), everyTool bool, wrap fu
 	p.sshProbe = func(context.Context, D) bool { return true }
 	// Domains: a token for the DNS stub, and the tenant's wildcard pair as
 	// issuance would leave it.
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	p.Config.ServiceHosts = []ServiceHostConfig{{Name: "fn01", Router: "10.200.0.20:8090", TokenSHA256: digest("cfh_golden")}}
 	crt, key := testPair(t, "*.alice.winlab.tw")
 	p.execution(context.Background()).storeCertificate("alice", crt, key)
