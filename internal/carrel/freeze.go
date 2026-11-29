@@ -256,7 +256,7 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	}
 	delta := freezeDelta(m)
 	if !resumed && !pending {
-		e.Quota(t, "", delta)
+		e.Quota(t, e.P.siteOf(m).Name, delta)
 	}
 	if dry {
 		return D{"machine": D{"name": m["name"], "state": "frozen_planned"}, "dry_run": true, "quota_after": e.Quota(t, e.P.siteOf(m).Name, delta), "requirements": []string{"machine_stopped"}, "ready_to_apply": true}

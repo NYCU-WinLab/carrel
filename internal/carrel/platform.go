@@ -352,6 +352,7 @@ func (e *Execution) RequireActive(n int) {
 		fail("forbidden", "Tenant is suspended or suspension is pending")
 	}
 }
+
 // Usage is what tenant t holds. The per-site dimensions (SiteQuotaDimensions)
 // count only what is on site; the per-tenant ones count every site. The empty
 // site is the tenant totals.
@@ -376,7 +377,9 @@ func (e *Execution) Usage(t D, site string) D {
 	}
 	// A frozen machine keeps its address and charges its disk to its own quota.
 	for _, f := range frozenRows(e.S, n) {
-		on := here(e.P.frozenSite(f).Name)
+		// The tenant totals never resolve the site: a frozen row may name a
+		// site the configuration no longer lists, and frozenSite refuses it.
+		on := site == "" || e.P.frozenSite(f).Name == site
 		used["ips"] = num(used["ips"]) + 1
 		if on {
 			used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])

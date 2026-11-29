@@ -61,3 +61,50 @@ func TestQuotaTenantDimensionsCountOncePerTenant(t *testing.T) {
 		t.Fatal("the machines limit is per tenant: a machine on site b counts the one on site a")
 	}
 }
+
+func TestUsageTenantTotalsReadAFrozenRowOnAnUnknownSite(t *testing.T) {
+	e, alice := usageFixture(t)
+	n := integer(alice["n"])
+	putFrozen(e.S, n, D{"vmid": 102, "name": "old", "node": "gone", "site": "retired", "cpu": 2, "memory_mb": 512, "disk_gb": 7, "ip": "10.0.0.9"})
+	var used D
+	if problem := attempt(func() { used = e.Usage(alice, "") }); problem != nil {
+		t.Fatalf("tenant totals must not resolve the site of a frozen row: %v", problem)
+	}
+	if got := num(used["frozen_gb"]); got != 7 {
+		t.Fatalf("frozen_gb = %v", got)
+	}
+	if got := num(used["ips"]); got != 2 {
+		t.Fatalf("ips = %v", got)
+	}
+	if problem := attempt(func() { e.Quota(alice, "") }); problem != nil {
+		t.Fatalf("quota read: %v", problem)
+	}
+}
+
+// A deployment admits its new machines against their site's limits (#1042).
+func TestDeploymentPlanAdmitsAgainstItsSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	seedMachine(p, "box", 10100)
+	p.Store.Put(SiteQuotaKind, siteQuotaID(1, "b09"), 1, D{"vcpu": 2})
+	plan := func(site string) D {
+		return member(p, "deployment_plan", D{"machines": []any{D{"name": "fresh"}}, "site": site})
+	}
+	assertOK(t, plan("gpu"))
+	if f := failure(plan("b09")); f["code"] != "quota_exceeded" {
+		t.Fatalf("site b09 is full: %s", encoded(f))
+	}
+}
+
+// A freeze charges frozen_gb to its own site only: frozen disk on another
+// site does not refuse it (#1042).
+func TestFreezeIsAdmittedAgainstItsSite(t *testing.T) {
+	p, _, _ := freezeSite(t)
+	p.Config.Sites = []SiteConfig{
+		{Name: "a", PublicAddress: "140.113.60.184", Nodes: p.Config.Nodes},
+		{Name: "b", PublicAddress: "140.113.1.1", Nodes: []NodeConfig{{Name: "nb", Target: "tb"}}},
+	}
+	p.Config.Nodes = nil
+	putFrozen(p.Store, 1, D{"vmid": 10101, "name": "elsewhere", "node": "nb", "site": "b", "cpu": 1, "memory_mb": 512, "disk_gb": DefaultQuota["frozen_gb"], "ip": "10.200.1.11"})
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box", "dry_run": true}))
+}
