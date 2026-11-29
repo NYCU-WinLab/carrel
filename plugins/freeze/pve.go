@@ -23,8 +23,6 @@ type pve struct {
 	// pool is the PVE pool a restored guest joins; "" sends none.
 	pool   string
 	client *http.Client
-	// removalPoll is the pause between looks at a removal task; 0 is the default.
-	removalPoll time.Duration
 }
 
 // apiError is an answer PVE gave: the request reached it and was refused.
@@ -442,60 +440,24 @@ func (p *pve) protect(ctx context.Context, storage, volid string, on bool) error
 	return err
 }
 
-// removeBackup deletes a backup, lifting its protection first.
-func (p *pve) removeBackup(ctx context.Context, storage string, b *backup) error {
+// startRemoval asks PVE to remove a backup, lifting its protection first.
+// PVE removes it in a task (imgdel) and answers with the task's UPID, so the
+// answer alone is not the removal: the caller follows the task across calls,
+// never inside one. "" means PVE answered with no task and removed it at once.
+func (p *pve) startRemoval(ctx context.Context, storage string, b *backup) (string, error) {
 	if b.Protected != 0 {
 		if err := p.protect(ctx, storage, b.Volid, false); err != nil {
-			return err
+			return "", err
 		}
 	}
 	data, err := p.do(ctx, http.MethodDelete, fmt.Sprintf("/nodes/%s/storage/%s/content/%s", url.PathEscape(p.node), url.PathEscape(storage), url.PathEscape(b.Volid)), nil)
 	if err != nil {
-		return err
+		return "", err
 	}
-	// PVE removes the backup in a task (imgdel) and answers with its UPID, so
-	// the answer alone is not the removal. No task means PVE did it at once.
-	id, err := upid(data)
-	if err != nil {
-		if len(data) == 0 || string(data) == "null" {
-			return nil
-		}
-		return err
+	if len(data) == 0 || string(data) == "null" {
+		return "", nil
 	}
-	return p.waitRemoval(ctx, id)
-}
-
-// removalWait is how long removeBackup follows the removal task.
-const removalWait = 20 * time.Second
-
-// waitRemoval follows the removal task to its end. A task that failed, or
-// that is still running when the wait is over, is a removal that did not happen.
-func (p *pve) waitRemoval(ctx context.Context, id string) error {
-	interval := p.removalPoll
-	if interval <= 0 {
-		interval = 500 * time.Millisecond
-	}
-	deadline := time.Now().Add(removalWait)
-	for {
-		ended, exit, err := p.taskStatus(ctx, id)
-		if err != nil {
-			return fmt.Errorf("the removal task %s could not be followed: %w", id, err)
-		}
-		if ended {
-			if exit != "OK" {
-				return fmt.Errorf("PVE's removal task failed: %s", exit)
-			}
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("PVE's removal task %s is still running", id)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(interval):
-		}
-	}
+	return upid(data)
 }
 
 // guestConfig reads the lock and the name of a guest: a VM's name, a

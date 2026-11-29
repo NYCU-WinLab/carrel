@@ -322,7 +322,7 @@ func (s *server) unchanged(ctx context.Context, r *run) (bool, error) {
 }
 
 // changed is the message of a run whose machine changed after the backup.
-const changed = "the machine changed while it was backed up; the backup was removed"
+const changed = "the machine changed while it was backed up"
 
 func (s *server) fail(r *run, message string) {
 	r.Done, r.State, r.Error = true, "failed", message
@@ -380,6 +380,8 @@ func (s *server) follow(ctx context.Context, r *run) {
 			again = s.followVerify(ctx, r)
 		case "destroy":
 			again = s.followDestroy(ctx, r)
+		case "remove":
+			again = s.followUnwind(ctx, r)
 		default:
 			s.fail(r, "the run is in no known phase")
 		}
@@ -459,12 +461,12 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 	overdue := s.now().Unix() >= r.VerifyBy
 	switch b.Verification.State {
 	case "failed":
-		s.abort(ctx, r, "the backup failed its verification and was removed; the machine is unchanged")
+		s.abort(ctx, r, "the backup failed its verification; the machine is unchanged")
 		return false
 	case "ok":
 	default:
 		if overdue {
-			s.abort(ctx, r, "the backup was not verified in time; it was removed and the machine is unchanged")
+			s.abort(ctx, r, "the backup was not verified in time; the machine is unchanged")
 		}
 		return false
 	}
@@ -480,7 +482,7 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 		if err := s.pve.protect(ctx, r.Storage, b.Volid, true); err != nil {
 			slog.Warn("freeze_protect_failed", "key", r.Key, "error", err)
 			if overdue {
-				s.abort(ctx, r, "the backup could not be protected; it was removed and the machine is unchanged")
+				s.abort(ctx, r, "the backup could not be protected; the machine is unchanged")
 			}
 			return false
 		}
@@ -545,16 +547,47 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 }
 
 // abort ends the run as failed and removes the backup it made, if any: the
-// machine is as it was.
+// machine is as it was. The removal is a PVE task, so the run stays open in
+// phase remove until the task has ended.
 func (s *server) abort(ctx context.Context, r *run, message string) {
-	if b, err := s.pve.backupOf(ctx, r.Storage, r.VMID, r.Note); err != nil {
-		message += "; the backup could not be looked up"
-	} else if b != nil {
-		if err := s.pve.removeBackup(ctx, r.Storage, b); err != nil {
-			message += "; the backup " + b.Volid + " could not be removed: " + err.Error()
+	r.Phase, r.UPID, r.Before, r.SentAt, r.Error = "remove", "", nil, 0, message
+	s.followUnwind(ctx, r)
+}
+
+// followUnwind removes the backup of a freeze that failed or was cancelled,
+// and ends the run once the removal has ended. r.Error holds the message.
+// A backup that cannot be looked up leaves the run open.
+func (s *server) followUnwind(ctx context.Context, r *run) bool {
+	end := func(message string) {
+		s.fail(r, message)
+		if r.Cancelled {
+			r.State = "cancelled"
 		}
 	}
-	s.fail(r, message)
+	var b *backup
+	if r.UPID == "" {
+		var err error
+		if b, err = s.pve.backupOf(ctx, r.Storage, r.VMID, r.Note); err != nil {
+			// Unknown either way: the next look asks again.
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
+		}
+	}
+	removing := r.UPID != "" || b != nil
+	ended, kept, cause := s.removeStep(ctx, r, b)
+	if !ended {
+		return false
+	}
+	// The message says what happened to the backup only once it has.
+	message := r.Error
+	switch {
+	case kept != nil:
+		message += "; the backup " + kept.Volid + " could not be removed: " + cause
+	case removing:
+		message += "; the backup was removed"
+	}
+	end(message)
+	return false
 }
 
 func (s *server) GetOperation(ctx context.Context, req *pluginpb.GetRequest) (*pluginpb.Operation, error) {
@@ -610,7 +643,7 @@ func (s *server) Cancel(ctx context.Context, req *pluginpb.CancelRequest) (*plug
 				return nil, refuse(codes.Unavailable, "save the run: %v", err)
 			}
 		}
-	} else if !r.Done && r.Phase != "destroy" {
+	} else if !r.Done && r.Phase != "destroy" && r.Phase != "remove" {
 		if r.UPID != "" {
 			if ended, _, err := s.pve.taskStatus(ctx, r.UPID); err == nil && !ended {
 				if err := s.pve.stopTask(ctx, r.UPID); err != nil {
@@ -618,8 +651,8 @@ func (s *server) Cancel(ctx context.Context, req *pluginpb.CancelRequest) (*plug
 				}
 			}
 		}
+		r.Cancelled = true
 		s.abort(ctx, r, "cancelled")
-		r.State = "cancelled"
 		if err := s.runs.save(r); err != nil {
 			return nil, refuse(codes.Unavailable, "save the run: %v", err)
 		}

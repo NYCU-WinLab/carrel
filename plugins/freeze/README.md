@@ -32,7 +32,9 @@ Two operations are for admins only. `frozen-delete` removes a frozen machine's b
 `note` to match the record), and with `vmid`, `kind` and `name` first removes a cut-off restore of
 that machine. `backup-sweep` lists the freeze backups no record names (`keep` notes, `keep_keys`
 run keys, `keep_volids`) and, only when `older_than` is given, removes the listed ones older than
-that many seconds. A freeze note names the site (`carrel-freeze <site> <key>`), as the node agent's
+that many seconds. PVE removes a backup in a task, which the plugin follows across calls and never
+waits for inside one: `frozen-delete` stays running until the task ends, and the sweep lists a removal
+whose task still runs under `pending`. A freeze note names the site (`carrel-freeze <site> <key>`), as the node agent's
 did since #202: the sweep, and `frozen-delete` without a `note`, touch only this site's backups on
 the site's backup storage, so another site may freeze into the same datastore.
 
@@ -64,7 +66,9 @@ lets the plugin see starts of the machine by any user, which prove it unchanged 
 On a Proxmox Backup Server storage, the account PVE signs in to the PBS with must also be able to remove a
 backup: `Datastore.Prune` (for example the role `DatastorePowerUser`) on the datastore, besides
 `DatastoreBackup`. PVE removes a backup in a task, and without that privilege the task fails; the plugin
-follows it, reports the backup as kept, and the backup stays on the storage.
+follows it, reports the backup as kept, puts its protection back, and the backup stays on the storage. PBS
+also checks that the account owns the backup group, so after the account changes, `DatastorePowerUser`
+alone may not be enough.
 
 ## Build
 
