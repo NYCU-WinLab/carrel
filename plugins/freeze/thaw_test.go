@@ -326,6 +326,27 @@ func TestAContainerRestoreNamesTheGuestStorage(t *testing.T) {
 	if form.Get("storage") != "tank" || form.Get("ostemplate") != ct || form.Get("restore") != "1" {
 		t.Fatalf("form %v", form)
 	}
+	if form.Get("pool") != "carrel-tenants" {
+		t.Fatalf("a container restore must name the tenant pool: %v", form)
+	}
+}
+
+// A VM goes into the tenant pool too, and CARREL_TENANT_POOL renames it.
+func TestAVMRestoreNamesThePool(t *testing.T) {
+	var form url.Values
+	t.Setenv("CARREL_TENANT_POOL", "other-pool")
+	s := fixtureWith(t, "pbs", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		form = r.Form
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": "UPID:pve:1:1:1:qmrestore:10100:root@pam!carrel-freeze:"})
+	})
+	vm := "pbs:backup/vm/10100/2026-11-27T00:00:00Z"
+	if _, err := s.pve.start(context.Background(), &run{Phase: "restore", Kind: "vm", VMID: 10100, Volid: vm, Target: s.guestStorage}); err != nil {
+		t.Fatal(err)
+	}
+	if form.Get("pool") != "other-pool" || form.Get("archive") != vm {
+		t.Fatalf("form %v", form)
+	}
 }
 
 func TestThawRefusals(t *testing.T) {

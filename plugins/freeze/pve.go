@@ -20,7 +20,9 @@ import (
 // with an API token, and verifies the node's certificate against the cluster CA.
 type pve struct {
 	base, token, node string
-	client            *http.Client
+	// pool is the PVE pool a restored guest joins; "" sends none.
+	pool   string
+	client *http.Client
 }
 
 // apiError is an answer PVE gave: the request reached it and was refused.
@@ -300,6 +302,10 @@ func (p *pve) start(ctx context.Context, r *run) (string, error) {
 		// them: without one PVE puts a container's every mount point on
 		// "local", which is not the guest storage and often cannot hold one.
 		form := url.Values{"vmid": {fmt.Sprint(r.VMID)}, "storage": {r.Target}}
+		// The guest joins the tenant pool: the token holds Pool.Allocate there only.
+		if p.pool != "" {
+			form.Set("pool", p.pool)
+		}
 		if r.Kind == "ct" {
 			form.Set("ostemplate", r.Volid)
 			form.Set("restore", "1")

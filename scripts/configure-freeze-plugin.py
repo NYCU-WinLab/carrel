@@ -67,7 +67,11 @@ ROLES = {
     "CarrelFreezeGuest": "Datastore.AllocateSpace",
     "CarrelFreezeNode": "Sys.Audit",
     "CarrelFreezeSDN": "SDN.Use",
+    "CarrelFreezePool": "Pool.Allocate",
 }
+# A restore names this pool, so PVE checks Pool.Allocate on it; the token gets
+# nothing on any other pool or on the infra guests outside it.
+POOL = "carrel-tenants"
 SDN_ZONES = ("tenants", "private")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 # A PVE storage id, as plugins/freeze and node-agent.py read one.
@@ -144,6 +148,14 @@ def pvesh_storages():
     return {s["storage"] for s in json.loads(out)}
 
 
+def ensure_pool():
+    """Create the tenant pool when pvesh does not list it, so the ACL on it has a path."""
+    out = subprocess.run(["pvesh", "get", "/pools", "--output-format", "json"], text=True, capture_output=True,
+                         check=True).stdout
+    if not any(p.get("poolid") == POOL for p in json.loads(out or "[]")):
+        subprocess.run(["pvesh", "create", "/pools", "--poolid", POOL], check=True)
+
+
 def storage(value, what, known):
     if not STORAGE.fullmatch(value):
         raise SystemExit(f"Unexpected {what} storage name: {value!r}")
@@ -163,6 +175,7 @@ def acls(node, backup, guest):
         out[f"/storage/{guest}"] = "CarrelFreezeGuest"
     for zone in SDN_ZONES:
         out[f"/sdn/zones/{zone}"] = "CarrelFreezeSDN"
+    out[f"/pool/{POOL}"] = "CarrelFreezePool"
     return out
 
 
@@ -287,6 +300,7 @@ def provision(args):
             0o600,
         )
         state = "created"
+    ensure_pool()
     have = {r["roleid"] for r in listed("role", "list")}
     for role, privs in ROLES.items():
         pveum("role", "modify" if role in have else "add", role, "--privs", privs)
@@ -317,6 +331,7 @@ def provision(args):
                 ("CARREL_BACKUP_STORAGE", backup),
                 ("CARREL_GUEST_STORAGE", guest),
                 ("CARREL_SITE", site),
+                ("CARREL_TENANT_POOL", POOL),
             )
         ),
         0o600,
