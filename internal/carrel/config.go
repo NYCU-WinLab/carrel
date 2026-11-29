@@ -248,6 +248,15 @@ func (c Config) WithDefaults() Config {
 	return c
 }
 
+// dnsOff reports a site with no DNS provider: neither the zone nor its token
+// is set. Then nothing under the site's domain is published or checked, and
+// the control plane's own certificate is the operator's to provide. One of
+// the two set without the other is a mistake, not a choice, and keeps failing
+// where it is used.
+func (c Config) dnsOff() bool {
+	return c.CloudflareZone == "" && c.CloudflareToken == ""
+}
+
 // Validate is what main checks before anything opens (ValidateNodes before #189).
 func (c Config) Validate() error {
 	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {

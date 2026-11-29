@@ -31,6 +31,15 @@ var features = []feature{
 		}
 		return ""
 	}},
+	// No tool is closed by this one: a name in a zone an admin added
+	// (zone_add) needs no site zone, and a name that does fails where it
+	// is refused where it is planned (requireSiteNames).
+	{"site_names", []string{}, func(p *Platform) string {
+		if p.Config.dnsOff() {
+			return noDNSProvider
+		}
+		return ""
+	}},
 	{"services", []string{"service_deploy"}, func(p *Platform) string {
 		if len(p.Config.ServiceHosts) == 0 {
 			return "The site has no service host (service_hosts)"
@@ -38,6 +47,9 @@ var features = []feature{
 		return ""
 	}},
 }
+
+// noDNSProvider is why a site cannot publish names under its own domain.
+const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare_token), so it cannot publish a name under its own domain"
 
 // siteName is this control plane's one site until a second one joins (8.4).
 func (p *Platform) siteName() string {

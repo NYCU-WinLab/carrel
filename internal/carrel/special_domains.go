@@ -178,6 +178,9 @@ func (e *Execution) checkName(t D, kind, name, ignore, ignoreGrant string) (stri
 	if !managed {
 		fail("invalid", "This name is in no zone carrel manages", D{"recovery": "revise_request"})
 	}
+	if zone == specialZone {
+		e.requireSiteNames()
+	}
 	if !e.zoneOpen(zone, integer(t["n"])) {
 		fail("forbidden", "This zone is not open to this tenant", D{"recovery": "revise_request"})
 	}

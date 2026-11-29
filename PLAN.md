@@ -1787,7 +1787,7 @@ message that says what is missing and names the sites that have it.
 | Public entry | `domain_*`, `port_*`, `public_ip_*`, `zone_*` and IPv6 | site capability | an exit node with a public address; names also need the DNS module |
 | Connectivity | `vpn_client_*` and the jump host | site capability | a gateway that outside clients can reach |
 | Services | `service_*` | site capability | a service host |
-| DNS and certificates | none (used by public entry and by the control plane's own name) | control plane module | a DNS provider account and an ACME directory |
+| DNS and certificates | none (used by public entry and by the control plane's own name) | control plane module, off where the site configures no DNS provider (feature `site_names`) | a DNS provider account and an ACME directory |
 | Apps | `app_*`, `runner_*` | control plane module | nothing; publishing an app needs public entry |
 | NetBox sync | none (background) | control plane module | a NetBox |
 | Lab identity | `machine_ca_backfill`, portal keys, the alumni schedule | control plane module | the lab SSH user CA, the portal, a Keycloak group |

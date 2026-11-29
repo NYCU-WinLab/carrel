@@ -63,6 +63,7 @@ func (e *Execution) PlanAccess(t, a D, machines map[string]D) ([]D, []D, D) {
 			if str(r["sub"]) == "" {
 				fail("invalid", "HTTPS publication requires sub")
 			}
+			e.requireSiteNames()
 			name := str(r["sub"]) + "." + str(t["slug"]) + "." + specialZone
 			key = "https:" + name
 			old, found := domainNamed(e.domains(integer(t["n"])), name)

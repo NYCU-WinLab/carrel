@@ -111,6 +111,11 @@ func (e *Execution) maintenanceReconciles() bool {
 // MaintainOrigin keeps the origin certificate fresh and moves carrel's record
 // to the site's address once the gateway holds a valid certificate for it.
 func (e *Execution) MaintainOrigin() {
+	// With no DNS provider carrel can neither prove the name to the
+	// certificate authority nor write its record: both are the operator's.
+	if e.P.Config.dnsOff() {
+		return
+	}
 	crt, _, ok := e.originFiles()
 	if !ok || renewalDue(crt) {
 		// A failed issuance waits longer each time (issue #51): Let's

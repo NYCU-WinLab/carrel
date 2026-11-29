@@ -19,7 +19,7 @@ var appsDeployScript string
 //go:embed runners_install.sh
 var runnersInstallScript string
 
-var appStatus = map[string]int{"forbidden": 403, "not_found": 404, "invalid": 400, "conflict": 409, "quota_exceeded": 409, "capacity_exhausted": 507}
+var appStatus = map[string]int{"forbidden": 403, "not_found": 404, "invalid": 400, "conflict": 409, "quota_exceeded": 409, "unsupported": 409, "capacity_exhausted": 507}
 
 // appHandler turns a failed call into a JSON error with a matching status.
 func appHandler(f func(http.ResponseWriter, *http.Request) D) http.HandlerFunc {

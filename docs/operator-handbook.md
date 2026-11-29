@@ -109,6 +109,19 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    `domain` is the site's own DNS zone, where tenants get `*.<slug>.<domain>` (default
    `winlab.tw`); `public_host` is the name members reach SSH ports and the jump host at (default
    `carrel.<domain>`). Both are fixed for the life of a site: names already handed out keep them.
+   The DNS provider is optional. A site that sets neither `cloudflare_zone` nor
+   `cloudflare_token` runs without one: members register, machines, networks and public ports
+   work, and `catalog_get` shows the feature `site_names` as unavailable. Names under `domain`
+   (`domain_add` with `sub`, an HTTPS publication of `deployment_apply`, a service preview, a
+   request for a name in the site's zone) fail with `unsupported` before anything is written. A
+   zone added with `zone_add` brings its own token and keeps working. Carrel then neither issues
+   nor renews the certificate of its own name and writes no record for it; how such a site
+   serves its control plane over HTTPS is open (issue #994). Setting only one of the two keys is
+   a mistake: registration stays paused, as before. Decide before the first tenant registers:
+   with no provider the slug of a new tenant is not checked against the records of the zone, so
+   turning a provider on later can meet a slug that an existing record already uses, and turning
+   one off on a site that has names under `domain` leaves them unrenewed, with an error in the
+   log on every maintenance pass.
 5. Workstation, with binaries built on the sandbox:
 
 ```sh

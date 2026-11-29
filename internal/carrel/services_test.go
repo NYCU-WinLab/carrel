@@ -17,6 +17,8 @@ func serviceFixture(t *testing.T) (*Platform, *App) {
 	t.Helper()
 	p, _ := fixture(t)
 	p.Config.ServiceHosts = []ServiceHostConfig{{Name: "fn01", Router: "10.200.0.20:8090", TokenSHA256: digest(testHostToken)}}
+	// A preview's address is a name under the tenant's domain (#990).
+	p.Config.CloudflareZone = "test"
 	return p, NewApp(p, nil)
 }
 
