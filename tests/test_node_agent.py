@@ -2736,3 +2736,45 @@ def test_import_network_refuses_a_guest_on_another_node(monkeypatch):
     monkeypatch.setattr(module, "run", lambda *a, **k: pytest.fail("must not set anything"))
     with pytest.raises(ValueError):
         module.import_network({"machine": MACHINE})
+
+
+def pool_agent(monkeypatch, pools, members):
+    module = load("node-agent.py")
+    commands = []
+
+    def run(*args, **kw):
+        commands.append([str(a) for a in args])
+        if args[:3] == ("pvesh", "get", "/pools"):
+            return json.dumps(pools)
+        if args[:2] == ("pvesh", "get"):
+            return json.dumps({"members": members})
+        return ""
+
+    monkeypatch.setattr(module, "run", run)
+    return module, commands
+
+
+def test_ensure_pool_creates_once(monkeypatch):
+    module, commands = pool_agent(monkeypatch, [], [])
+    assert module.ensure_pool() is True
+    assert ["pvesh", "create", "/pools", "--poolid", "carrel-tenants"] in commands
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], [])
+    assert module.ensure_pool() is False
+    assert not [c for c in commands if c[1] == "create"]
+
+
+def test_pool_add_accepts_tenant_vmid_once(monkeypatch):
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], [])
+    assert module.pool_add(10100) is True
+    assert ["pvesh", "set", "/pools/carrel-tenants", "--vms", "10100"] in commands
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], [{"vmid": 10100}])
+    assert module.pool_add(10100) is False
+    assert not [c for c in commands if c[1] == "set"]
+
+
+@pytest.mark.parametrize("vmid", [100, 101, 10099, 35500])
+def test_pool_add_refuses_non_tenant_vmid(monkeypatch, vmid):
+    module, commands = pool_agent(monkeypatch, [], [])
+    with pytest.raises(ValueError):
+        module.pool_add(vmid)
+    assert commands == []

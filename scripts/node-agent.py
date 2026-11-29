@@ -464,6 +464,33 @@ def api(method, path, **kwargs):
         raise
 
 
+# One site-wide PVE pool for every tenant guest. Tenant isolation stays with
+# tags and VMID ranges; the pool is the single /pool/<name> path to grant on.
+TENANT_POOL = "carrel-tenants"
+TENANT_VMIDS = range(10100, 35500)
+
+
+def ensure_pool():
+    """Create the tenant pool when pvesh does not list it. Idempotent."""
+    pools = json.loads(run("pvesh", "get", "/pools", "--output-format", "json") or "[]")
+    if any(p.get("poolid") == TENANT_POOL for p in pools):
+        return False
+    run("pvesh", "create", "/pools", "--poolid", TENANT_POOL)
+    return True
+
+
+def pool_add(vmid):
+    """Add one tenant guest to the pool; a guest already in it is a no-op."""
+    if type(vmid) is not int or vmid not in TENANT_VMIDS:
+        raise ValueError(f"vmid {vmid!r} is outside the tenant range 10100-35499")
+    ensure_pool()
+    pool = json.loads(run("pvesh", "get", f"/pools/{TENANT_POOL}", "--output-format", "json") or "{}")
+    if any(m.get("vmid") == vmid for m in pool.get("members", [])):
+        return False
+    run("pvesh", "set", f"/pools/{TENANT_POOL}", "--vms", vmid)
+    return True
+
+
 def write(path, data, mode=0o640):
     p = Path(path)
     if p.exists() and p.read_text() == data:
