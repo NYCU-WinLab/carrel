@@ -20,7 +20,7 @@
   ],
   "packages": {
     ".": {
-      "exclude-paths": ["plugins/snapshot", "plugins/freeze"],
+      "exclude-paths": ["plugins/snapshot", "plugins/freeze", "plugins/tag"],
       "extra-files": [
         { "type": "generic", "path": "internal/carrel/value.go" }
       ]

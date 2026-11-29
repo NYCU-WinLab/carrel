@@ -92,3 +92,7 @@ go test -run TagPlugin ./internal/carrel/
 
 The plugin tests run against a fake PVE API over TLS. The core test checks that carrel accepts the
 plugin's `Describe`.
+
+## Status
+
+An example: it proves the plugin guide (#665) and has no release of its own. No site lists it.
