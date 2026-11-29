@@ -353,6 +353,20 @@ func (e *Execution) PerformFreeze() {
 			row["freeze_backup"] = D{"volid": kept["volid"], "note": kept["note"]}
 			e.Put("machines", row["vmid"], integer(e.Op["tenant_n"]), row)
 		}
+		// The run's end is known: it left no backup but one named above.
+		if row := e.S.Get("machines", str(plan["vmid"])); row != nil && contains(arr(row["freeze_runs"]), key) {
+			left := []any{}
+			for _, k := range arr(row["freeze_runs"]) {
+				if str(k) != key {
+					left = append(left, k)
+				}
+			}
+			row["freeze_runs"] = left
+			if len(left) == 0 {
+				delete(row, "freeze_runs")
+			}
+			e.Put("machines", row["vmid"], integer(e.Op["tenant_n"]), row)
+		}
 		dropFreezeKey(e.Op, "freeze_run")
 		e.P.Operations.Save(e.Op)
 	}

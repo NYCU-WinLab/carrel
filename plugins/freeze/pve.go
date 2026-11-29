@@ -102,15 +102,23 @@ func (p *pve) version(ctx context.Context) error {
 	return err
 }
 
+// sdnZones are the SDN zones a carrel machine's NICs are on: its tenant's
+// network and the private networks. A restore by a token checks SDN.Use on
+// each NIC's network, which root@pam alone skips.
+var sdnZones = []string{"tenants", "private"}
+
 // needed are the privileges the token must hold, by the path they are held on.
 // VM.Config.Options clears a guest's onboot; Sys.Audit on the node lists the
 // starts of a guest by any user, not only the token's own; a thaw restores
-// the disks to the guest storage.
+// the disks to the guest storage and the NICs to their networks.
 func needed(storage, guestStorage, node string) map[string][]string {
 	need := map[string][]string{
 		"/vms":                {"VM.Audit", "VM.Backup", "VM.Allocate", "VM.Config.Options"},
 		"/storage/" + storage: {"Datastore.Audit", "Datastore.AllocateSpace", "Datastore.Allocate"},
 		"/nodes/" + node:      {"Sys.Audit"},
+	}
+	for _, zone := range sdnZones {
+		need["/sdn/zones/"+zone] = []string{"SDN.Use"}
 	}
 	if guestStorage != storage {
 		need["/storage/"+guestStorage] = []string{"Datastore.AllocateSpace"}

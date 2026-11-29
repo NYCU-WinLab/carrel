@@ -429,14 +429,18 @@ def undo(stage, stamp, before, had_release, configured, activated, retire_key=Fa
     frozen_back: move the frozen machine records back first; not when the
     database copy from before the upgrade was put back, which has none and
     which the newer binary must not open."""
-    # Every step runs even if one fails: the service must come back, unless
-    # the older release would lose a frozen machine's backup.
+    # Every step runs even if one fails: the service must come back. Only a
+    # refused move back stops it all, as the older release would lose a
+    # frozen machine's backup.
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "stop", "carrel"], check=False)
     refused = move_frozen_back() if activated and frozen_back else None
     if refused:
-        print("ERROR: carrel -move-frozen-back refused, so carrel stays stopped: the older release's sweep would "
-              "remove the backups of frozen machines. Fix what it names, run it in CT 100 with the newer binary, "
-              "then start carrel. " + refused, file=sys.stderr)
+        # Nothing is put back: the newer binary stays, to run the move back
+        # once what it names is fixed, or to start again and finish it.
+        raise SystemExit("carrel -move-frozen-back refused, so nothing was rolled back and carrel stays stopped: "
+                         "the older release's sweep would remove the backups of frozen machines. Fix what it "
+                         "names, then run it in CT 100 and roll back again, or start carrel to stay on this "
+                         "release. " + refused)
     if configured or activated:
         names = json.dumps(CONFIGURED + (ACTIVATED if activated else []))
         subprocess.run(["pct", "exec", CT, "--", "python3", "/usr/local/lib/carrel/install-control.py", "ct",
@@ -482,8 +486,6 @@ def undo(stage, stamp, before, had_release, configured, activated, retire_key=Fa
         if error is not None:
             print("WARNING: could not remove the node key a failed deploy made: " + error, file=sys.stderr)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "daemon-reload"], check=False)
-    if refused:
-        raise SystemExit("Rolled back with carrel stopped: carrel -move-frozen-back refused. " + refused)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "start", "carrel"], check=False)
 
 

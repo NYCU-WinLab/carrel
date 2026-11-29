@@ -54,9 +54,11 @@ The plugin reads its own environment, never the control plane config:
 Probe says unsupported when no backup storage, guest storage or site is set, or when the token lacks `VM.Audit`,
 `VM.Backup`, `VM.Allocate` and `VM.Config.Options` on `/vms`, `Datastore.Audit`,
 `Datastore.AllocateSpace` and `Datastore.Allocate` on the storage, `Datastore.AllocateSpace` on the
-guest storage, or `Sys.Audit` on
-`/nodes/<node>`. `VM.Config.Options` clears the machine's `onboot` before the backup; `Sys.Audit`
-lets the plugin see starts of the machine by any user, which prove it unchanged before removal.
+guest storage, `Sys.Audit` on `/nodes/<node>`, or `SDN.Use` on `/sdn/zones/tenants` and
+`/sdn/zones/private`. `VM.Config.Options` clears the machine's `onboot` before the backup; `Sys.Audit`
+lets the plugin see starts of the machine by any user, which prove it unchanged before removal;
+`SDN.Use` lets a restore put the NICs back on their networks, which PVE checks for any user but
+`root@pam`.
 
 ## Build
 

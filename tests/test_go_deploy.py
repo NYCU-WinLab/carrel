@@ -444,10 +444,11 @@ def test_a_rollback_moves_the_frozen_records_back_before_the_older_binary(tmp_pa
 def test_a_rollback_whose_move_back_refuses_keeps_carrel_stopped(tmp_path, monkeypatch, capsys):
     module = load("install-control.py")
     node = frozen_node(module, monkeypatch, tmp_path, refuse=True)
-    with pytest.raises(SystemExit, match="move-frozen-back refused"):
+    with pytest.raises(SystemExit, match="move-frozen-back refused.*still running"):
         module.host(staged(tmp_path), "1.0.0")
+    # The newer binary stays, so the move back can run once it is fixed.
     assert START not in node.calls
-    assert "still running" in capsys.readouterr().err
+    assert not any(c[6:8] == ("ct", "restore") for c in node.calls)
 
 
 def test_a_binary_without_the_move_back_has_nothing_to_move(tmp_path, monkeypatch):
@@ -985,3 +986,4 @@ def test_a_rollback_whose_probe_fails_keeps_carrel_stopped(tmp_path, monkeypatch
     with pytest.raises(SystemExit, match="could not ask the binary"):
         module.host(staged(tmp_path), "1.0.0")
     assert START not in node.calls and MOVE_BACK not in node.calls
+    assert not any(c[6:8] == ("ct", "restore") for c in node.calls)

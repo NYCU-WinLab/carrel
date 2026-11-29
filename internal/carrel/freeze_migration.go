@@ -111,14 +111,24 @@ func MoveFrozenBack(s *Store) (result D, err error) {
 	}()
 	moved := 0
 	s.Transaction(func(tx *Store) {
+		frozen := map[string]bool{}
+		for _, f := range frozenRows(tx) {
+			frozen[fmt.Sprint(integer(f["tenant_n"]), "/", f["name"])] = true
+			frozen[fmt.Sprint(integer(f["tenant_n"]), "/", integer(f["vmid"]))] = true
+		}
 		for _, op := range tx.ActiveOperations() {
-			if contains(frozenFreezeTools, op["tool"]) {
+			ref := fmt.Sprint(integer(op["tenant_n"]), "/", obj(op["args"])["machine"])
+			if contains(frozenFreezeTools, op["tool"]) || op["tool"] == "machine_delete" && frozen[ref] {
 				panic(fmt.Sprintf("operation %s (%s) is still %s: let it end first", op["id"], op["tool"], op["state"]))
 			}
 		}
 		for _, m := range tx.Objects("machines") {
 			if b := obj(m["freeze_backup"]); len(b) > 0 {
-				panic(fmt.Sprintf("machine %v names a backup a failed freeze kept (%v): remove it with frozen_delete or keep it by hand first", m["vmid"], b["volid"]))
+				panic(fmt.Sprintf("machine %v names a backup a failed freeze kept (%v): delete or freeze the machine first, or remove that backup by hand", m["vmid"], b["volid"]))
+			}
+			// The older release's sweep keeps only a running freeze's backup.
+			if runs := arr(m["freeze_runs"]); len(runs) > 0 {
+				panic(fmt.Sprintf("machine %v has a freeze run whose end carrel has not heard (%v): retry or delete the freeze first", m["vmid"], runs[0]))
 			}
 		}
 		for _, r := range tx.Rows("SELECT tenant, data FROM objects WHERE kind=? ORDER BY id", pluginObjectRows) {
@@ -133,6 +143,9 @@ func MoveFrozenBack(s *Store) (result D, err error) {
 			}
 			if str(f["thaw_node"]) != "" {
 				panic(fmt.Sprintf("frozen machine %v has a thaw begun on node %v: let it finish first", o.VMID, f["thaw_node"]))
+			}
+			if m := tx.Get("machines", str(o.VMID)); m != nil {
+				panic(fmt.Sprintf("frozen machine %v still has a machine row (%v): let its freeze finish first", o.VMID, m["state"]))
 			}
 			if tx.Get("frozen", str(o.VMID)) != nil {
 				panic(fmt.Sprintf("frozen machine %v has a core row already: compare it with the record, then remove the wrong one", o.VMID))

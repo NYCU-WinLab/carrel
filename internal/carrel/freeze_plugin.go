@@ -49,6 +49,47 @@ func (p *Platform) freezeProblem() string {
 	return reason
 }
 
+// processStart is when this process started: the agents report their
+// plugins a moment after it.
+var processStart = time.Now()
+
+// awaitFreezePlugin keeps a freeze or a thaw operation waiting while no node
+// reports the freeze plugin, rather than fail it for good (unsupported is not
+// retried): after carrel starts, until an agent connects, and while the
+// operation has a run already sent. It waits pluginWaitForNode at most. A run
+// already sent then fails backend_unavailable, which a retry resumes.
+func (e *Execution) awaitFreezePlugin(tool string) {
+	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.freezeProblem() == "" {
+		return
+	}
+	pending := pendingFreezeRun(e.Op, "freeze_run") || pendingFreezeRun(e.Op, "thaw_run")
+	if !pending && (time.Since(processStart).Seconds() >= pluginWaitForNode || e.P.anyAgentConnected()) {
+		return
+	}
+	since := num(e.Op["freeze_wait_since"])
+	if since == 0 {
+		since = now()
+		e.Op["freeze_wait_since"] = since
+		e.P.Operations.Save(e.Op)
+	}
+	if now()-since < pluginWaitForNode {
+		panic(Waiting{"waiting_for_plugin", now() + pluginRecheck})
+	}
+	if pending {
+		fail("backend_unavailable", "No node reports the freeze plugin", D{"recovery": "retry_infrastructure", "reason": e.P.freezeProblem()})
+	}
+}
+
+// anyAgentConnected says an agent polls: its report, plugins or none, is in.
+func (p *Platform) anyAgentConnected() bool {
+	for _, n := range p.Nodes() {
+		if p.Hub.Status(n.Name, time.Now())["connected"] == true {
+			return true
+		}
+	}
+	return false
+}
+
 // requireFreeze fails a freeze or a thaw on a site that cannot run one.
 func (e *Execution) requireFreeze() {
 	if problem := e.P.freezeProblem(); problem != "" {
@@ -113,6 +154,7 @@ func (e *Execution) freezeCall(node, operation, key string, params, machine D, r
 	job := D{"op": "plugin", "plugin": frozenPlugin, "operation": operation, "idempotency_key": key}
 	target := e.P.nodeTarget(node)
 	var unreachable time.Time
+	started := false
 	ask := func(call string) D {
 		for {
 			r := merge(job, D{"call": call})
@@ -126,6 +168,10 @@ func (e *Execution) freezeCall(node, operation, key string, params, machine D, r
 				}
 			}
 			v, err := e.P.Backend.Call(e.Ctx, r, target)
+			resent := call == "start" && started
+			if call == "start" {
+				started = true
+			}
 			if e.Ctx.Err() != nil {
 				panic(e.Ctx.Err())
 			}
@@ -137,6 +183,10 @@ func (e *Execution) freezeCall(node, operation, key string, params, machine D, r
 			}
 			code := str(obj(failureResult(err)["error"])["backend_code"])
 			switch {
+			case resent && slices.Contains([]string{"invalid", "conflict", "plugin_refused"}, code):
+				// A start sent again after one whose answer was lost: the
+				// first may be running, so the key stays and a retry asks.
+				fail("backend_unavailable", fmt.Sprintf("The freeze plugin on node %s refused a start sent again", node), D{"recovery": "retry_infrastructure"})
 			case call == "start" && slices.Contains([]string{"invalid", "conflict", "plugin_refused"}, code):
 				// Refused before it ran: nothing was done under the key.
 				ended(nil)

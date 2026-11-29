@@ -662,15 +662,16 @@ machine row: finish those with the older release first.
 1. Stop carrel (`systemctl stop carrel`).
 2. Run `runuser -u carrel -- carrel -move-frozen-back` with the newer binary. It moves the frozen
    machine records back to core rows, so the older release keeps their VMIDs, names and addresses
-   taken. It refuses, changing nothing, while a freeze or a thaw runs, while a thaw is begun, or
-   while a machine names a backup a failed freeze kept (`freeze_backup`), which the older release's
-   sweep would not keep.
+   taken. It refuses, changing nothing, while a freeze or a thaw runs, while a thaw is begun, while
+   a machine names a backup a failed freeze kept (`freeze_backup`) or has a freeze run whose end
+   carrel has not heard (`freeze_runs`), which the older release's sweep would not keep.
 3. Start the older release. Its node agent thaws a backup the plugin made: each row names the volume
    and its storage.
 
 A failed deploy that restores the previous binaries, and `install-control.py rollback`, run the
-move back with the newer binary before they put the older one in place. If it refuses or cannot run, carrel stays
-stopped and the deploy says why: fix what it names, run step 2 in CT 100, then start carrel. A
+move back with the newer binary before they put the older one in place. If it refuses or cannot run,
+nothing is put back and carrel stays stopped on the newer release; the deploy says why. Fix what it
+names, then roll back again, or start carrel to stay on the newer release. A
 rollback with `--database` puts back a copy from before the upgrade, which holds the core rows, and
 skips the move back.
 

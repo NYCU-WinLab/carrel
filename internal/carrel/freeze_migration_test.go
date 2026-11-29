@@ -204,3 +204,23 @@ func TestTheSweepKeepsTheBackupsOfAFailedFreeze(t *testing.T) {
 		t.Fatalf("keep_keys %v", keys)
 	}
 }
+
+// The older release's sweep keeps only a running freeze's backup: a machine
+// with a run whose end carrel has not heard, or a record beside its machine
+// row, stops the move back.
+func TestMoveFrozenBackRefusesAnUnheardRun(t *testing.T) {
+	p, _ := fixture(t)
+	seedMachine(p, "box", 10100)
+	m := p.Store.Get("machines", "10100")
+	m["freeze_runs"] = []any{"op1-1"}
+	p.Store.Put("machines", 10100, 1, m)
+	if _, err := MoveFrozenBack(p.Store); err == nil || !strings.Contains(err.Error(), "has not heard") {
+		t.Fatal(err)
+	}
+	delete(m, "freeze_runs")
+	p.Store.Put("machines", 10100, 1, m)
+	putFrozen(p.Store, 1, legacyFrozen(10100, "box"))
+	if _, err := MoveFrozenBack(p.Store); err == nil || !strings.Contains(err.Error(), "still has a machine row") {
+		t.Fatal(err)
+	}
+}

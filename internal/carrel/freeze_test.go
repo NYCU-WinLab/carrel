@@ -1167,3 +1167,22 @@ func TestARefreezeKeepsTheBackupAnEarlierRunKept(t *testing.T) {
 		t.Fatalf("keep_keys %v", sweep["keep_keys"])
 	}
 }
+
+// Just after a start no node has reported the freeze plugin yet: a freeze
+// waits for one rather than fail as unsupported, which no retry resumes.
+func TestAFreezeWaitsForTheAgentsAfterAStart(t *testing.T) {
+	p, _, _ := freezeSite(t)
+	saved, recheck, start := pluginPoll, pluginRecheck, processStart
+	pluginPoll, pluginRecheck, processStart = 5*time.Millisecond, 0.05, time.Now()
+	t.Cleanup(func() { pluginPoll, pluginRecheck, processStart = saved, recheck, start })
+	// No agent has polled since the start.
+	p.Hub.mu.Lock()
+	for _, n := range p.Hub.nodes {
+		n.seen = time.Time{}
+	}
+	p.Hub.mu.Unlock()
+	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box", "wait_seconds": 0})
+	awaitState(t, p, opOf(r), "waiting_for_plugin")
+	reportFreeze(p)
+	awaitStateWithin(t, p, opOf(r), "succeeded", 10*time.Second)
+}
