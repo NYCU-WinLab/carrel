@@ -14,7 +14,9 @@ plugin checks for in its Probe (plugins/freeze/pve.go), and nothing else:
 
 Its secret lives in /etc/pve/priv, which the cluster shares and only root can
 read, so every node uses the same token; each node adds its own /nodes ACL
-and its guest storage's, noted beside the secret. Run it on one node at a time.
+and its guest storage's, noted beside the secret. Two runs never overlap: each takes
+a cluster lock, a directory made in /etc/pve (pmxcfs makes it atomically on every
+node, and drops one nobody renewed after two minutes), and waits for it up to 90 seconds.
 A rerun keeps exactly the ACLs some node's run noted, and an administrator's
 NoAccess, and removes every other ACL of the token; --remove takes the token
 and all of them away, on every node. A token that expires is replaced.
@@ -25,11 +27,13 @@ user can read it. The token is never printed.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 SECRET = Path("/etc/pve/priv/carrel-freeze.json")
@@ -38,6 +42,10 @@ SECRET = Path("/etc/pve/priv/carrel-freeze.json")
 NODES = Path("/etc/pve/priv/carrel-freeze-nodes.json")
 LOCAL = Path("/etc/pve/local")
 CLUSTER_CA = Path("/etc/pve/pve-root-ca.pem")
+# A directory in the cluster file system is a lock every node sees: mkdir
+# either makes it or fails, and pmxcfs removes a stale one by itself.
+LOCK = Path("/etc/pve/priv/lock/carrel-freeze")
+LOCK_WAIT = 90
 SITE = Path("/etc/carrel/site.json")
 PLUGIN_ENV = Path("/etc/carrel/plugins")
 ENV = PLUGIN_ENV / "freeze.env"
@@ -56,6 +64,25 @@ SDN_ZONES = ("tenants", "private")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 # A PVE storage id, as plugins/freeze and node-agent.py read one.
 STORAGE = re.compile(r"[a-z][a-z0-9_.-]{0,62}")
+
+
+@contextlib.contextmanager
+def cluster_lock():
+    LOCK.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            LOCK.mkdir(mode=0o700)
+            break
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise SystemExit(f"Another run holds {LOCK}; wait for it, then run this again")
+            time.sleep(1)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            LOCK.rmdir()
 
 
 def pveum(*args, optional=False):
@@ -188,12 +215,17 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("Run on a PVE node as root")
-    if args.remove:
-        remove()
-        print(json.dumps({"freeze_token": "removed"}))
-        return
-    if not args.backup_storage or not args.guest_storage:
+    if not args.remove and (not args.backup_storage or not args.guest_storage):
         raise SystemExit("--backup-storage and --guest-storage are required")
+    with cluster_lock():
+        if args.remove:
+            remove()
+            print(json.dumps({"freeze_token": "removed"}))
+        else:
+            provision(args)
+
+
+def provision(args):
     known = pvesh_storages()
     backup, guest = storage(args.backup_storage, "backup", known), storage(args.guest_storage, "guest", known)
     node, site = node_name(), site_name()

@@ -31,6 +31,8 @@ def node(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "SITE", tmp_path / "site.json")
     monkeypatch.setattr(m, "SECRET", pve / "priv" / "carrel-freeze.json")
     monkeypatch.setattr(m, "NODES", pve / "priv" / "carrel-freeze-nodes.json")
+    monkeypatch.setattr(m, "LOCK", pve / "priv" / "lock" / "carrel-freeze")
+    monkeypatch.setattr(m, "LOCK_WAIT", 0)
     monkeypatch.setattr(m, "LOCAL", pve / "local")
     monkeypatch.setattr(m, "CLUSTER_CA", pve / "pve-root-ca.pem")
     monkeypatch.setattr(m, "PLUGIN_ENV", tmp_path / "plugins")
@@ -269,3 +271,18 @@ def test_a_broken_nodes_file_stops_before_any_acl_changes(node, monkeypatch, cap
     with pytest.raises(SystemExit, match="does not parse"):
         run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
     assert state["acl"] == before
+
+
+def test_a_run_holding_the_lock_stops_the_next_and_releases_it(node, monkeypatch, capsys):
+    m, state, _ = node
+    m.LOCK.mkdir(parents=True)
+    with pytest.raises(SystemExit, match="Another run holds"):
+        run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    with pytest.raises(SystemExit, match="Another run holds"):
+        run(m, monkeypatch, "--remove")
+    assert state["calls"] == []
+    m.LOCK.rmdir()
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert not m.LOCK.exists()
+    run(m, monkeypatch, "--remove")
+    assert not m.LOCK.exists()
