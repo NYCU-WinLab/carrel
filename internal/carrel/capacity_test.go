@@ -87,6 +87,30 @@ func TestThinPoolMetadataWatermark(t *testing.T) {
 	}
 }
 
+// A blank metadata reading blocks growth but is reported as unreadable, not
+// as a full pool (#1028).
+func TestUnreadableThinMetadataIsNotReportedFull(t *testing.T) {
+	inventory := baseInventory()
+	inventory["thin_metadata_fraction"] = 1.0
+	inventory["thin_metadata_readable"] = false
+	summary := summarize(inventory, nil, nil, time.Now())
+	disk := obj(obj(summary["physical"])["disk"])
+	if !boolean(obj(summary["policy"])["storage_admission_blocked"]) {
+		t.Error("growth is not blocked")
+	}
+	if _, ok := disk["thin_metadata_used"]; ok || disk["thin_metadata_readable"] != false {
+		t.Errorf("disk %v", disk)
+	}
+	good := baseInventory()
+	good["thin_metadata_fraction"] = 0.2
+	good["thin_metadata_readable"] = true
+	for _, nodes := range [][]D{{summarize(good, nil, nil, time.Now()), summary}, {summary, summarize(good, nil, nil, time.Now())}} {
+		if got := obj(obj(combine(nodes)["physical"])["disk"])["thin_metadata_readable"]; got != false {
+			t.Errorf("combined readable %v", got)
+		}
+	}
+}
+
 // A machine that moves writes its whole disk into the new node's pool, so a
 // node whose pool is past the ceiling refuses it like any other growth.
 func TestMoveIntoAFullPoolIsGrowth(t *testing.T) {

@@ -362,6 +362,15 @@ func (p *Platform) reportCapacity() {
 			// A thin pool is as full as the fuller of its data and metadata (#993).
 			t.Gauge("carrel.node.storage.utilization", "1", max(num(disk["used"])/total, num(disk["thin_metadata_used"])), "node", n.Name)
 		}
+		// A failed metadata reading blocks growth but is not a full pool (#1028):
+		// it gets its own signal so the alert names the cause.
+		if r, ok := disk["thin_metadata_readable"].(bool); ok {
+			unreadable := 0.0
+			if !r {
+				unreadable = 1
+			}
+			t.Gauge("carrel.node.storage.metadata_unreadable", "1", unreadable, "node", n.Name)
+		}
 		t.Gauge("carrel.node.snapshot.counted", "By", num(disk["snapshot_gib"])*GiB, "node", n.Name)
 		t.Gauge("carrel.node.snapshot.declared", "By", num(disk["snapshot_declared_gib"])*GiB, "node", n.Name)
 		if total := num(memory["total"]); total > 0 {

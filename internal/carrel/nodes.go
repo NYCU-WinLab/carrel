@@ -249,6 +249,11 @@ func combine(nodes []D) D {
 	}
 	// The fullest thin pool's metadata, like the watermark below.
 	for _, c := range nodes {
+		if r := at(c, "physical", "disk")["thin_metadata_readable"]; r != nil {
+			if r == false || disk["thin_metadata_readable"] == nil {
+				disk["thin_metadata_readable"] = r
+			}
+		}
 		if v := at(c, "physical", "disk")["thin_metadata_used"]; v != nil && num(v) >= num(disk["thin_metadata_used"]) {
 			disk["thin_metadata_used"] = v
 		}

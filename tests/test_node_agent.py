@@ -2908,16 +2908,16 @@ def test_thin_pool_metadata_comes_from_lvs(monkeypatch):
         return json.dumps({"report": [{"lv": [{"metadata_percent": "12.50"}]}]})
 
     monkeypatch.setattr(module, "run", run)
-    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == 0.125
+    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == (0.125, True)
     assert calls == [["lvs", "--reportformat", "json", "-o", "metadata_percent", "pve/data"]]
 
 
 @pytest.mark.parametrize("percent", ["", "nan", "120", None])
-def test_an_unreadable_thin_metadata_reading_counts_as_full(monkeypatch, percent):
+def test_an_unreadable_thin_metadata_reading_counts_as_full_but_unreadable(monkeypatch, percent):
     module = load("node-agent.py")
     lv = {} if percent is None else {"metadata_percent": percent}
     monkeypatch.setattr(module, "run", lambda *a, **kw: json.dumps({"report": [{"lv": [lv]}]}))
-    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == 1.0
+    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == (1.0, False)
 
 
 def test_storage_usage_on_a_thin_pool_is_unmeasured(monkeypatch, tmp_path, capsys):

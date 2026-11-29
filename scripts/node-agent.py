@@ -88,11 +88,15 @@ def thin_metadata_fraction(definition):
                           f"{definition['vgname']}/{definition['thinpool']}", timeout=30))
     # LVM leaves the field blank when it cannot read the pool's status: an
     # unknown reading counts as full, so admission stops growth until it returns.
+    # The second value says whether the reading is real, so the control plane
+    # can tell an unreadable pool from a full one.
     try:
         percent = float(pool["report"][0]["lv"][0]["metadata_percent"])
     except (KeyError, IndexError, TypeError, ValueError):
-        return 1.0
-    return percent / 100 if 0 <= percent <= 100 else 1.0
+        return 1.0, False
+    if 0 <= percent <= 100:
+        return percent / 100, True
+    return 1.0, False
 
 
 def unmeasured_usage(machines):
@@ -3581,7 +3585,7 @@ def main():
             if definition["type"] == "zfspool":
                 out["snapshot_bytes"] = snapshot_bytes(definition["pool"])
             else:
-                out["thin_metadata_fraction"] = thin_metadata_fraction(definition)
+                out["thin_metadata_fraction"], out["thin_metadata_readable"] = thin_metadata_fraction(definition)
         elif op == "vmids_present":
             out = vmids_present(req["vmids"])
         elif op == "guest_memory":

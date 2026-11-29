@@ -114,7 +114,14 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 	}
 	physicalDisk := D{"storage": storageID(inventory), "total": totalDisk / GiB, "used": usedDisk / GiB, "free": (totalDisk - usedDisk) / GiB, "snapshot_gib": held / GiB, "snapshot_declared_gib": declared / GiB}
 	if metadata != nil {
-		physicalDisk["thin_metadata_used"] = num(metadata)
+		// An unreadable reading blocks growth as a full pool does, but is
+		// reported as unreadable rather than as a full pool (#1028).
+		if inventory["thin_metadata_readable"] == false {
+			physicalDisk["thin_metadata_readable"] = false
+		} else {
+			physicalDisk["thin_metadata_used"] = num(metadata)
+			physicalDisk["thin_metadata_readable"] = true
+		}
 	}
 	return D{"checked_at": at.UTC().Format(time.RFC3339Nano), "scope": scope(inventory), "units": D{"memory": "GiB", "disk": "GiB", "cpu_utilization": "fraction"}, "physical": D{"cpu": D{"logical_cpus": info["cpus"], "cores": cores, "utilization": status["cpu"]}, "memory": D{"total": totalMem / GiB, "used": usedMem, "free": freeMem}, "disk": physicalDisk}, "allocatable": D{"vcpu": D{"limit": cpuLimit, "committed": cpu, "remaining": max(0, cpuLimit-cpu)}, "memory_gib": D{"limit": memLimit / GiB, "committed": memory / GiB, "remaining": max(0, memLimit-memory) / GiB}, "disk_gib": D{"limit": diskLimit / GiB, "committed": disk / GiB, "remaining": diskRemaining}}, "policy": D{"cpu_overcommit": 4, "memory_reserve_gib": 8, "memory_fraction": 0.9, "disk_overcommit": 1.5, "disk_usage_warning": diskWarning, "disk_usage_ceiling": diskCeiling, "disk_usage_critical": diskCritical, "storage_watermark": level, "snapshot_accounting": accounting, "snapshot_headroom_gib": max(0, headroom) / GiB, "storage_admission_blocked": blocked, "disk_accounting": "all_guest_storage_volumes", "cpu_memory_accounting": "running unmanaged guests plus all allocated Carrel machines (including stopped)", "tenant_quotas_apply_separately": true, "stopped_machines_retain_capacity": true, "cpu_is_shared": true, "quota_is_a_ceiling_not_a_capacity_reservation": true, "reserves_capacity": false}, "gpu": D{"allocation_supported": false, "inventory": "unknown"}}
 }
