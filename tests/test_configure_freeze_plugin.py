@@ -36,12 +36,15 @@ def node(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "ENV", tmp_path / "plugins" / "freeze.env")
     monkeypatch.setattr(m, "CA", tmp_path / "plugins" / "freeze-ca.pem")
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    state = {"tokens": [], "roles": {}, "acl": [], "calls": [], "secrets": 0}
+    monkeypatch.setattr(m, "pvesh_storages", lambda: {"pbs", "pbs-qct-7", "pbs-old", "pbs-new", "local", "rs822rp1"})
+    state = {"tokens": [], "roles": {}, "acl": [], "calls": [], "secrets": 0, "privsep": {}}
 
     def pveum(*args, optional=False):
         state["calls"].append(args)
         if args[:3] == ("user", "token", "list"):
-            return json.dumps([{"tokenid": t} for t in state["tokens"]])
+            return json.dumps([{"tokenid": t, "privsep": state["privsep"].get(t, 1), "expire": 0} for t in state["tokens"]])
+        if args[:3] == ("user", "token", "modify"):
+            state["privsep"][args[4]] = int(args[args.index("--privsep") + 1])
         if args[:3] == ("user", "token", "add"):
             state["tokens"].append(args[4])
             state["secrets"] += 1
@@ -79,6 +82,9 @@ def paths(state):
     return {a["path"]: a["roleid"] for a in state["acl"]}
 
 
+SDN = {"/sdn/zones/tenants": "CarrelFreezeSDN", "/sdn/zones/private": "CarrelFreezeSDN"}
+
+
 def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
     m, state, tmp = node
     run(m, monkeypatch, "--backup-storage", "pbs-qct-7", "--guest-storage", "rs822rp1")
@@ -90,8 +96,10 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
         "CarrelFreezeBackup": "Datastore.Audit Datastore.AllocateSpace Datastore.Allocate",
         "CarrelFreezeGuest": "Datastore.AllocateSpace",
         "CarrelFreezeNode": "Sys.Audit",
+        "CarrelFreezeSDN": "SDN.Use",
     }
     assert paths(state) == {
+        **SDN,
         "/vms": "CarrelFreezeVM",
         "/storage/pbs-qct-7": "CarrelFreezeBackup",
         "/storage/rs822rp1": "CarrelFreezeGuest",
@@ -114,22 +122,59 @@ def test_one_storage_for_both_needs_one_storage_acl(node, monkeypatch, capsys):
     m, state, _ = node
     run(m, monkeypatch, "--backup-storage", "local", "--guest-storage", "local")
     assert paths(state) == {
+        **SDN,
         "/vms": "CarrelFreezeVM",
         "/storage/local": "CarrelFreezeBackup",
         "/nodes/pve": "CarrelFreezeNode",
     }
 
 
-def test_a_new_storage_drops_the_old_storage_acl_but_not_another_nodes(node, monkeypatch, capsys):
+def test_a_rerun_keeps_other_nodes_acls_and_drops_any_other(node, monkeypatch, capsys):
+    """Each node adds its own /nodes and guest storage ACL: a rerun must not take another node's (#944)."""
     m, state, _ = node
-    state["acl"].append(
-        {"path": "/nodes/carrel02", "ugid": "root@pam!carrel-freeze", "roleid": "CarrelFreezeNode"}
-    )
-    run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
-    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
-    assert "/storage/pbs-old" not in paths(state)
-    assert paths(state)["/storage/pbs-new"] == "CarrelFreezeBackup"
-    assert paths(state)["/nodes/carrel02"] == "CarrelFreezeNode"
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    token = "root@pam!carrel-freeze"
+    state["acl"] += [
+        {"path": "/nodes/carrel02", "ugid": token, "roleid": "CarrelFreezeNode"},
+        {"path": "/storage/rs822rp1", "ugid": token, "roleid": "CarrelFreezeGuest"},
+        {"path": "/", "ugid": token, "roleid": "PVEAdmin"},
+        {"path": "/storage", "ugid": token, "roleid": "CarrelFreezeBackup"},
+        {"path": "/vms", "ugid": token, "roleid": "PVEAdmin"},
+        {"path": "/nodes/pve", "ugid": token, "roleid": "Administrator"},
+    ]
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    held = {(a["path"], a["roleid"]) for a in state["acl"]}
+    assert ("/nodes/carrel02", "CarrelFreezeNode") in held and ("/storage/rs822rp1", "CarrelFreezeGuest") in held
+    assert not held & {("/", "PVEAdmin"), ("/storage", "CarrelFreezeBackup"), ("/vms", "PVEAdmin"), ("/nodes/pve", "Administrator")}
+    assert ("/vms", "CarrelFreezeVM") in held and ("/nodes/pve", "CarrelFreezeNode") in held
+
+
+def test_a_token_without_privilege_separation_is_separated(node, monkeypatch, capsys):
+    m, state, _ = node
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    state["privsep"]["carrel-freeze"] = 0
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["freeze_token"] == "preserved, separated"
+    assert state["privsep"]["carrel-freeze"] == 1
+
+
+def test_an_unknown_or_uppercase_storage_stops_before_the_token(node, monkeypatch):
+    m, state, _ = node
+    for args in (["--backup-storage", "pbs-typo", "--guest-storage", "local"], ["--backup-storage", "PBS", "--guest-storage", "local"]):
+        with pytest.raises(SystemExit):
+            run(m, monkeypatch, *args)
+    assert state["tokens"] == [] and not m.ENV.exists()
+
+
+def test_a_left_temporary_file_is_never_written_through(node, monkeypatch, capsys):
+    m, _, tmp = node
+    (tmp / "plugins").mkdir()
+    left = tmp / "plugins" / "freeze.env.tmp"
+    left.write_text("old")
+    left.chmod(0o644)
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert m.ENV.stat().st_mode & 0o777 == 0o600 and not left.exists()
+    assert (tmp / "plugins").stat().st_mode & 0o777 == 0o755
 
 
 def test_a_second_run_keeps_the_token_and_one_without_its_secret_replaces_it(node, monkeypatch, capsys):
