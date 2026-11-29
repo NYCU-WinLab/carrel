@@ -87,6 +87,38 @@ func frozenDisks(frozen []D) float64 {
 	return sum
 }
 
+// freezeReservations is the store kind of freeze capacity reservations. A
+// reservation is keyed by the freeze operation id and holds the tenant, the
+// VMID and the disk the frozen machine will take, so it survives a restart
+// and a retry, and the operation id makes writing it idempotent.
+const freezeReservations = "freeze_reservations"
+
+// reserveFrozen holds machine m's disk for freeze operation op of tenant n.
+// It does nothing when the operation already holds a reservation.
+func (tx *Execution) reserveFrozen(op string, n int, m D) {
+	if tx.S.Get(freezeReservations, op) != nil {
+		return
+	}
+	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"])})
+}
+
+// releaseFrozen drops the reservation of freeze operation op, if any.
+func (tx *Execution) releaseFrozen(op string) {
+	tx.S.Remove(freezeReservations, op)
+}
+
+// reservedDisks is the disk held by reservations other than excludeOp, of
+// tenant n when given, else of the whole site.
+func (e *Execution) reservedDisks(excludeOp string, tenant ...int) float64 {
+	sum := 0.0
+	for _, r := range e.S.Objects(freezeReservations, tenant...) {
+		if str(r["op"]) != excludeOp {
+			sum += num(r["disk_gb"])
+		}
+	}
+	return sum
+}
+
 // PublicFrozen is a frozen machine as machine_list shows it.
 func (e *Execution) PublicFrozen(f D) D {
 	r := pick(f, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "ip", "frozen_at")
@@ -234,7 +266,7 @@ func (e *Execution) freezeChecks(n int, m D) {
 		fail("conflict", "Release "+str(held[0]["name"])+" first: it is a shared resource that a frozen machine cannot keep", D{"recovery": "resolve_prerequisite", "held": held})
 	}
 	// The site's cap on frozen disk space across every tenant (#192).
-	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+num(m["disk_gb"]) > limit {
+	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+e.reservedDisks(str(e.Op["id"]))+num(m["disk_gb"]) > limit {
 		fail("quota_exceeded", "The site's space for frozen machines is used up", D{"dimension": "frozen_total_gb", "recovery": "contact_administrator"})
 	}
 }
