@@ -593,3 +593,29 @@ The throwaway certificate and key were deleted from carrel04 after the drill.
 `node_key` and its `authorized_keys` line are still in place: consoles fall back to SSH while an
 agent is not polling, and `configure-nodes.py` checks inventory over SSH and writes the line again
 on every deploy. Removing them is #604.
+
+## 15.18 The node key goes (0.20.0, 2026-11-29)
+
+`deploy-go.py --release v0.20.0` removed the control plane's SSH key to the nodes (#604), since every
+node was already on the agent with a certificate (15.17). Before the deploy, CT 100 kept
+`config.json`, `ssh_config` and the database as `*.bak-20261129-0811-pre020`, and carrel01 kept
+`site.json` under the same name.
+
+1. The deploy migrated the database from schema 4 to 5 and passed its health check. Then
+   `configure-nodes.py --retire-node-key` printed `{"node_key": "removed"}`.
+2. Before and after:
+
+| Where | Before | After |
+|---|---|---|
+| CT 100 `/etc/carrel/node_key` and `.pub` | 2 files | none |
+| `node-agent.py` lines in `authorized_keys`, each of carrel01 to carrel04 | 1 | 0 |
+| Forced-command lines in CT 101 (gateway) | 2 | 1, the service key |
+| Forced-command lines in CT 102 (jump host) | 2 | 1, the service key |
+| `IdentityFile /etc/carrel/node_key` under `Host *` in `ssh_config` | 1 | 1, kept for older releases |
+
+3. Check: `node_list` shows all 4 agents connected on 0.20.0, with their certificates, and no
+   stale, lagging or degraded node. The gateway synced with the service key. A manual
+   `carrel-backup.service` run logged `backup_complete`, with node files. The control plane logged
+   no WARN or ERROR after the deploy.
+
+To put a node back on SSH, see the operator handbook, "The node key".
