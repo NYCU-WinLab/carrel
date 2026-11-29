@@ -172,3 +172,17 @@ func TestPluginCatalogIsPerSite(t *testing.T) {
 		t.Fatalf("one registry serves both sites: %v", tools)
 	}
 }
+
+// Every error result names its site (#1053): a plain failure gets the key
+// where it becomes a result, and one that already carries it keeps it.
+func TestErrorResultNamesTheSite(t *testing.T) {
+	p, _, _ := originFixture(t)
+	r := p.failureResult(attempt(func() { fail("not_found", "Tenant not found") }))
+	if got := obj(r["error"])["site"]; got != p.home().Name {
+		t.Fatalf("site = %v", got)
+	}
+	r = p.failureResult(attempt(func() { fail("unsupported", "no", D{"site": "other"}) }))
+	if got := obj(r["error"])["site"]; got != "other" {
+		t.Fatalf("site = %v", got)
+	}
+}
