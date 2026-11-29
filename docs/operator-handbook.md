@@ -571,6 +571,11 @@ once, as they read carrel's own rows. The records are in the `plugin_objects` ro
   `delete` dies with its machine: `machine_delete` frees its charge and forgets the records.
 - A record keeps the holds it was made with, and the plugin's dimensions keep their limits, while
   no node reports the plugin. An admin sets a plugin dimension with `quota_set` as any other.
+- With several sites, `quota_set` and `quota_request` take an optional `site` for a per-site
+  dimension (`vcpu`, `memory_mb`, `disk_gb`, `frozen_gb`, `snapshots`, `snapshot_gb`). It writes the
+  site's override row and leaves the tenant limit alone; `quota_set` refuses a value below that
+  site's usage. Omit `site` for the tenant-wide limit. A grant with an expiry restores the site's
+  previous limit, or drops the override if it had none.
 
 #### Plugin operations on a machine
 

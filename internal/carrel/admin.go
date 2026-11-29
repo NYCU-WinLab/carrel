@@ -188,19 +188,31 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		if r["kind"] == "port" {
 			return e.approvePort(tool, a, w, r, t)
 		}
-		limits := obj(t["quota"])
 		dim := str(r["dimension"])
+		site := str(r["site"])
 		if tool == "request_approve" {
-			e.validateQuotaLimit(t, dim, r["amount"], true)
+			if site != "" {
+				e.quotaSite(dim, r)
+			}
+			e.validateQuotaLimit(t, dim, r["amount"], true, site)
 			validateGrantExpiry(r["until"])
-			e.checkExpiring(t, dim)
+			e.checkExpiring(t, dim, site)
 		}
+		// Read before the transaction: it holds the store's only connection.
+		previous := e.limitAt(t, dim, site)
+		_, overridden := e.S.Get(SiteQuotaKind, siteQuotaID(integer(t["n"]), site))[dim]
 		if !dry {
 			e.Transaction(func(tx *Execution) {
 				if tool == "request_approve" {
-					r["previous_limit"] = limits[dim]
-					limits[dim] = r["amount"]
-					tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(limits)), t["n"])
+					r["previous_limit"] = previous
+					if site != "" {
+						r["previous_override"] = overridden
+						tx.setSiteLimit(t, site, dim, r["amount"])
+					} else {
+						limits := obj(t["quota"])
+						limits[dim] = r["amount"]
+						tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(limits)), t["n"])
+					}
 					r["status"] = "approved"
 				} else {
 					r["status"] = "rejected"
@@ -209,7 +221,9 @@ func (e *Execution) Admin(tool string, a, w D) D {
 				tx.Put("requests", r["id"], integer(t["n"]), r)
 			})
 		} else if tool == "request_approve" {
-			limits[dim] = r["amount"]
+			if site == "" {
+				obj(t["quota"])[dim] = r["amount"]
+			}
 			r["status"] = "planned_approval"
 		} else {
 			r["status"] = "planned_rejection"
@@ -223,14 +237,28 @@ func (e *Execution) Admin(tool string, a, w D) D {
 	switch tool {
 	case "quota_set":
 		dim := str(a["dimension"])
-		e.validateQuotaLimit(t, dim, a["amount"], false)
-		e.checkExpiring(t, dim)
+		site := e.quotaSite(dim, a)
+		e.validateQuotaLimit(t, dim, a["amount"], false, site)
+		e.checkExpiring(t, dim, site)
 		limits := merge(obj(t["quota"]), D{dim: a["amount"]})
 		if num(limits["public_ports"]) > 10 || num(limits["networks"]) > 99 || num(limits["machines"]) > 100 {
 			fail("invalid", "Quota exceeds address plan")
 		}
-		if num(limits[dim]) < num(e.Usage(t, "")[dim]) {
+		if num(limits[dim]) < num(e.Usage(t, site)[dim]) {
 			fail("conflict", "New limit is below existing allocations")
+		}
+		if site != "" {
+			// The tenant's own limits stay as they are: the site's row holds the change.
+			if !dry {
+				e.setSiteLimit(t, site, dim, a["amount"])
+			}
+			after := e.Quota(t, site)
+			if dry {
+				// Nothing was written: show the site's numbers as they would stand.
+				obj(after["limit"])[dim] = a["amount"]
+				obj(after["remaining"])[dim] = num(a["amount"]) - num(obj(after["used"])[dim])
+			}
+			return D{"dry_run": dry, "site": site, "quota_after": after}
 		}
 		if !dry {
 			e.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(limits)), t["n"])
@@ -261,8 +289,10 @@ func validateDimension(dim string) {
 		fail("invalid", "Quota dimension is not available")
 	}
 }
-func (e *Execution) checkExpiring(t D, dim string) {
-	if find(e.S.Objects("requests", integer(t["n"])), func(r D) bool { return r["status"] == "approved" && str(r["until"]) != "" && r["dimension"] == dim }) != nil {
+func (e *Execution) checkExpiring(t D, dim, site string) {
+	if find(e.S.Objects("requests", integer(t["n"])), func(r D) bool {
+		return r["status"] == "approved" && str(r["until"]) != "" && r["dimension"] == dim && str(r["site"]) == site
+	}) != nil {
 		fail("conflict", "An expiring grant controls this dimension")
 	}
 }
@@ -272,9 +302,21 @@ func (e *Execution) ExpireGrants() {
 			continue
 		}
 		t := e.S.TenantN(integer(r["tenant_n"]))
-		obj(t["quota"])[str(r["dimension"])] = r["previous_limit"]
+		site := str(r["site"])
+		if site == "" {
+			obj(t["quota"])[str(r["dimension"])] = r["previous_limit"]
+		}
 		e.Transaction(func(tx *Execution) {
-			tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(t["quota"])), t["n"])
+			if site != "" {
+				// A site that had no override of its own follows the tenant limit again.
+				var restore any = r["previous_limit"]
+				if had, _ := r["previous_override"].(bool); !had {
+					restore = nil
+				}
+				tx.setSiteLimit(t, site, str(r["dimension"]), restore)
+			} else {
+				tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(t["quota"])), t["n"])
+			}
 			r["status"] = "expired"
 			tx.Put("requests", r["id"], integer(t["n"]), r)
 		})

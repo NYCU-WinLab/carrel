@@ -1,8 +1,56 @@
 package carrel
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
-func (e *Execution) validateQuotaLimit(t D, dim string, amount any, increase bool) {
+// quotaSite is the site a quota_set or quota_request names (#1044): empty
+// for the tenant-wide limit, else a configured site and a dimension that is
+// held per site. Omitting it never needs a choice, so a call written before
+// sites keeps working on a platform with several.
+func (e *Execution) quotaSite(dim string, a D) string {
+	name := str(a["site"])
+	if name == "" {
+		return ""
+	}
+	if _, ok := e.P.siteNamed(name); !ok {
+		names := []string{}
+		for _, s := range e.P.Sites() {
+			names = append(names, s.Name)
+		}
+		fail("invalid", "Unknown site "+name+"; the sites are "+strings.Join(names, ", "), D{"sites": names, "recovery": "revise_request"})
+	}
+	if !SiteQuotaDimensions[dim] {
+		fail("invalid", "Quota dimension "+dim+" counts once per tenant, over all sites; omit site", D{"dimension": dim, "recovery": "revise_request"})
+	}
+	return name
+}
+
+// limitAt is the limit of a dimension: the tenant's, or the site's when a
+// site is named.
+func (e *Execution) limitAt(t D, dim, site string) any {
+	if site == "" {
+		return obj(t["quota"])[dim]
+	}
+	return e.siteLimits(t, site)[dim]
+}
+
+// setSiteLimit overrides one dimension for one site, keeping the row's other
+// dimensions. A nil amount drops the override, so the site follows the
+// tenant limit again.
+func (e *Execution) setSiteLimit(t D, site, dim string, amount any) {
+	n := integer(t["n"])
+	row := merge(e.S.Get(SiteQuotaKind, siteQuotaID(n, site)))
+	if amount == nil {
+		delete(row, dim)
+	} else {
+		row[dim] = amount
+	}
+	e.S.Put(SiteQuotaKind, siteQuotaID(n, site), n, row)
+}
+
+func (e *Execution) validateQuotaLimit(t D, dim string, amount any, increase bool, site string) {
 	if _, plugin := e.pluginDims()[dim]; !plugin {
 		validateDimension(dim)
 	}
@@ -11,8 +59,8 @@ func (e *Execution) validateQuotaLimit(t D, dim string, amount any, increase boo
 	if num(amount) < 0 || num(amount) > maximum {
 		fail("invalid", "Quota exceeds the fixed address or resource limit", D{"dimension": dim, "maximum": maximum})
 	}
-	if increase && num(amount) <= num(obj(t["quota"])[dim]) {
-		fail("invalid", "Request a total limit greater than the current limit", D{"dimension": dim, "current_limit": obj(t["quota"])[dim]})
+	if current := e.limitAt(t, dim, site); increase && num(amount) <= num(current) {
+		fail("invalid", "Request a total limit greater than the current limit", D{"dimension": dim, "current_limit": current})
 	}
 }
 
@@ -25,13 +73,20 @@ func validateGrantExpiry(value any) {
 // quotaRequestKind is the request flow of a higher quota limit.
 var quotaRequestKind = requestKind{
 	name: "quota", quotaAfter: true,
-	fingerprint: func(a D) D { return pick(a, "dimension", "amount", "reason", "until") },
+	fingerprint: func(a D) D { return pick(a, "dimension", "amount", "reason", "until", "site") },
 	check: func(e *Execution, a, t D) D {
-		e.validateQuotaLimit(t, str(a["dimension"]), a["amount"], true)
+		site := e.quotaSite(str(a["dimension"]), a)
+		e.validateQuotaLimit(t, str(a["dimension"]), a["amount"], true, site)
 		validateGrantExpiry(a["until"])
-		return D{"dimension": a["dimension"], "amount": a["amount"], "until": a["until"]}
+		fields := D{"dimension": a["dimension"], "amount": a["amount"], "until": a["until"]}
+		if site != "" {
+			fields["site"] = site
+		}
+		return fields
 	},
-	planned: func(out, a, t D) { out["current_limit"] = obj(t["quota"])[str(a["dimension"])] },
+	planned: func(e *Execution, out, a, t D) {
+		out["current_limit"] = e.limitAt(t, str(a["dimension"]), str(a["site"]))
+	},
 }
 
 func (e *Execution) QuotaRequest(a, w, t D) D { return e.FileRequest(quotaRequestKind, a, w, t) }

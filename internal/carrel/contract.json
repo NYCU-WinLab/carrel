@@ -2359,7 +2359,7 @@
     },
     {
       "name": "quota_request",
-      "description": "Request a new total quota limit, with a reason and optional expiry date. amount is the new total, not the increase, and must exceed the current limit (the invalid error and dry_run return current_limit) within fixed address limits. Reusing an idempotency_key with the same request returns that request.",
+      "description": "Request a new total quota limit, with a reason and optional expiry date. amount is the new total, not the increase, and must exceed the current limit (the invalid error and dry_run return current_limit) within fixed address limits. Reusing an idempotency_key with the same request returns that request. With site, the new total is that site's limit for a per-site dimension.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2396,6 +2396,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 256
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Apply to this site only, from catalog_get sites[].name. Only vcpu, memory_mb, disk_gb, frozen_gb, snapshots and snapshot_gb count per site. Omit for the tenant-wide limit."
           },
           "tenant": {
             "type": "string",
@@ -3111,7 +3116,7 @@
     },
     {
       "name": "quota_set",
-      "description": "Admin: set a tenant's total quota limit.",
+      "description": "Admin: set a tenant's total quota limit, or with site its limit on one site for a per-site dimension (never below that site's usage).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3138,6 +3143,11 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 1000000
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Apply to this site only, from catalog_get sites[].name. Only vcpu, memory_mb, disk_gb, frozen_gb, snapshots and snapshot_gb count per site. Omit for the tenant-wide limit."
           },
           "tenant": {
             "type": "string",

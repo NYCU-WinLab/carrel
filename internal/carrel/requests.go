@@ -18,7 +18,7 @@ type requestKind struct {
 	// check refuses a bad request and returns the fields the kind stores.
 	check func(e *Execution, a, t D) D
 	// planned adds fields to the answer of a dry run.
-	planned func(out, a, t D)
+	planned func(e *Execution, out, a, t D)
 }
 
 // FileRequest files a request of one kind: it reuses the request of an
@@ -67,7 +67,7 @@ func (e *Execution) FileRequest(k requestKind, a, w, t D) D {
 	out := answer(r)
 	out["dry_run"] = dry
 	if dry && k.planned != nil {
-		k.planned(out, a, t)
+		k.planned(e, out, a, t)
 	}
 	return out
 }
