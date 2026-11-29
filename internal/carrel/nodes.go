@@ -185,6 +185,10 @@ func (e *Execution) inventories(nodes []nodeRef, cached bool) ([]any, []time.Tim
 
 func (e *Execution) nodeCapacities(s site, proposed D, cached bool) ([]D, int) {
 	nodes := s.refs()
+	// A site with no nodes has no capacity; it never stands for every node.
+	if len(nodes) == 0 {
+		return []D{}, 0
+	}
 	if len(nodes) == 1 {
 		return []D{e.nodeCapacity(nodes[0], proposed, cached)}, 0
 	}

@@ -320,6 +320,9 @@ func (c Config) Validate() error {
 				return fmt.Errorf("duplicate site %s", s.Name)
 			}
 			sites[s.Name] = true
+			if len(s.Nodes) == 0 {
+				return fmt.Errorf("site %s: nodes must list at least one node", s.Name)
+			}
 			for _, n := range s.Nodes {
 				if nodes[n.Name] {
 					return fmt.Errorf("site %s: duplicate node %s", s.Name, n.Name)

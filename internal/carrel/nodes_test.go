@@ -595,3 +595,17 @@ func TestPlacementStaysInItsSite(t *testing.T) {
 		t.Fatalf("node_count %v", n)
 	}
 }
+
+// A site with no nodes is refused by the config, and its capacity is empty
+// rather than every node's (#1077).
+func TestEmptySiteHasNoNodes(t *testing.T) {
+	c := Config{Sites: []SiteConfig{{Name: "b09"}}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "site b09: nodes must list at least one node") {
+		t.Fatalf("empty site: %v", err)
+	}
+	p, _, _ := nodeFixture(t)
+	e := p.execution(context.Background())
+	if caps, unavailable := e.nodeCapacities(site{Name: "empty"}, nil, false); len(caps) != 0 || unavailable != 0 {
+		t.Fatalf("empty site capacities = %v, %d", caps, unavailable)
+	}
+}

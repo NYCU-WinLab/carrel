@@ -324,14 +324,40 @@ const backupSweepAge = 7 * 24 * time.Hour
 // older than backupSweepAge (#192). Nothing can thaw such a backup: its
 // record is gone. Scheduled backups of the cluster are never touched.
 func (e *Execution) SweepBackups() D {
-	if e.freezeNode("") == "" {
+	sites := e.P.Sites()
+	if len(sites) == 1 {
+		return e.sweepSiteBackups(sites[0])
+	}
+	// An orphan is held on its own site: each site's sweep keeps only the
+	// records recorded on that site (#1037).
+	out := D{}
+	for _, s := range sites {
+		if r := e.sweepSiteBackups(s); r != nil {
+			out[s.Name] = r
+		}
+	}
+	if len(out) == 0 {
 		return nil
 	}
+	return D{"sites": out}
+}
+
+// sweepSiteBackups is the sweep of one site's backup storage.
+func (e *Execution) sweepSiteBackups(st site) D {
+	prefer := e.siteFreezeNode(st)
+	if e.freezeNode(prefer) == "" {
+		return nil
+	}
+	onSite := func(name string) bool { return e.P.recordSite(name) == st.Name }
 	// Both the notes and the volumes the records name: a note an operator
 	// edited on the backup server must not cost a frozen machine its copy.
 	keep, volids := []string{}, []string{}
 	keys := []string{}
-	for _, f := range frozenRows(e.S) {
+	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
+		if !isFrozenRecord(o) || !onSite(o.Site) {
+			continue
+		}
+		f := o.Machine
 		keep = append(keep, str(f["backup_note"]))
 		volids = append(volids, str(f["backup_volid"]))
 		// A freeze whose result named no backup: its run keys find it.
@@ -344,6 +370,9 @@ func (e *Execution) SweepBackups() D {
 		}
 	}
 	for _, m := range e.S.Objects("machines") {
+		if e.P.siteOf(m).Name != st.Name {
+			continue
+		}
 		for _, key := range []string{"thaw_backup", "freeze_backup"} {
 			if b := obj(m[key]); len(b) > 0 {
 				keep = append(keep, str(b["note"]))
@@ -360,7 +389,8 @@ func (e *Execution) SweepBackups() D {
 	// after this site's name; a freeze from before #720 wrote the
 	// operation's id there. Every freeze that did not succeed counts, ended
 	// or not: one that failed before carrel heard back may have left its
-	// backup as the machine's only copy, and its retry asks after it.
+	// backup as the machine's only copy, and its retry asks after it. An
+	// operation is kept by every site: its key carries the site in the note.
 	for _, r := range e.S.Rows("SELECT data FROM objects WHERE kind='operations' AND json_extract(data,'$.tool')='machine_freeze' AND json_extract(data,'$.state')!='succeeded'") {
 		op := decode(str(r["data"]))
 		if !contains(terminal, op["state"]) {
@@ -375,7 +405,7 @@ func (e *Execution) SweepBackups() D {
 			volids = append(volids, str(b["volid"]))
 		}
 	}
-	return e.freezeAdmin("", "backup-sweep", D{"keep": keep, "keep_keys": keys, "keep_volids": volids, "older_than": int(backupSweepAge.Seconds())})
+	return e.freezeAdmin(prefer, "backup-sweep", D{"keep": keep, "keep_keys": keys, "keep_volids": volids, "older_than": int(backupSweepAge.Seconds())})
 }
 
 // PerformFreeze runs the freeze plugin without the writer lock: it backs the
