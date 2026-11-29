@@ -383,6 +383,7 @@ def test_container_net0_has_one_mtu(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "storage_id", lambda: "local-zfs")
     monkeypatch.setattr(agent, "first_firewall", lambda m: None)
     calls = []
+    monkeypatch.setattr(agent, "ensure_pool", lambda: None)
     monkeypatch.setattr(agent, "run", lambda *a, **k: calls.append(a) or "status: running")
     for m, mtu in ((machine(kind="ct", ipv6=True), "mtu=1420"), (machine(kind="ct"), "mtu=1450")):
         calls.clear()
@@ -391,6 +392,8 @@ def test_container_net0_has_one_mtu(agent, monkeypatch, tmp_path):
             agent.create(m)
         net0 = next(c[c.index("--net0") + 1] for c in calls if c[:2] == ("pct", "create"))
         assert net0.count("mtu=") == 1 and mtu in net0.split(","), net0
+        create = next(c for c in calls if c[:2] == ("pct", "create"))
+        assert create[create.index("--pool") + 1] == "carrel-tenants"
 
 
 def test_container_keeps_its_mtu_inside(agent):
