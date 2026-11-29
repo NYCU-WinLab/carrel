@@ -185,6 +185,11 @@ def peer_agent(config, node):
     return [rule] if peers else []
 
 
+def has_caddy(vmid):
+    """Whether the CT holds the Caddy that gateway-sync.py looks for."""
+    return subprocess.run(["pct", "exec", str(vmid), "--", "test", "-e", "/usr/local/bin/caddy"], check=False).returncode == 0
+
+
 def caddy(vmid):
     """Install the pinned official Caddy in the gateway CT."""
     with tempfile.TemporaryDirectory() as temp:
@@ -468,7 +473,14 @@ iface vmbr98 inet static
     packages(100, "control")
     if config.get("no_gateway"):
         # The tenant resolver alone (issue #991): gateway-sync.py takes the
-        # hosts file only where it finds no Caddy.
+        # hosts file only where it finds no Caddy. A gateway from an earlier
+        # run is not removed here: that takes every published name down.
+        if has_caddy(101):
+            raise SystemExit(
+                "CT 101 still has Caddy and the site file sets no_gateway: gateway-sync.py refuses the hosts "
+                "alone where it finds Caddy, so the tenant resolver would stop getting new names. Remove it with "
+                "`pct exec 101 -- systemctl disable --now caddy` and `pct exec 101 -- rm /usr/local/bin/caddy`, "
+                "then run this again; or unset no_gateway.")
         packages(101, "resolver")
     else:
         packages(101, "gateway")

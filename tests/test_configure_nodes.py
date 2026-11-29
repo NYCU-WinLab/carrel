@@ -1459,7 +1459,7 @@ def test_a_failed_check_after_the_drop_puts_the_lines_back(monkeypatch, tmp_path
     assert state["key"] and KEY in module.AUTHORIZED.read_text()
 
 
-def bootstrap_calls(monkeypatch, tmp_path, site):
+def bootstrap_calls(monkeypatch, tmp_path, site, has_caddy=False):
     """What bootstrap-platform.py does on the first exit node of site."""
     module = load("bootstrap-platform.py")
     (tmp_path / "site.json").write_text(json.dumps(site))
@@ -1471,6 +1471,7 @@ def bootstrap_calls(monkeypatch, tmp_path, site):
         monkeypatch.setattr(
             module, name, lambda *args, _name=name, **kwargs: calls.append((_name, *args[:2]))
         )
+    monkeypatch.setattr(module, "has_caddy", lambda vmid: has_caddy)
     monkeypatch.setattr(module, "write", lambda *args, **kwargs: False)
     monkeypatch.setattr(module, "ct_template_file", lambda *args: "local:vztmpl/t")
     monkeypatch.setattr(sys, "argv", ["bootstrap-platform.py", "--admin-key", "k"])
@@ -1487,3 +1488,8 @@ def test_bootstrap_installs_caddy_only_where_the_site_has_a_gateway(monkeypatch,
         assert ("packages", 101, "resolver" if no_gateway else "gateway") in calls
         assert ("ct", 101, "carrel-gateway") in calls
         assert [c[:2] for c in calls if c[0] == "dns"] == [("dns", 101)]
+    # A gateway from an earlier run: the sync script would refuse the hosts
+    # alone, so bootstrap stops and says how to remove it.
+    with pytest.raises(SystemExit, match="rm /usr/local/bin/caddy"):
+        bootstrap_calls(monkeypatch, tmp_path, {**site, "no_gateway": True}, has_caddy=True)
+    assert ("caddy", 101) in bootstrap_calls(monkeypatch, tmp_path, site, has_caddy=True)

@@ -309,6 +309,8 @@ func (e *Execution) DomainRequest(a, w, t D) D { return e.FileRequest(domainRequ
 func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 	dry := boolean(a["dry_run"])
 	if tool == "request_approve" {
+		// A grant is a name to serve. A rejection stays open (#991).
+		e.P.requireNamed("domains")
 		zone, existing := e.checkSpecialName(t, str(r["domain_kind"]), str(r["name"]), str(r["id"]))
 		r["zone"] = zone
 		if existing && !boolean(a["adopt"]) {
@@ -487,6 +489,12 @@ func (e *Execution) MaintainGrants() {
 				e.S.Put("domain_grants", g.ID, g.TenantN, g.D())
 			case len(live) == 0 && now()-g.UnusedSince > grantUnusedDays*86400:
 				e.releaseGrant(g, "unused")
+				return
+			}
+			// With no gateway an address record would point at nothing
+			// that serves the name (#991). An SRV record names a public
+			// port, and with no live domain its pass only removes.
+			if e.P.Config.NoGateway && g.Kind != "srv" {
 				return
 			}
 			if _, _, held := e.livePair(g.lineage()); held || g.Kind == "srv" || g.Kind == "delegated" {

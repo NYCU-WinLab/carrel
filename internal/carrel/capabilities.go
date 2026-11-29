@@ -125,12 +125,14 @@ func (p *Platform) require(f feature) {
 
 // GatewayConflict names what a site configured with no gateway still holds
 // that only a gateway serves. The service does not start with it: a name
-// nobody serves would stay listed as published (#991).
+// nobody serves would stay listed as published (#991). Grants and the names
+// a delegated grant agreed to are not counted: no tool removes them, nothing
+// serves or publishes them with no gateway, and they lapse with their grant.
 func GatewayConflict(s *Store, c Config) string {
 	if !c.NoGateway {
 		return ""
 	}
-	if n := len(s.Objects("domains")) + len(s.Objects("delegated_names")); n > 0 {
+	if n := len(s.Objects("domains")); n > 0 {
 		return fmt.Sprintf("no_gateway is set and %d published names remain; remove them with domain_remove first, or unset no_gateway", n)
 	}
 	return ""

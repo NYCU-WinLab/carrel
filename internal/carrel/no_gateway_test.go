@@ -119,9 +119,17 @@ func TestNoGatewayOffersNoNames(t *testing.T) {
 
 func TestNoGatewayLeavesTheOriginAlone(t *testing.T) {
 	p, b, dns := originFixture(t)
-	p.Config.NoGateway = true
 	p.Config.CloudflareToken = "test"
-	// No pair yet: a site with a gateway would issue one now.
+	// A live pair the gateway does not hold: a site with a gateway
+	// reconciles to send it, and with no gateway nothing waits for it.
+	if !p.execution(context.Background()).originAwaitsGateway() {
+		t.Fatal("a site with a gateway does not wait to send its origin pair")
+	}
+	p.Config.NoGateway = true
+	if p.execution(context.Background()).originAwaitsGateway() {
+		t.Fatal("waits for a gateway the site does not have")
+	}
+	// No pair at all: a site with a gateway would issue one now.
 	p.Config.CertificateDir = t.TempDir()
 	p.issue = func(context.Context, string) ([]byte, []byte, error) {
 		t.Error("issued the origin certificate on a site with no gateway")
@@ -134,6 +142,11 @@ func TestNoGatewayLeavesTheOriginAlone(t *testing.T) {
 	}
 	if len(syncs()) != 0 || len(dns.writes) != 0 {
 		t.Fatalf("gateway %s, dns %s", encoded(syncs()), encoded(dns.writes))
+	}
+	// The backstop: no path reaches the certificate authority.
+	err := attempt(func() { e.issueCertificate("stray", "stray.winlab.tw") })
+	if failure := obj(failureResult(err)["error"]); failure["code"] != "unsupported" || failure["feature"] != "domains" {
+		t.Fatalf("%v", err)
 	}
 }
 
@@ -150,5 +163,101 @@ func TestNoGatewayRefusesToStartWithNames(t *testing.T) {
 	}
 	if problem := GatewayConflict(p.Store, p.Config); problem != "" {
 		t.Fatalf("a site with a gateway: %s", problem)
+	}
+}
+
+// A provider with no gateway: the zone's records are still read when a member
+// registers, and a record the site wrote for a tenant is still removed.
+func TestNoGatewayKeepsTheProviderForRegistration(t *testing.T) {
+	p, _ := fixture(t)
+	dns := &statefulDNS{records: map[string][]D{}, list: true}
+	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CloudflareToken = dns.serve(t).URL, "test", "test"
+	p.Config.CertificateDir, p.Config.NoGateway = t.TempDir(), true
+	p.issue = func(context.Context, string) ([]byte, []byte, error) {
+		t.Error("issued a certificate on a site with no gateway")
+		return nil, nil, context.Canceled
+	}
+	headers := map[string]string{"Authorization": "Bearer test", "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+	body := string(encoded(D{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": D{"name": "machine_list", "arguments": D{}}}))
+	requestApp(NewApp(p, testVerifier{who: person("newbie", false)}), "POST", "/mcp", body, headers)
+	if p.Store.Tenant("user:newbie") == nil {
+		t.Fatal("a first call did not register a tenant")
+	}
+	// What a gateway left behind: the tenant's certificate row and record.
+	name := "*.alice.winlab.tw"
+	dns.records[name] = []D{{"id": "old", "type": "A", "name": name, "content": "140.113.194.229", "comment": "carrel:b09:tenant:1"}}
+	p.Store.Put("certificates", "1", 1, D{"id": "1", "tenant_n": 1, "slug": "alice"})
+	logs := captureLog(t)
+	e := p.execution(context.Background())
+	if err := attempt(func() { e.MaintainDomains(); e.MaintainGrants() }); err != nil || strings.Contains(logs.String(), "maintenance_failed") {
+		t.Fatalf("maintenance: %v\n%s", err, logs.String())
+	}
+	dns.mu.Lock()
+	defer dns.mu.Unlock()
+	if dns.records[name] != nil {
+		t.Fatalf("the tenant's record stayed: %v", dns.log)
+	}
+}
+
+// Grants outlive the gateway until they lapse: nothing new is granted, and
+// maintenance points no address record at a site that serves no name.
+func TestNoGatewayGrantsNothingAndPublishesNothing(t *testing.T) {
+	p, _ := fixture(t)
+	zone := "0123456789abcdef0123456789abcdef"
+	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": zone, "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
+	p.Config.CloudflareAPI, p.Config.CertificateDir, p.Config.ZoneDir = dns.serve(t).URL, t.TempDir(), t.TempDir()
+	app := NewApp(p, nil)
+	ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
+	assertOK(t, app.Call(ctx, "zone_add", D{"name": "lab.example", "token": "zone-token-0123456789abcdef", "tenants": []any{"alice"}}, admin))
+	request := app.Call(ctx, "domain_request", D{"name": "video.lab.example", "reason": "a talk"}, alice)
+	assertOK(t, request)
+	id := obj(request["request"])["id"]
+	// A delegated grant from before, approved with adopt over someone's record.
+	grant := domainGrant{ID: "g1", Kind: "delegated", Name: "*.apps.lab.example", Zone: "lab.example", RequestID: "r1", TenantN: 1, Adopt: true, GrantedAt: 1}
+	p.Store.Put("domain_grants", grant.ID, 1, grant.D())
+	p.Store.Put("delegated_names", "a.apps.lab.example", 1, D{"id": "a.apps.lab.example", "grant": "g1", "tenant_n": 1, "zone": "lab.example"})
+	foreign := D{"id": "theirs", "type": "A", "name": grant.Name, "content": "192.0.2.7"}
+	dns.records[grant.Name] = []D{foreign}
+	writes := func() []string {
+		dns.mu.Lock()
+		defer dns.mu.Unlock()
+		out := []string{}
+		for _, line := range dns.log {
+			if !strings.HasPrefix(line, "GET ") {
+				out = append(out, line)
+			}
+		}
+		dns.log = nil
+		return out
+	}
+	writes()
+
+	p.Config.NoGateway = true
+	if problem := GatewayConflict(p.Store, p.Config); problem != "" {
+		t.Fatalf("what no tool removes stopped the start: %s", problem)
+	}
+	refused := obj(app.Call(ctx, "request_approve", D{"id": id}, admin)["error"])
+	if refused["code"] != "unsupported" || refused["feature"] != "domains" || len(p.Store.Objects("domain_grants")) != 1 {
+		t.Fatalf("request_approve: %s", encoded(refused))
+	}
+	e := p.execution(ctx)
+	if err := attempt(func() { e.MaintainGrants() }); err != nil {
+		t.Fatal(err)
+	}
+	if w := writes(); len(w) != 0 || dns.records[grant.Name][0]["content"] != "192.0.2.7" {
+		t.Fatalf("maintenance wrote with no gateway: %v", w)
+	}
+	if ok, why := e.AskDelegated("b.apps.lab.example"); ok || why != "no_gateway" {
+		t.Fatalf("ask: %v %s", ok, why)
+	}
+	assertOK(t, app.Call(ctx, "request_reject", D{"id": id}, admin))
+
+	// With a gateway the same pass adopts the record: the guard is what held it.
+	p.Config.NoGateway = false
+	if err := attempt(func() { e.MaintainGrants() }); err != nil {
+		t.Fatal(err)
+	}
+	if w := writes(); len(w) == 0 {
+		t.Fatal("maintenance wrote nothing with a gateway")
 	}
 }

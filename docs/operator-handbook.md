@@ -131,13 +131,17 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    in the site file before `bootstrap-platform.py` runs and in `config.json`. CT 101 is then
    the tenant resolver alone, with no Caddy; the node forwards no port 80 or 443 to it; carrel
    sends it the hosts file only; and `domain_add`, `domain_request`, `domain_transfer`,
-   `domain_proxy`, `zone_add`, an HTTPS publication and a service preview fail with
-   `unsupported` (feature `domains`). The 2 files must agree: `gateway-sync.py` takes the
-   hosts alone only where it finds no Caddy, and refuses it where Caddy is installed, so a
-   mismatch shows as a failed gateway sync. Carrel does not start with `no_gateway` while
-   published names remain: remove them with `domain_remove` first. With no gateway nothing
-   serves the control plane's own name either, so such a site is reached through another
-   site's control plane or on the infra network.
+   `domain_proxy`, `zone_add`, an HTTPS publication, a service preview and `service_link` with
+   previews fail with `unsupported` (feature `domains`). The 2 files must agree:
+   `gateway-sync.py` takes the hosts alone only where it finds no Caddy, and refuses it where
+   Caddy is installed, so a mismatch shows as a failed gateway sync. Carrel does not start with `no_gateway` while
+   published names remain: remove them with `domain_remove` first. A site that had a gateway
+   also removes Caddy from CT 101 by hand, with `pct exec 101 -- systemctl disable --now caddy`
+   and `pct exec 101 -- rm /usr/local/bin/caddy`: `bootstrap-platform.py` stops and says so
+   where it still finds it. Grants stay until they lapse, but carrel approves no domain request
+   and publishes no address record for them. With no gateway nothing serves the control
+   plane's own name either, so such a site is reached through another site's control plane or
+   on the infra network.
 5. Workstation, with binaries built on the sandbox:
 
 ```sh
