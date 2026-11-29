@@ -215,14 +215,21 @@ Read against the shapes: milestone 8 is entirely core work, and none of it is pl
 
 ## Decisions that are the owner's
 
-| # | Decision | Options | What it fixes |
-|---|---|---|---|
-| 1 | How a control-plane-level optional feature is packaged | a. A setting that switches a module (what IPv6 and NetBox do today). b. A new plugin point in the control plane, which `PLAN.md:2171` rules out | Whether public entry, NetBox and deploy can ever be "plugins" |
-| 2 | How a private site's agent reaches the control plane | a. A public HTTPS listener and a pairing token. b. Through the WireGuard star, which needs the tunnel before pairing | Steps 2 and 3 |
-| 3 | Quota across sites | a. One per tenant (#217). b. A private site's quota counts only there (#568). c. Split by dimension: compute per site, shared names and ports per tenant | The quota key in the core |
-| 4 | "No EVPN" on a private site | a. Between sites only. b. Also inside a private cluster of several nodes | Whether shape B needs a second link, and whether tenant networks stay one design |
-| 5 | Who may be placed on a private site | a. The owner's personal tenant only. b. Also project tenants the owner belongs to, whose data the owner's root can then read | The promise in PLAN 7.7 |
-| 6 | Shape D | a. A goal: the licence (`README.md:58`, "Private to NYCU WinLab") and the handbook ("For lab admins") change. b. Not a goal: #570 covers lab sites and private sites only | Step 5 |
+| # | Decision | Options | What it fixes | Decided 2026-11-29 |
+|---|---|---|---|---|
+| 1 | How a control-plane-level optional feature is packaged | a. A setting that switches a module (what IPv6 and NetBox do today). b. A new plugin point in the control plane, which `PLAN.md:2171` rules out | Whether public entry, NetBox and deploy can ever be "plugins" | a |
+| 2 | How a private site's agent reaches the control plane | a. A public HTTPS listener and a pairing token. b. Through the WireGuard star, which needs the tunnel before pairing | Steps 2 and 3 | a |
+| 3 | Quota across sites | a. One per tenant (#217). b. A private site's quota counts only there (#568). c. Split by dimension: compute per site, shared names and ports per tenant | The quota key in the core | c |
+| 4 | "No EVPN" on a private site | a. Between sites only. b. Also inside a private cluster of several nodes | Whether shape B needs a second link, and whether tenant networks stay one design | a |
+| 5 | Who may be placed on a private site | a. The owner's personal tenant only. b. Also project tenants the owner belongs to, whose data the owner's root can then read | The promise in PLAN 7.7 | a |
+| 6 | Shape D | a. A goal: the licence (`README.md:58`, "Private to NYCU WinLab") and the handbook ("For lab admins") change. b. Not a goal: #570 covers lab sites and private sites only | Step 5 | a |
+
+The owner answered all 6 on 2026-11-29, and `PLAN.md` sections 1.1, 1.5, 8.4 and 14 carry the
+answers. The owner also restated what carrel is: one MCP API for AI agents, a control plane and a
+data plane, private hardware under the same API, sites that differ in purpose (servers, GPUs,
+DPUs) and plugins written to a contract. "Zone" and "cluster" in that statement both mean a site,
+so the boundary above stands and only the vocabulary changed. Decision 6 means the licence line in
+the README and the handbook's audience change in step 5.
 
 ## Gaps no issue covers
 

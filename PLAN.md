@@ -12,6 +12,15 @@ A member asks their own agent (Claude Code, Codex, any MCP client) for a VM or a
 agent calls the carrel MCP endpoint, the member signs in with their lab Keycloak account, and the
 platform creates the machine inside the member's quota and hands back an SSH line.
 
+Stated without the lab (2026-11-29): carrel gives AI agents one MCP API that creates machines and
+services and manages their networks, names and ports. It has 2 parts. The control plane holds the
+database, serves MCP and decides quota and placement. The data plane is the nodes of every site:
+they run the machines and carry their traffic. A member can pair hardware of their own as a private
+site and manage it through the same API (section 8.4). Sites can differ in purpose, such as
+servers, GPUs or DPUs. A plugin, written to the plugin contract, adds what a site needs beyond the
+core (section 8.5). WinLab is the first organization that runs it, and another organization can
+install it for itself.
+
 ### 1.2 One sentence
 
 Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
@@ -30,7 +39,7 @@ Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
   runs while it has work. They add no manifest language and no orchestration.
 - Not a public cloud. One installation serves one organization, and tenants are lab members and
   lab projects. A member may pair a Proxmox host of their own as a private site (section 8.4),
-  which only their own tenants use; carrel never places another tenant's machine on it.
+  which only their own personal tenant uses; carrel never places another tenant's machine on it.
 - Not a place where admins look inside tenant machines (section 7.7).
 - Not a human web UI. The one browser page carrel serves is the machine console (section 7.8).
   OAuth login also has a small consent page that binds a registered MCP client to its callback.
@@ -70,13 +79,19 @@ Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
 | 2026-10-22 | carrel can push machines, networks and addresses to NetBox, off by default and best effort. One shared VRF for tenant segments, one VRF per private network, all owned by carrel; the `owner` is set at creation (section 9.4, issue #141) |
 | 2026-10-24 | The lab website moves onto a tenant: `winlab.tw` and `www.winlab.tw` may be granted as exact special names. `www` stays reserved as a tenant slug, and the zone's wildcard is never granted (section 6.10) |
 | 2026-11-25 | One control plane manages several sites. Each site runs a site agent that connects out to the control plane, pulls the desired state and reports the actual state (section 8.4) |
-| 2026-11-25 | A member may pair their own Proxmox host as a private site. Its owner has root on it, so carrel treats it as untrusted: only the owner's tenants use it, and its quota counts only there (section 8.4) |
+| 2026-11-25 | A member may pair their own Proxmox host as a private site. Its owner has root on it, so carrel treats it as untrusted: only the owner's tenants use it, and its quota counts only there (section 8.4; narrowed 2026-11-29 to the owner's personal tenant and to compute quota) |
 | 2026-11-25 | Features outside the core become plugins that run next to the site agent, and each site reports which it supports. Snapshot and freeze are the first two (section 8.5; the "every other feature is a plugin" part is superseded 2026-11-29) |
 | 2026-11-12 | Functions: a container image that sleeps without memory and wakes from a microVM snapshot on a request. The contract is an OCI image that serves HTTP, so the same image runs on AWS Lambda. Pet machines stay the default. Built since: the host agent and the control plane side (section 7.11) |
 | 2026-11-28 | Functions are renamed to services (#908): the contract is an OCI image that serves HTTP, the Cloud Run service contract, and a minimum instance count can keep one awake. Compute has two nouns: a machine has state, a service has none; whether either sleeps is a setting. `app` stays the deployment of a repository. The rename breaks the API with no alias: 1 function existed |
 | 2026-11-11 | A call without `site` is filled in while the tenant can use exactly 1 site. From the moment it can use 2, the call is refused and the error lists the sites it can use. A result always names the site (section 8.4, issue #217) |
 | 2026-11-27 | Addresses are hybrid: lab sites share a stretched `10.200.N.0/24` over EVPN; a private site uses `10.<site>.<tenant>.0/24` over a WireGuard star and is untrusted (section 8.4, issue #567) |
 | 2026-11-29 | The core is what every deployment shape needs. Any other feature is optional in 1 of 3 ways: a site capability, a control plane module that a setting switches, or a plugin next to the site agent. Migrate and drain are core on a site of 2 or more nodes. This replaces "every other feature is a plugin" of 2026-11-25 (section 8.5) |
+| 2026-11-29 | A private site's agent reaches the control plane over public HTTPS with a single-use pairing token, so pairing needs no tunnel first (section 8.4) |
+| 2026-11-29 | Quota splits by dimension across sites: compute counts per site; names and ports, which every site shares, count once per tenant (section 8.4) |
+| 2026-11-29 | "No EVPN" on a private site means between sites. Inside a private cluster of several nodes, tenant networks keep the one EVPN design (section 8.4) |
+| 2026-11-29 | A private site takes only its owner's personal tenant, never a project tenant the owner belongs to (section 8.4) |
+| 2026-11-29 | A standalone install by another organization is a goal. The licence and the handbook's audience change with that work (section 8.4, issue #570) |
+| 2026-11-29 | A control plane feature that not every shape needs is a module that a setting switches. The control plane gets no plugin point (section 8.5) |
 
 ### 1.6 Current core and deferred work
 
@@ -1736,20 +1751,34 @@ kinds:
 | Kind | Run by | Trust | Who places machines there |
 |---|---|---|---|
 | Lab site | lab admins (B09, and later GPU, DPU or dev clusters, issue #217) | trusted like B09 | any tenant the site's access rule allows |
-| Private site | the member who owns the hardware (issue #568) | untrusted: its owner has root | only the owner's tenants; the quota it adds counts only there |
+| Private site | the member who owns the hardware (issue #568) | untrusted: its owner has root | only the owner's personal tenant (decided 2026-11-29); the compute quota it adds counts only there |
 
 A private site joins through a WireGuard gateway to a lab site, and the lab site treats its traffic
 as external. Its public entry either goes through the lab site's address, which needs an admin's
 approval and can be revoked at the lab gateway, or through the owner's own address, which carrel
 only records. A lab name such as `*.winlab.tw` always needs approval.
 
+That gateway carries tenant traffic. The site agent does not need it: it reaches the control plane
+over public HTTPS and pairs with a single-use token, so a site pairs before any tunnel exists
+(decided 2026-11-29).
+
+Quota splits by dimension (decided 2026-11-29). Compute (vCPU, memory, disk, snapshots) counts
+per site, so what a private site adds counts only there. Names and ports are shared by every site,
+so they count once per tenant.
+
+A site has a purpose: servers, GPUs or DPUs. Today every site is a server site. A GPU site and a
+DPU site are a direction, not built: carrel does not allocate GPUs yet (section 11.2).
+
 A private site is 1 machine, or several machines in 1 cluster of their own. Either way it joins as
-1 site. A third shape runs no lab at all: someone installs carrel alone, with a control plane of
-their own, and their first site is a lab site from that control plane's view.
+1 site. Inside such a cluster, tenant networks use the same EVPN design as a lab site: "no EVPN"
+below is about the link between sites (decided 2026-11-29). A third shape runs no lab at all:
+someone installs carrel alone, with a control plane of their own, and their first site is a lab
+site from that control plane's view. That shape is a goal (decided 2026-11-29, issue #570).
 
 Addresses are hybrid (issue #567, decided 2026-11-27). Lab sites share each tenant's
 `10.200.N.0/24`, stretched over EVPN, and trust each other. A private site uses
-`10.<site>.<tenant>.0/24`, reached over a WireGuard star to a lab site, with no shared EVPN. Issue
+`10.<site>.<tenant>.0/24`, reached over a WireGuard star to a lab site, with no EVPN shared with
+another site. Issue
 #567 still has to state the limits, the IPv6 plan for private sites, how ids are issued and the
 threat model.
 
@@ -2297,8 +2326,10 @@ M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about 
 | admission | the physical capacity check at create or start, separate from quota |
 | agent | the member's own AI client (Claude Code, Codex, any MCP client); not the site agent or `carrel-deployd` |
 | capability | something a site can do beyond the core, because of what it has (a public address, a service host) or a plugin it runs (section 8.5) |
+| cluster | in conversation, a site: each site is 1 Proxmox cluster. The documents and the API say site |
 | control plane | the one carrel service that holds the database and serves MCP, CT 100 at B09 |
 | core | what every deployment shape needs to run a tenant's machines (section 8.5) |
+| data plane | the nodes of every site: they run the machines and carry their traffic. The control plane decides, the data plane applies |
 | `carrel-deployd` | the agent a member installs in a machine to receive app releases (section 7.9) |
 | exit node | the node with the public address; does SNAT and DNAT |
 | fetch network | the reserved network `N = 255`, used only by the image fetcher's namespace on each node |
@@ -2309,15 +2340,17 @@ M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about 
 | plugin | a separate program next to the site agent that adds one capability (section 8.5) |
 | primary network | the tenant's routed `/24`, where every machine's `net0` sits |
 | private network | a layer 2 segment of one tenant, with no gateway and no filtering (section 6.8) |
-| private site | a site on hardware a member owns, used only by that member's tenants (section 8.4) |
+| private site | a site on hardware a member owns, used only by that member's personal tenant (section 8.4) |
 | reconciler | the loop that rebuilds derived state from the database |
 | serial `N` | a tenant's permanent number; addresses, VMIDs and ports derive from it |
-| site | one Proxmox cluster in one room; carrel's counterpart of an availability zone. Not "zone", which means a DNS zone or an EVPN zone |
+| site | one Proxmox cluster in one room; carrel's counterpart of an availability zone. In conversation "zone" and "cluster" also mean a site. The documents and the API say site, because zone names a DNS zone or an EVPN zone |
 | site agent | the program on each site that connects out to the control plane and applies its desired state (section 8.4); today the control plane reaches `node-agent` over SSH instead |
 | slug | a tenant's DNS-safe name, fixed at registration |
 | source | a Proxmox host that machines are imported from |
 | special domain, special port | a name or public port outside the tenant's own subtree or block, granted by an admin (section 6.10) |
 | tenant | a member or a project |
+| zone | a DNS zone carrel manages (section 6.10), or an EVPN zone (section 6.2). For a zone of machines, see site |
+| site purpose | what a site's hardware is for: servers, GPUs or DPUs. Only server sites exist today (section 8.4) |
 | unmanaged machine | a machine installed from an ISO: quota and metrics work, key injection and the SSH check do not |
 
 ## 15. B09 rollout record
