@@ -611,6 +611,16 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		fail("invalid", "confirm must equal the machine name")
 	}
 	e.refusePluginHeld(n, f["vmid"], "delete", "deleting the machine would lose it")
+	if live := e.S.Get("machines", str(f["vmid"])); live != nil && str(f["thaw_node"]) != "" {
+		// The thaw already restored the machine and recorded it. It may be the
+		// only copy, so a frozen delete never discards it: it drops the stale
+		// frozen record and leaves the machine and its thaw_backup alone.
+		if !dry {
+			e.Transaction(func(tx *Execution) { removeFrozen(tx.S, f["vmid"]) })
+		}
+		return D{"dry_run": dry, "quota_after": e.Quota(t), "thawed": D{"name": live["name"], "state": str(live["state"])},
+			"hint": "The machine is already thawed, so only its stale frozen record was removed. Use machine_delete to remove the machine."}
+	}
 	delta := D{"ips": -1, "frozen_gb": -num(f["disk_gb"]), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
 	e.pluginObjectsFreed(n, f, delta)
 	if !dry {

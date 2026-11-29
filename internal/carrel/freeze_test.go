@@ -1186,3 +1186,26 @@ func TestAFreezeWaitsForTheAgentsAfterAStart(t *testing.T) {
 	reportFreeze(p)
 	awaitStateWithin(t, p, opOf(r), "succeeded", 10*time.Second)
 }
+
+// A thaw that restored and recorded the machine but left its frozen row: a
+// delete drops the stale row, keeps the machine and its backup, and says so.
+func TestDeletingAStaleFrozenRowKeepsTheThawedMachine(t *testing.T) {
+	p, _, seen := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	f["thaw_node"] = "pve1"
+	putFrozen(p.Store, 1, f)
+	live := thawRecord(f, nodeRef{Name: "pve1"})
+	live["thaw_backup"] = D{"volid": f["backup_volid"], "note": f["backup_note"]}
+	p.Store.Put("machines", 10100, 1, live)
+	before := frozenOps(*seen, "backup_remove")
+	r := member(p, "machine_delete", D{"machine": "box", "confirm": "box"})
+	assertOK(t, r)
+	m := p.Store.Get("machines", "10100")
+	if frozenRow(p.Store, 10100) != nil || m == nil || m["thaw_backup"] == nil || frozenOps(*seen, "backup_remove") != before {
+		t.Fatalf("the delete touched the thawed machine: %s", encoded(r))
+	}
+	if !strings.Contains(string(encoded(r)), "machine_delete") {
+		t.Fatalf("no hint: %s", encoded(r))
+	}
+}
