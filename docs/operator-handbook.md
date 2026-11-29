@@ -631,6 +631,45 @@ row and a plugin record that differ` and change nothing. Compare the 2 rows with
 wrong one (`snapshots/<vmid>-<name>` or `plugin_objects/snapshot/snapshot/<vmid>/<name>` in
 `objects`) and run the move again. Do not touch PVE, or the tenant loses that snapshot.
 
+#### The freeze plugin
+
+`plugins/freeze` backs a stopped machine up to the backup storage, waits for the backup server to
+verify it, protects it and removes the machine; it also restores a frozen machine and removes
+freeze backups (#664, #720). carrel calls it under its own `machine_freeze` and `machine_thaw`: none
+of its operations is listed as a plugin tool. A frozen machine is a record of the plugin's `frozen`
+kind in `plugin_objects` (`freeze/frozen/<vmid>/<vmid>`), which keeps the machine row it froze with.
+
+- List the release's `freeze.tar.gz` in the site file with `network: true` and `env_file: true`,
+  on every node that may run a machine.
+- Write `/etc/carrel/plugins/freeze.env` (root's, mode 0600) on each node with the variables in
+  [`plugins/freeze/README.md`](../plugins/freeze/README.md): the token, this node's PVE name, the
+  backup storage (`CARREL_BACKUP_STORAGE`) and the guest storage (`CARREL_GUEST_STORAGE`). Copy
+  the cluster CA to `/etc/carrel/plugins/freeze-ca.pem`, mode 0644.
+- The token needs the privileges that README lists; Probe names any that are missing, and
+  `catalog_get` shows the reason under `sites[].features.machine_freeze`.
+- `backup_storage` and `freeze_verify_wait` in `config.json` are read and ignored from this release
+  on; `freeze_release` and `frozen_total_gb` stay.
+- A thaw runs on the node carrel places the machine on, so every node needs the plugin.
+
+At its first start this release moves every core frozen row into a record (`frozen_migration` in
+the log). It refuses to start, changing nothing, while a freeze, a thaw or a delete of a frozen
+machine still runs, while a thaw is begun, or when a row names no carrel backup or still has a
+machine row: finish those with the older release first.
+
+#### Rolling back to a release before the freeze plugin
+
+1. Stop carrel (`systemctl stop carrel`).
+2. Run `runuser -u carrel -- carrel -move-frozen-back` with the newer binary. It moves the frozen
+   machine records back to core rows, so the older release keeps their VMIDs, names and addresses
+   taken. It refuses, changing nothing, while a freeze or a thaw runs, while a thaw is begun, or
+   while a machine names a backup a failed freeze kept (`freeze_backup`), which the older release's
+   sweep would not keep.
+3. Start the older release. Its node agent thaws a backup the plugin made: each row names the volume
+   and its storage.
+
+A failed deploy that restores the previous binaries does not run the move back. The older release
+then sees no frozen machine; stop it at once and run the move back with the newer binary.
+
 ## Import sources
 
 `machine_import` needs two Proxmox API tokens, both with privilege separation. Staging (#902)

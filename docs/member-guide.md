@@ -370,37 +370,35 @@ are shared and scarce. The backup is the only copy: freezing is not an off-site 
 
 Admins set this up by hand; carrel does not manage PBS. Add the datastore to Proxmox VE as a PBS storage
 (use a namespace of its own for frozen machines) and turn on **Verify New Snapshots** for the datastore:
-a machine is removed only after PBS reports its backup verified, so without it every freeze fails with
-"not verified in time" and the machine stays. Then name the storage in `/etc/carrel/config.json` and
-restart the control service:
+a machine is removed only after PBS reports its backup verified, so without it every freeze fails and the
+machine stays. Then install the freeze plugin on every node ("The freeze plugin" in
+[`operator-handbook.md`](operator-handbook.md)); its environment names the storage and the wait for the
+verification. `/etc/carrel/config.json` keeps two settings:
 
 ```json
-{ "backup_storage": "pbs-frozen", "freeze_release": ["public_ips", "special_ports", "special_domains"], "freeze_verify_wait": 1800 }
+{ "freeze_release": ["public_ips", "special_ports", "special_domains"], "frozen_total_gb": 100 }
 ```
 
 `freeze_release` is optional and lists what a machine must have released first (these three by default).
-`freeze_verify_wait` is how many seconds a freeze waits for the verification (1800 by default, at most 3600).
-carrel marks each backup protected once PBS has verified it, so PBS prune jobs skip it from then on; still keep prune jobs off the frozen
+`frozen_total_gb` caps the frozen disk space across every tenant. carrel marks each backup protected once
+PBS has verified it, so PBS prune jobs skip it from then on; still keep prune jobs off the frozen
 namespace, and never delete its backups by hand: `machine_delete` and `machine_thaw` remove them.
 
 The cluster may also run scheduled backups of the same machines, into this storage or another. carrel
-tells its own backups apart by their notes (`carrel-freeze <site> <operation>`, the site named in
-`/etc/carrel/site.json`, so two sites can share a datastore as long as their site names differ) and never reads, reuses, counts
-or removes any other: scheduled backups of a frozen machine stay as they are, outside `frozen_gb`, and
-follow the retention of their job. A freeze always takes a backup of its own of the stopped machine, and
-fails with "being backed up by another job" while a scheduled run holds the machine; freeze it again then.
-A freeze that fails after the backup is kept for the retry, and the retry reuses it only if the machine has
-not been started or changed since (any start PVE logs counts, the node's boot, HA and the PVE interface
-included; the node also turns off start-at-boot before the backup); otherwise the node deletes it and takes
-a new one. The machine is checked again once PBS has verified the backup, and a machine that ran in between
-keeps running: the backup is removed. Power, resize and delete requests for the machine wait while a freeze
-or a thaw is copying. The backup of a
-freeze that was never retried stays on PBS with the note above, not protected; an admin may remove it there.
+tells its own backups apart by their notes (`carrel-freeze <run>`) and never reads, reuses, counts or
+removes any other: scheduled backups of a frozen machine stay as they are, outside `frozen_gb`, and
+follow the retention of their job. A freeze always takes a backup of its own of the stopped machine. The
+plugin turns off start-at-boot before the backup and checks again, once PBS has verified it, that the
+machine has not been started or changed since (any start PVE logs counts); a machine that ran in between
+keeps running and the backup is removed. A freeze whose plugin could not be asked how it went is retried
+under the same run, so the retry finds the backup it made. If the removal of the machine fails after the
+backup, the backup is kept as the only whole copy, the machine names it, and an admin decides. Power,
+resize and delete requests for the machine wait while a freeze or a thaw runs.
 
 A freeze or a thaw copies for minutes to hours without holding carrel's writer lock, so other tenants'
 requests go on. A thaw that is cut off is finished by retrying it (`operation_retry`), on the node where it
 began; `machine_delete` of that machine discards the half-restored one first.
-Without `backup_storage`, `machine_freeze` fails with `unsupported` and `catalog_get` reports `machine_freeze: false` and the feature's reason under `sites`.
+While no node reports the freeze plugin as supported, `machine_freeze` fails with `unsupported` and `catalog_get` reports `machine_freeze: false` with the plugin's reason under `sites`, such as a missing storage or a token privilege.
 
 See the [0.3 reliability acceptance](evaluations/2026-10-01-reliability.md) for live recovery,
 networking, snapshot and native Codex test results.

@@ -99,6 +99,9 @@ type Config struct {
 	SSHJump         bool     `json:"ssh_jump,omitempty"`
 	Fetch           bool     `json:"fetch,omitempty"`
 
+	// BackupStorage and FreezeVerifyWait are read and ignored since #720:
+	// the freeze plugin's environment names the storage and the wait. A
+	// config that still sets them loads, so a rollback needs no edit.
 	BackupStorage    string   `json:"backup_storage,omitempty"`
 	FreezeRelease    []string `json:"freeze_release,omitempty"` // nil: the default list
 	FreezeVerifyWait int      `json:"freeze_verify_wait,omitempty"`
