@@ -349,7 +349,8 @@ snapshot is refused when its disk would not fit in the node's physical headroom,
 storage is above the admission ceiling. `capacity_get` reports the storage watermark (`ok`,
 `warning` above 70 percent real use, `blocked` above 80, `critical` above 85). `quota_get` and
 `snapshot_list` expose timestamped actual snapshot-retained bytes, sampled from ZFS
-`usedbysnapshots`. Shared blocks are counted once.
+`usedbysnapshots`. Shared blocks are counted once. A node that keeps guests on an LVM thin pool
+does not measure snapshot bytes, so there each snapshot counts at the size of its disk.
 Accounting sample failure does not release quota charges. Rollback can briefly stop a VM, restores
 its previous power state, and waits for readiness if it was running. It is still a disk-only rollback.
 
