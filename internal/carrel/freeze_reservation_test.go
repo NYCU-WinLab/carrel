@@ -17,7 +17,7 @@ func TestFreezeReservationRecord(t *testing.T) {
 		if got := len(p.Store.Objects(freezeReservations)); got != wantRows {
 			t.Fatalf("%s: %d reservations, want %d", step, got, wantRows)
 		}
-		if got := num(e.Usage(p.Store.TenantN(1))["frozen_gb"]); got != wantHeld {
+		if got := num(e.Usage(p.Store.TenantN(1), "")["frozen_gb"]); got != wantHeld {
 			t.Fatalf("%s: frozen_gb %v, want %v", step, got, wantHeld)
 		}
 		if got := e.reservedDisks(""); got != wantHeld {
@@ -94,7 +94,7 @@ func TestOrphanedFreezeReservationsHoldNothing(t *testing.T) {
 	if got := e.reservedDisks(""); got != disk {
 		t.Fatalf("site total %v, want only the owned reservation's %v", got, disk)
 	}
-	if got := num(e.Usage(p.Store.TenantN(1))["frozen_gb"]); got != disk {
+	if got := num(e.Usage(p.Store.TenantN(1), "")["frozen_gb"]); got != disk {
 		t.Fatalf("frozen_gb %v, want %v", got, disk)
 	}
 	p.Store.PruneOperations()
@@ -177,7 +177,7 @@ func TestFinishFreezeCommittedReleasesLeftoverReservation(t *testing.T) {
 	if p.Store.Get(freezeReservations, "op-done") != nil {
 		t.Fatal("the reservation outlived a committed freeze")
 	}
-	if got := num(e.Usage(p.Store.TenantN(1))["frozen_gb"]); got != num(m["disk_gb"]) {
+	if got := num(e.Usage(p.Store.TenantN(1), "")["frozen_gb"]); got != num(m["disk_gb"]) {
 		t.Fatalf("frozen_gb %v, want charged once (%v)", got, m["disk_gb"])
 	}
 }
@@ -226,7 +226,7 @@ func TestConcurrentFreezesRaceForTheFrozenLimits(t *testing.T) {
 			if n := len(p.Store.Objects(freezeReservations)); n != 0 {
 				t.Fatalf("%d reservations left", n)
 			}
-			if got := num(p.execution(context.Background()).Usage(p.Store.TenantN(1))["frozen_gb"]); got != 10 {
+			if got := num(p.execution(context.Background()).Usage(p.Store.TenantN(1), "")["frozen_gb"]); got != 10 {
 				t.Fatalf("frozen_gb %v, want 10", got)
 			}
 		})
@@ -258,7 +258,7 @@ func TestFreezeRetryKeepsOneReservation(t *testing.T) {
 	if n := len(p.Store.Objects(freezeReservations)); n != 0 {
 		t.Fatalf("%d reservations after the retry finished", n)
 	}
-	if got := num(e.Usage(p.Store.TenantN(1))["frozen_gb"]); got != disk {
+	if got := num(e.Usage(p.Store.TenantN(1), "")["frozen_gb"]); got != disk {
 		t.Fatalf("frozen_gb %v, want charged once (%v)", got, disk)
 	}
 }

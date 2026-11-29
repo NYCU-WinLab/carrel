@@ -317,7 +317,7 @@ func (e *Execution) ServiceTool(tool string, a, t D) D {
 			}
 			after = nil
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t, after), "removed": removed}
+		return D{"dry_run": dry, "quota_after": e.Quota(t, "", after), "removed": removed}
 	}
 	fail("invalid", "Unknown tool")
 	return nil
@@ -328,7 +328,7 @@ func (e *Execution) ServiceTool(tool string, a, t D) D {
 // from GitHub, the commit (sha, ref, run_url).
 func (e *Execution) startServiceVersion(t, f, spec, delta, env D, dry bool, also ...func(*Execution)) D {
 	n := integer(t["n"])
-	quota := e.Quota(t, delta)
+	quota := e.Quota(t, "", delta)
 	reserve := buildReserve(integer(spec["memory_mb"]))
 	if limit := num(obj(t["quota"])["service_gb"]) * GiB; e.serviceBytes(n)+reserve > limit {
 		fail("quota_exceeded", "Kept and building service versions would exceed service_gb; a build holds 2 GiB plus its memory until its size is known. Remove a service or wait for builds", D{"dimension": "service_gb"})

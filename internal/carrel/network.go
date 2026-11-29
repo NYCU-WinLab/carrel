@@ -56,7 +56,7 @@ func (e *Execution) networkCreate(a, t D) D {
 	if old == nil {
 		delta["networks"] = 1
 	}
-	e.Quota(t, delta)
+	e.Quota(t, "", delta)
 	network := old
 	if network == nil {
 		network = e.NetworkSpec(t, a, nil)
@@ -68,9 +68,9 @@ func (e *Execution) networkCreate(a, t D) D {
 		network = without(network, "id", "serial", "tenant_n")
 		network["state"] = "planned"
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, "", delta)
 	}
 	return D{"network": network, "dry_run": dry, "quota_after": q}
 }
@@ -100,9 +100,9 @@ func (e *Execution) networkDelete(a, t D) D {
 		e.S.Remove("networks", network["id"])
 		network["state"] = "deleted"
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, "", delta)
 	}
 	return D{"network": network, "dry_run": dry, "quota_after": q}
 }
@@ -157,7 +157,7 @@ func (e *Execution) nicDetach(a, t D) D {
 	if i == 0 || find(nics, func(n D) bool { return integer(n["index"]) == i }) == nil {
 		if e.Op != nil && i != 0 {
 			e.Reconcile()
-			return D{"nics": nics, "quota_after": e.Quota(t)}
+			return D{"nics": nics, "quota_after": e.Quota(t, "")}
 		}
 		fail("invalid", "Only attached private NICs can be detached")
 	}
@@ -177,7 +177,7 @@ func (e *Execution) nicDetach(a, t D) D {
 
 // nicResult is the reply both machine_nic tools share.
 func (e *Execution) nicResult(m D, nics []D, dry bool, t D) D {
-	r := D{"nics": nics, "dry_run": dry, "quota_after": e.Quota(t)}
+	r := D{"nics": nics, "dry_run": dry, "quota_after": e.Quota(t, "")}
 	if !dry {
 		r["machine"] = e.PublicMachine(m, e.ports(integer(t["n"])))
 	}
@@ -204,12 +204,12 @@ func (e *Execution) portOpen(a, t D) D {
 			if !dry {
 				e.Reconcile()
 			}
-			return D{"port": e.PublicGrant("ports", p.D(), n), "quota_after": e.Quota(t)}
+			return D{"port": e.PublicGrant("ports", p.D(), n), "quota_after": e.Quota(t, "")}
 		}
 	}
 	requireHolder(vip)
 	delta := D{"public_ports": 1}
-	e.Quota(t, delta)
+	e.Quota(t, "", delta)
 	public := reserved.PublicPort
 	if !special {
 		public = e.AllocatePort(t)
@@ -227,9 +227,9 @@ func (e *Execution) portOpen(a, t D) D {
 			grant["machine"] = e.Machine(t, a["machine"])["name"]
 		}
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, "", delta)
 	}
 	return D{"port": e.PublicGrant("ports", grant, n), "dry_run": dry, "quota_after": q}
 }
@@ -256,9 +256,9 @@ func (e *Execution) portClose(a, t D) D {
 		closing.State = "deleted"
 	}
 	grant := closing.D()
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, "", delta)
 	}
 	return D{"port": e.PublicGrant("ports", grant, n), "dry_run": dry, "quota_after": q}
 }
@@ -295,7 +295,7 @@ func (e *Execution) peerAllow(a, t D) D {
 	} else {
 		grant = without(grant, "id", "tenant_n")
 	}
-	return D{"peer": e.PublicGrant("peers", grant, n), "dry_run": dry, "quota_after": e.Quota(t)}
+	return D{"peer": e.PublicGrant("peers", grant, n), "dry_run": dry, "quota_after": e.Quota(t, "")}
 }
 
 func (e *Execution) peerRevoke(a, t D) D {
@@ -318,7 +318,7 @@ func (e *Execution) peerRevoke(a, t D) D {
 		e.S.Remove("peers", peer.ID)
 		peer.State = "deleted"
 	}
-	return D{"peer": e.PublicGrant("peers", peer.D(), n), "dry_run": dry, "quota_after": e.Quota(t)}
+	return D{"peer": e.PublicGrant("peers", peer.D(), n), "dry_run": dry, "quota_after": e.Quota(t, "")}
 }
 
 // VIPAction keeps a tenant's virtual addresses (issue #96). carrel only lets
@@ -389,7 +389,7 @@ func (e *Execution) VIPAction(tool string, a, t D) D {
 		if tool == "vip_remove" {
 			vip.State = "deleted"
 		}
-		return D{"vip": e.PublicGrant("vips", without(vip.D(), "id", "tenant_n", "operation_id"), n), "dry_run": true, "quota_after": e.Quota(t)}
+		return D{"vip": e.PublicGrant("vips", without(vip.D(), "id", "tenant_n", "operation_id"), n), "dry_run": true, "quota_after": e.Quota(t, "")}
 	}
 	if tool == "vip_add" {
 		e.Put("vips", vip.ID, n, vip)
@@ -403,7 +403,7 @@ func (e *Execution) VIPAction(tool string, a, t D) D {
 		e.S.Remove("vips", vip.ID)
 		vip.State = "deleted"
 	}
-	return D{"vip": e.PublicGrant("vips", vip.D(), n), "dry_run": false, "quota_after": e.Quota(t)}
+	return D{"vip": e.PublicGrant("vips", vip.D(), n), "dry_run": false, "quota_after": e.Quota(t, "")}
 }
 
 func nextNIC(nics []D) int {

@@ -323,7 +323,7 @@ func (e *Execution) importPlan(a D) (D, importContext) {
 			"target": D{"vmid": 10000 + n*100 + slot, "ip": fmt.Sprintf("10.200.%d.%d", n, 10+slot), "node": target.Name, "storage": targetStorage, "storage_type": targetType, "admission": admission},
 			"path":   path, "disks": volumes, "disk_gib": math.Ceil(diskGiB), "quota_delta": delta, "changes": changes, "warnings": warnings,
 		},
-		"quota_after":  e.Quota(t, delta),
+		"quota_after":  e.Quota(t, e.P.siteOfNode(target.Name).Name, delta),
 		"requirements": []any{},
 	}
 	return r, importContext{Tenant: t, Config: config, Plan: obj(r["plan"]), Source: name, SourceNode: node, API: api, Kind: kind, TokenID: tokenID,

@@ -138,7 +138,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 				app["protected_only"] = true
 			}
 		}
-		r := D{"dry_run": dry, "quota_after": e.Quota(t)}
+		r := D{"dry_run": dry, "quota_after": e.Quota(t, "")}
 		if dry {
 			r["app"] = without(app, "tenant_n", "vmid")
 			return r
@@ -194,13 +194,13 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 			r["state"], r["error"], r["log"] = "pending", nil, nil
 			e.Put("releases", r["id"], n, r)
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t), "release": publicRelease(r), "state": "pending"}
+		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "release": publicRelease(r), "state": "pending"}
 	case "app_webhook_rotate":
 		app := e.App(t, a["app"])
 		if app["mode"] != "pull" {
 			fail("invalid", "Only a pull-mode app has a webhook")
 		}
-		r := D{"dry_run": dry, "quota_after": e.Quota(t), "app": app["name"]}
+		r := D{"dry_run": dry, "quota_after": e.Quota(t, ""), "app": app["name"]}
 		if dry {
 			return r
 		}
@@ -218,7 +218,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 		if !dry {
 			e.removeApps([]D{app})
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t), "unlinked": D{"name": app["name"], "machine_unchanged": true}}
+		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "unlinked": D{"name": app["name"], "machine_unchanged": true}}
 	}
 	fail("invalid", "Unknown tool")
 	return nil

@@ -221,9 +221,9 @@ func (e *Execution) lineageExpired(lineage string) bool {
 // domainResult is the answer of domain_add and domain_remove: the domain and
 // the quota after, or after the planned change on a dry run.
 func (e *Execution) domainResult(t, domain, delta D, dry bool) D {
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, "", delta)
 	}
 	return D{"domain": e.PublicGrant("domains", domain, integer(t["n"])), "dry_run": dry, "quota_after": q}
 }
@@ -350,7 +350,7 @@ func (e *Execution) domainAdd(a, t D) D {
 	if !found {
 		requireHolder(vip)
 		delta["domains"] = 1
-		e.Quota(t, delta)
+		e.Quota(t, "", delta)
 		record = domainRecord{ID: randomID()[:16], TenantN: n, VMID: vmid, VIP: vip.ID, Service: service, Sub: str(a["sub"]), Grant: grant, Slug: str(t["slug"]), Name: name, TargetPort: integer(a["target_port"]), State: "queued", ReadyAt: float64(time.Now().Unix())}
 	}
 	if dry {
@@ -361,7 +361,7 @@ func (e *Execution) domainAdd(a, t D) D {
 	}
 	e.Put("domains", record.ID, n, record)
 	if e.Op != nil && !e.publicationPrepared {
-		return D{"domain": e.PublicGrant("domains", record.D(), n), "quota_after": e.Quota(t)}
+		return D{"domain": e.PublicGrant("domains", record.D(), n), "quota_after": e.Quota(t, "")}
 	}
 	return e.domainResult(t, e.domainPublish(t, record), delta, dry)
 }

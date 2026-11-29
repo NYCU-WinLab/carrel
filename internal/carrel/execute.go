@@ -120,7 +120,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 		var before D
 		var n any
 		if t != nil {
-			before = e.Quota(t)
+			before = e.Quota(t, "")
 			n = t["n"]
 		}
 		r := e.Admin(tool, a, w)
@@ -160,7 +160,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 				if strings.HasPrefix(s[0], "user:") {
 					kind = "personal"
 				}
-				ts = append(ts, D{"slug": t["slug"], "kind": kind, "status": t["status"], "quota": e.Quota(t)})
+				ts = append(ts, D{"slug": t["slug"], "kind": kind, "status": t["status"], "quota": e.Quota(t, "")})
 			}
 		}
 		return D{"service": merge(D{"name": "carrel"}, Build()), "username": w["username"], "admin": w["admin"], "default_tenant": obj(e.S.Tenant("user:" + str(w["sub"])))["slug"], "onboarding": onboarding, "tenants": ts, "capabilities": e.capabilities()}, nil
@@ -169,7 +169,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	if (named("mutations", tool) || tool == "deployment_plan") && t["status"] != "active" {
 		fail("forbidden", "Tenant is suspended")
 	}
-	before := e.Quota(t)
+	before := e.Quota(t, "")
 	r := e.Member(tool, a, w, t)
 	if named("mutations", tool) {
 		r = mutationResult(before, r, dry)
@@ -218,7 +218,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 	case "quota_get":
 		// Images and ISOs count in bytes against images_gb, outside Quota's
 		// admission dimensions, so they are listed here on their own (PLAN 7.8).
-		return e.quotaStorage(t, D{"quota": e.Quota(t), "images_gb": e.imageQuota(t)})
+		return e.quotaStorage(t, D{"quota": e.Quota(t, ""), "images_gb": e.imageQuota(t)})
 	case "audit_log":
 		return D{"entries": e.S.Rows("SELECT * FROM audit WHERE tenant=? OR (tenant IS NULL AND actor=?) ORDER BY id DESC LIMIT 100", n, w["sub"])}
 	case "ssh_key_list":
@@ -233,13 +233,13 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			e.Put("keys", fmt.Sprintf("%d-%s", n, id), n, D{"id": id, "key": a["key"], "by": w["username"]})
 			e.syncJumpNow()
 		}
-		return e.withJump(D{"id": id, "dry_run": dry, "quota_after": e.Quota(t)})
+		return e.withJump(D{"id": id, "dry_run": dry, "quota_after": e.Quota(t, "")})
 	case "ssh_key_remove":
 		if !dry {
 			e.S.Remove("keys", fmt.Sprintf("%d-%s", n, str(a["id"])))
 			e.syncJumpNow()
 		}
-		return e.withJump(D{"dry_run": dry, "quota_after": e.Quota(t)})
+		return e.withJump(D{"dry_run": dry, "quota_after": e.Quota(t, "")})
 	case "machine_list", "machine_get":
 		ms := e.S.Objects("machines", n)
 		if tool == "machine_get" {
@@ -279,11 +279,11 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		// A resumed creation finds the allocation its operation already made.
 		if m := find(e.S.Objects("machines", n), func(m D) bool { return m["name"] == a["name"] && e.Op != nil && m["operation_id"] == e.Op["id"] }); m != nil {
 			e.Provision(m, false)
-			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t)}
+			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t, "")}
 		}
 		m := e.MachineSpec(t, a, dry)
-		after := e.Quota(t, machineDelta(m))
 		at := e.siteFor(t, a)
+		after := e.Quota(t, at.Name, machineDelta(m))
 		node, admission := e.Place(at, num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
 		m = node.record(m)
 		if dry {
@@ -302,7 +302,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		})
 		e.P.invalidateInventory()
 		e.Provision(m, false)
-		return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t)}
+		return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
 	case "machine_power", "machine_delete", "machine_resize", "machine_metrics":
 		return e.MachineAction(tool, a, t)
 	case "machine_freeze":
@@ -411,7 +411,7 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			}
 		}
 		delta = D{"vcpu": num(spec["cpu"]) - num(m["cpu"]), "memory_mb": num(spec["memory_mb"]) - num(m["memory_mb"]), "disk_gb": num(spec["disk_gb"]) - num(m["disk_gb"])}
-		e.Quota(t, delta)
+		e.Quota(t, e.P.siteOf(m).Name, delta)
 		for _, v := range delta {
 			if num(v) > 0 {
 				e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, 0, merge(m, spec), false)
@@ -478,9 +478,9 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			e.Put("machines", m["vmid"], n, m)
 		}
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, e.P.siteOf(m).Name, delta)
 	}
 	r := D{"dry_run": dry, "quota_after": q}
 	if !dry {

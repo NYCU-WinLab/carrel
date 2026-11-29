@@ -92,7 +92,7 @@ func TestMachineImportConfirmRunningVM(t *testing.T) {
 	if m == nil || m["state"] != "ready" || m["node"] != "carrel01" || m["imported"] != true {
 		t.Fatalf("machine: %v", m)
 	}
-	if num((&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1))["vcpu"]) != 4 {
+	if num((&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1), "")["vcpu"]) != 4 {
 		t.Errorf("quota not charged")
 	}
 	finished := 0
@@ -171,7 +171,7 @@ func TestMachineImportConfirmStoppedVMHop(t *testing.T) {
 }
 
 func importUsage(p *Platform) D {
-	return (&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1))
+	return (&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1), "")
 }
 
 func TestMachineImportConfirmVMShutdownTimeoutNeverForcesStop(t *testing.T) {

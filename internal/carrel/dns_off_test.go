@@ -109,7 +109,7 @@ func TestSiteNamesRefusedWithoutDNSProvider(t *testing.T) {
 	if d, r, o := p.Store.Objects("domains", 1), p.Store.Objects("requests", 1), p.Store.ActiveOperations(1); len(d)+len(r)+len(o) != 0 {
 		t.Fatalf("left behind: domains %s, requests %s, operations %s", encoded(d), encoded(r), encoded(o))
 	}
-	if used := obj(p.execution(ctx).Quota(p.Store.TenantN(1))["used"]); integer(used["domains"]) != 0 {
+	if used := obj(p.execution(ctx).Quota(p.Store.TenantN(1), "")["used"]); integer(used["domains"]) != 0 {
 		t.Fatalf("quota %s", encoded(used))
 	}
 	if err := attempt(func() { p.execution(ctx).MaintainDomains() }); err != nil || hits.Load() != 0 {

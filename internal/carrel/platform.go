@@ -352,14 +352,22 @@ func (e *Execution) RequireActive(n int) {
 		fail("forbidden", "Tenant is suspended or suspension is pending")
 	}
 }
-func (e *Execution) Usage(t D) D {
+// Usage is what tenant t holds. The per-site dimensions (SiteQuotaDimensions)
+// count only what is on site; the per-tenant ones count every site. The empty
+// site is the tenant totals.
+func (e *Execution) Usage(t D, site string) D {
 	n := integer(t["n"])
 	used := D{}
 	for k := range DefaultQuota {
 		used[k] = 0
 	}
+	here := func(name string) bool { return site == "" || name == site }
 	for _, m := range e.S.Objects("machines", n) {
+		on := here(e.P.siteOf(m).Name)
 		for k, v := range (D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": m["disk_gb"], "machines": 1, "ips": 1}) {
+			if SiteQuotaDimensions[k] && !on {
+				continue
+			}
 			used[k] = num(used[k]) + num(v)
 		}
 	}
@@ -368,28 +376,43 @@ func (e *Execution) Usage(t D) D {
 	}
 	// A frozen machine keeps its address and charges its disk to its own quota.
 	for _, f := range frozenRows(e.S, n) {
+		on := here(e.P.frozenSite(f).Name)
 		used["ips"] = num(used["ips"]) + 1
-		used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])
+		if on {
+			used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])
+		}
 		// A thaw that was begun holds its compute until the live row is
 		// committed or the frozen row is deleted.
 		if boolean(f["thaw_reserved"]) {
 			for k, v := range (D{"vcpu": f["cpu"], "memory_mb": f["memory_mb"], "disk_gb": f["disk_gb"], "machines": 1}) {
+				if SiteQuotaDimensions[k] && !on {
+					continue
+				}
 				used[k] = num(used[k]) + num(v)
 			}
 		}
 	}
 	// A freeze in flight holds the disk its frozen machine will take.
-	used["frozen_gb"] = num(used["frozen_gb"]) + e.reservedDisks(str(e.Op["id"]), n)
+	used["frozen_gb"] = num(used["frozen_gb"]) + e.reservedDisksAt(str(e.Op["id"]), site, n)
 	// A gone machine keeps its address; its record charges the rest.
 	used["ips"] = num(used["ips"]) + float64(len(e.goneRecords(n)))
 	used["services"] = len(e.S.Objects("services", n))
 	used["service_gb"] = math.Round(e.serviceBytes(n)/GiB*100) / 100
-	e.pluginUsage(n, used)
+	e.pluginUsage(n, site, used)
 	return used
 }
-func (e *Execution) Quota(t D, delta ...D) D {
-	used := without(e.Usage(t), "images_gb")
-	limit := without(obj(t["quota"]), "images_gb")
+
+// Quota is the tenant's quota as it stands, plus delta. site is the site of
+// the machine being admitted: per-site usage is held to that site's limits
+// (siteLimits) and per-tenant usage to the tenant's. The empty site reads
+// and checks the tenant totals.
+func (e *Execution) Quota(t D, site string, delta ...D) D {
+	used := without(e.Usage(t, site), "images_gb")
+	limit := obj(t["quota"])
+	if site != "" {
+		limit = e.siteLimits(t, site)
+	}
+	limit = without(limit, "images_gb")
 	units := clone(Units)
 	e.pluginLimits(limit, units)
 	d := D{}

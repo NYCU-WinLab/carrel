@@ -147,13 +147,13 @@ func TestOverSnapshotSpaceBlocksOnlySnapshots(t *testing.T) {
 	}} {
 		over()
 		tenant := p.Store.TenantN(1)
-		if problem := attempt(func() { e.Quota(tenant, D{}) }); problem != nil {
+		if problem := attempt(func() { e.Quota(tenant, "", D{}) }); problem != nil {
 			t.Fatal(describe(problem))
 		}
-		if problem := attempt(func() { e.Quota(tenant, D{"domains": 1}) }); problem != nil {
+		if problem := attempt(func() { e.Quota(tenant, "", D{"domains": 1}) }); problem != nil {
 			t.Fatal(describe(problem))
 		}
-		if q := e.Quota(tenant); len(arr(q["over_limit"])) != 1 {
+		if q := e.Quota(tenant, ""); len(arr(q["over_limit"])) != 1 {
 			t.Fatal(encoded(q))
 		}
 	}
@@ -161,10 +161,10 @@ func TestOverSnapshotSpaceBlocksOnlySnapshots(t *testing.T) {
 	// nothing passes, growth is refused.
 	tenant := p.Store.TenantN(1)
 	obj(tenant["quota"])["machines"] = 0
-	if problem := attempt(func() { e.Quota(tenant, D{}) }); problem != nil {
+	if problem := attempt(func() { e.Quota(tenant, "", D{}) }); problem != nil {
 		t.Fatal(describe(problem))
 	}
-	if problem := attempt(func() { e.Quota(tenant, D{"machines": 1}) }); problem == nil {
+	if problem := attempt(func() { e.Quota(tenant, "", D{"machines": 1}) }); problem == nil {
 		t.Fatal("growth passed while over machines")
 	}
 }

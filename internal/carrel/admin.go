@@ -18,9 +18,9 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		}
 		for _, t := range e.S.Tenants() {
 			if tool == "tenant_list" {
-				out = append(out, merge(t, D{"quota": e.Quota(t)}, e.graceFields(grace[integer(t["n"])])))
+				out = append(out, merge(t, D{"quota": e.Quota(t, "")}, e.graceFields(grace[integer(t["n"])])))
 			} else {
-				out = append(out, D{"slug": t["slug"], "quota": e.Quota(t)})
+				out = append(out, D{"slug": t["slug"], "quota": e.Quota(t, "")})
 			}
 		}
 		if tool == "usage_report" {
@@ -214,7 +214,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		} else {
 			r["status"] = "planned_rejection"
 		}
-		return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t)}
+		return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t, "")}
 	}
 	t := find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["tenant"] })
 	if t == nil {
@@ -229,7 +229,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		if num(limits["public_ports"]) > 10 || num(limits["networks"]) > 99 || num(limits["machines"]) > 100 {
 			fail("invalid", "Quota exceeds address plan")
 		}
-		if num(limits[dim]) < num(e.Usage(t)[dim]) {
+		if num(limits[dim]) < num(e.Usage(t, "")[dim]) {
 			fail("conflict", "New limit is below existing allocations")
 		}
 		if !dry {
@@ -254,7 +254,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 		}
 	}
-	return D{"dry_run": dry, "quota_after": e.Quota(t)}
+	return D{"dry_run": dry, "quota_after": e.Quota(t, "")}
 }
 func validateDimension(dim string) {
 	if _, ok := DefaultQuota[dim]; !ok {
