@@ -2,7 +2,9 @@ package carrel
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 )
 
 func TestFreezeReservationRecord(t *testing.T) {
@@ -23,6 +25,8 @@ func TestFreezeReservationRecord(t *testing.T) {
 		}
 	}
 	state("empty", 0, 0)
+	// A reservation counts only while its operation exists.
+	p.Store.Put("operations", "op1", 1, D{"id": "op1", "tool": "machine_freeze", "state": "running", "tenant_n": 1})
 	e.reserveFrozen("op1", 1, m)
 	state("reserved", 1, disk)
 	e.reserveFrozen("op1", 1, m)
@@ -68,5 +72,93 @@ func TestFreezeReservesCapacityWhileInFlight(t *testing.T) {
 	}
 	if n := len(p.Store.Objects(freezeReservations)); n != 0 {
 		t.Fatalf("%d reservations left after the freeze finished", n)
+	}
+}
+
+// A reservation counts only while its operation and its machine exist, and
+// PruneOperations removes one that has lost either: nothing else could ever
+// release it.
+func TestOrphanedFreezeReservationsHoldNothing(t *testing.T) {
+	p, _, _ := freezeSite(t)
+	e := &Execution{P: p, S: p.Store, Ctx: context.Background()}
+	m := p.Store.Get("machines", "10100")
+	disk := num(m["disk_gb"])
+	for _, id := range []string{"owned", "pruned", "gone"} {
+		e.reserveFrozen(id, 1, m)
+	}
+	p.Store.Put("operations", "owned", 1, D{"id": "owned", "tool": "machine_freeze", "state": "failed", "tenant_n": 1, "updated_at": now()})
+	p.Store.Put("operations", "gone", 1, D{"id": "gone", "tool": "machine_freeze", "state": "failed", "tenant_n": 1, "updated_at": now()})
+	gone := p.Store.Get(freezeReservations, "gone")
+	gone["vmid"] = 10999
+	p.Store.Put(freezeReservations, "gone", 1, gone)
+	if got := e.reservedDisks(""); got != disk {
+		t.Fatalf("site total %v, want only the owned reservation's %v", got, disk)
+	}
+	if got := num(e.Usage(p.Store.TenantN(1))["frozen_gb"]); got != disk {
+		t.Fatalf("frozen_gb %v, want %v", got, disk)
+	}
+	p.Store.PruneOperations()
+	if p.Store.Get(freezeReservations, "owned") == nil || p.Store.Get(freezeReservations, "pruned") != nil || p.Store.Get(freezeReservations, "gone") != nil {
+		t.Fatalf("prune kept the wrong reservations: %s", encoded(p.Store.Objects(freezeReservations)))
+	}
+	// The owner is pruned after the retention: its reservation goes with it.
+	owned := p.Store.Get("operations", "owned")
+	owned["updated_at"] = now() - operationRetention - 1
+	p.Store.Put("operations", "owned", 1, owned)
+	p.Store.PruneOperations()
+	if n := len(p.Store.Objects(freezeReservations)); n != 0 {
+		t.Fatalf("%d reservations outlived their operation", n)
+	}
+}
+
+// A freeze whose run fate is unknown keeps its reservation; once the member
+// deletes the machine, a retry ends as already_deleted and releases it.
+func TestAlreadyDeletedFreezeRetryReleasesItsReservation(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "freeze" {
+			return nil, errUnreachable, true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+	if failure(r)["code"] != "backend_unavailable" || p.Store.Get(freezeReservations, opOf(r)) == nil {
+		t.Fatalf("an uncertain failure must keep the reservation: %s", encoded(r))
+	}
+	assertOK(t, member(p, "machine_delete", D{"machine": "box", "confirm": "box"}))
+	retried := member(p, "operation_retry", D{"id": opOf(r)})
+	assertOK(t, retried)
+	if op := p.Store.Get("operations", opOf(r)); !boolean(obj(op["result"])["already_deleted"]) {
+		t.Fatalf("the retry did not end as already_deleted: %s", encoded(op))
+	}
+	if p.Store.Get(freezeReservations, opOf(r)) != nil {
+		t.Fatal("the reservation outlived the deleted machine")
+	}
+}
+
+// A freeze that fails with any error, a panic included, and has no run
+// pending gives its reservation back; one with a pending run keeps it.
+func TestFreezeFailureWithoutPendingRunReleases(t *testing.T) {
+	p, _, _ := freezeSite(t)
+	m := p.Store.Get("machines", "10100")
+	for _, c := range []struct {
+		name string
+		run  D
+		keep bool
+	}{{"no run", nil, false}, {"pending run", D{"key": "op-1", "runs": 1}, true}} {
+		op := D{"id": "op-" + c.name, "tool": "machine_freeze", "state": "running", "tenant_n": 1}
+		if c.run != nil {
+			op["freeze_run"] = c.run
+		}
+		p.Store.Put("operations", op["id"], 1, op)
+		e := &Execution{P: p, S: p.Store, Ctx: context.Background(), Op: op}
+		e.reserveFrozen(str(op["id"]), 1, m)
+		p.Operations.handleError(e, errors.New("store write failed"))
+		if held := p.Store.Get(freezeReservations, str(op["id"])) != nil; held != c.keep {
+			t.Fatalf("%s: reservation held %v, want %v", c.name, held, c.keep)
+		}
 	}
 }

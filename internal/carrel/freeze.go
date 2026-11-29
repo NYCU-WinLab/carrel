@@ -108,11 +108,14 @@ func (tx *Execution) releaseFrozen(op string) {
 }
 
 // reservedDisks is the disk held by reservations other than excludeOp, of
-// tenant n when given, else of the whole site.
+// tenant n when given, else of the whole site. A reservation counts only
+// while its operation and its machine both exist: one whose operation was
+// pruned or whose machine was deleted has no owner left to release it, so it
+// holds nothing (PruneOperations removes the row).
 func (e *Execution) reservedDisks(excludeOp string, tenant ...int) float64 {
 	sum := 0.0
 	for _, r := range e.S.Objects(freezeReservations, tenant...) {
-		if str(r["op"]) != excludeOp {
+		if str(r["op"]) != excludeOp && e.S.Get("operations", str(r["op"])) != nil && e.S.Get("machines", str(r["vmid"])) != nil {
 			sum += num(r["disk_gb"])
 		}
 	}
