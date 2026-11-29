@@ -131,19 +131,53 @@ func TestSiteNamesRefusedWithoutDNSProvider(t *testing.T) {
 	}
 }
 
-// zone_add brings a zone's own token, so its names need no site provider.
+// zone_add brings a zone's own token, so its names need no site provider:
+// request, approval, publication, maintenance and removal all work, and
+// every provider call goes to the added zone.
 func TestAddedZoneWithoutDNSProvider(t *testing.T) {
 	p, _ := dnsOffFixture(t)
-	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": "0123456789abcdef0123456789abcdef", "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
+	zone := "0123456789abcdef0123456789abcdef"
+	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": zone, "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
 	p.Config.CloudflareAPI = dns.serve(t).URL
+	p.issue = func(_ context.Context, domain string) ([]byte, []byte, error) {
+		crt, key := testPair(t, domain)
+		return crt, key, nil
+	}
+	seedMachine(p, "web", 1001)
+	runQueue(p)
+	logs := captureLog(t)
 	app := NewApp(p, nil)
 	ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
 	assertOK(t, app.Call(ctx, "zone_add", D{"name": "lab.example", "token": "zone-token-0123456789abcdef"}, admin))
 	if zones := dicts(app.Call(ctx, "zone_list", D{}, admin)["zones"]); len(zones) != 1 || zones[0]["name"] != "lab.example" {
 		t.Fatalf("%s", encoded(zones))
 	}
-	assertOK(t, app.Call(ctx, "domain_request", D{"name": "video.lab.example", "reason": "a talk"}, alice))
 	assertCode(t, app.Call(ctx, "domain_request", D{"name": "video.winlab.tw", "reason": "a talk"}, alice), "unsupported")
+	request := app.Call(ctx, "domain_request", D{"name": "video.lab.example", "reason": "a talk"}, alice)
+	assertOK(t, request)
+	assertOK(t, app.Call(ctx, "request_approve", D{"id": obj(request["request"])["id"]}, admin))
+	added := app.Call(ctx, "domain_add", D{"machine": "web", "name": "video.lab.example", "target_port": 8080}, alice)
+	e := p.execution(ctx)
+	if d, found := domainNamed(e.domains(1), "video.lab.example"); !boolean(added["ok"]) || obj(added["operation"])["state"] != "succeeded" || !found || d.State != "ready" {
+		t.Fatalf("domain_add: %s, domain %+v", encoded(added), d)
+	}
+	if err := attempt(func() { e.MaintainDomains(); e.MaintainGrants() }); err != nil || strings.Contains(logs.String(), "maintenance_failed") {
+		t.Fatalf("maintenance: %v\n%s", err, logs.String())
+	}
+	assertOK(t, app.Call(ctx, "domain_remove", D{"name": "video.lab.example"}, alice))
+	if left := p.Store.Objects("domains", 1); len(left) != 0 {
+		t.Fatalf("%s", encoded(left))
+	}
+	dns.mu.Lock()
+	defer dns.mu.Unlock()
+	if len(dns.log) == 0 {
+		t.Fatal("the added zone was never written")
+	}
+	for _, line := range dns.log {
+		if !strings.Contains(line, "/zones/"+zone+"/") {
+			t.Fatalf("a provider call outside the added zone: %s", line)
+		}
+	}
 }
 
 // A preview is refused before its service or its domain is written.
