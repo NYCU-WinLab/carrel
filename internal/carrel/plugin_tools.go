@@ -113,12 +113,22 @@ func pluginSchemaProblem(op PluginOperation) string {
 	return ""
 }
 
-// pluginRegistry is every plugin tool some node reports supported now, by
-// name, and why each other reported operation is not a tool.
+// pluginRegistry is every plugin tool some node of any site reports
+// supported now, by name, and why each other reported operation is not a
+// tool. It is the one registry; a tool records the nodes that serve it, and
+// so the sites (#1052).
 func (p *Platform) pluginRegistry() (map[string]*pluginTool, map[string]string) {
+	tools, left := p.pluginRegistryOf(p.nodeConfigs())
+	p.rememberPluginTools(tools, p.reportedQuota(time.Now()))
+	return tools, left
+}
+
+// pluginRegistryOf is the registry as the given nodes report it: the view of
+// one site. It does not write the remembered tools.
+func (p *Platform) pluginRegistryOf(nodes []NodeConfig) (map[string]*pluginTool, map[string]string) {
 	tools, left := map[string]*pluginTool{}, map[string]string{}
 	now := time.Now()
-	for _, n := range p.nodeConfigs() {
+	for _, n := range nodes {
 		for _, pl := range p.Hub.Plugins(n.Name, now) {
 			// carrel runs the freeze plugin under its own machine_freeze and
 			// machine_thaw (#720): none of its operations is a tool.
@@ -157,7 +167,6 @@ func (p *Platform) pluginRegistry() (map[string]*pluginTool, map[string]string) 
 			}
 		}
 	}
-	p.rememberPluginTools(tools, p.reportedQuota(now))
 	return tools, left
 }
 
@@ -182,9 +191,10 @@ func (p *Platform) pluginOperation(node, plugin, operation string) (PluginOperat
 }
 
 // pluginCatalog is what catalog_get shows of plugins: the tools, and the
-// reported operations left out with the reason.
+// reported operations left out with the reason, as the site's own nodes
+// report them.
 func (p *Platform) pluginCatalog(s site) D {
-	tools, left := p.pluginRegistry()
+	tools, left := p.pluginRegistryOf(s.Nodes)
 	list := []D{}
 	for _, t := range tools {
 		nodes := []string{}

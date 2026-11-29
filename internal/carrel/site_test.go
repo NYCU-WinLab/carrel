@@ -3,8 +3,10 @@ package carrel
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // A config may name its one site in a sites list instead of the flat keys
@@ -144,6 +146,30 @@ func TestSlotsAreFreeAcrossEverySite(t *testing.T) {
 	p.Store.Put("machines", 10101, 1, D{"vmid": 10101, "tenant_n": 1, "name": "b", "node": "carrel03"})
 	if slot := p.execution(context.Background()).freeSlot(p.Store.TenantN(1)); slot != 2 {
 		t.Fatal(slot)
+	}
+}
+
+// Each site's catalog entry lists the plugins its own nodes report, and a
+// plugin tool resolves from either site (#1052).
+func TestPluginCatalogIsPerSite(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	withPlugin(t, p, b)
+	twoSites(p)
+	p.Hub.Hello("carrel03", "s", AgentProtocol, "test", []PluginInfo{{Name: "gpu", Contract: 1, Supported: true, Operations: []PluginOperation{
+		{Name: "list", ReadOnly: true, Params: json.RawMessage(`{"type":"object"}`)}}}})
+	p.Hub.Heartbeat("carrel03", "s", uint64(time.Now().UnixNano()), nil)
+	names := map[string][]string{}
+	for _, s := range p.sites() {
+		for _, tool := range dicts(obj(s["plugins"])["tools"]) {
+			names[str(s["name"])] = append(names[str(s["name"])], str(tool["tool"]))
+		}
+	}
+	if fmt.Sprint(names["b09"]) != "[backup_prune backup_take]" || fmt.Sprint(names["gpu"]) != "[gpu_list]" {
+		t.Fatalf("%v", names)
+	}
+	tools := p.pluginTools()
+	if tools["backup_take"] == nil || tools["gpu_list"] == nil {
+		t.Fatalf("one registry serves both sites: %v", tools)
 	}
 }
 
