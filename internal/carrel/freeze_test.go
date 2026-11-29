@@ -301,19 +301,50 @@ func TestRetriedFreezeKeepsItsBackupIdentity(t *testing.T) {
 	}
 }
 
-// A retry of a run still pending checks the site's records again: a cap that
-// filled since the first attempt refuses it before another run is sent.
-func TestRetriedFreezeChecksTheRecordsAgain(t *testing.T) {
+// A retry of a run whose reply was lost asks the plugin first: a run that
+// finished removed the machine, so it is recorded frozen even though the
+// site's cap filled meanwhile, rather than refused with the VM gone.
+func TestRetriedFreezeRecordsARunThatFinished(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
+	blocked := true
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "freeze" && blocked {
+			return nil, errUnreachable, true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+	if failure(r)["code"] != "backend_unavailable" {
+		t.Fatalf("the first attempt did not wait: %s", encoded(r))
+	}
+	blocked = false
+	p.Config.FrozenTotalGB = 0.001
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if frozenRow(p.Store, 10100) == nil || p.Store.Get("machines", "10100") != nil {
+		t.Fatal("the retry did not record the machine its run froze")
+	}
+}
+
+// A retry whose run the plugin has no record of (its start never arrived)
+// checks the site's records again before it sends one: a cap that filled
+// since the first attempt refuses it, and the next retry asks again.
+func TestRetriedFreezeChecksTheRecordsWhenTheRunNeverArrived(t *testing.T) {
 	p, b, seen := freezeSite(t)
 	saved := pluginPatience
 	pluginPatience = 20 * time.Millisecond
 	t.Cleanup(func() { pluginPatience = saved })
-	blocked, sent := true, 0
+	blocked, starts := true, 0
 	intercept(b, func(r D) (any, error, bool) {
 		if r["op"] != "freeze" {
 			return nil, nil, false
 		}
-		sent++
+		if r["call"] == "get" {
+			return nil, errNoRecord, true
+		}
+		starts++
 		if blocked {
 			return nil, errUnreachable, true
 		}
@@ -324,11 +355,59 @@ func TestRetriedFreezeChecksTheRecordsAgain(t *testing.T) {
 	if failure(r)["code"] != "backend_unavailable" {
 		t.Fatalf("the first attempt did not wait: %s", encoded(r))
 	}
-	before := sent
+	before := starts
 	p.Config.FrozenTotalGB = 0.001
 	f := failure(member(p, "operation_retry", D{"id": opOf(r)}))
-	if f["code"] != "quota_exceeded" || sent != before || frozenRow(p.Store, 10100) != nil || frozenOps(*seen, "action:delete") != 0 {
-		t.Fatalf("the retry skipped the checks (sent %d, was %d): %v", sent, before, f)
+	if f["code"] != "quota_exceeded" || starts != before || frozenRow(p.Store, 10100) != nil || frozenOps(*seen, "action:delete") != 0 {
+		t.Fatalf("the retry skipped the checks (starts %d, was %d): %v", starts, before, f)
+	}
+	if !pendingFreezeRun(p.Store.Get("operations", opOf(r)), "freeze_run") {
+		t.Fatal("a refused retry dropped the run's key")
+	}
+	p.Config.FrozenTotalGB = 0
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if starts != before+1 || frozenRow(p.Store, 10100) == nil {
+		t.Fatalf("the last retry did not freeze the machine (starts %d, was %d)", starts, before)
+	}
+}
+
+// A thaw retry whose run the plugin has no record of checks that the node
+// it kept still takes new machines: a node drained meanwhile refuses it.
+func TestRetriedThawChecksItsNodeWhenTheRunNeverArrived(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	blocked, starts := true, 0
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] != "thaw" || r["discard"] != nil {
+			return nil, nil, false
+		}
+		if r["call"] == "get" {
+			return nil, errNoRecord, true
+		}
+		starts++
+		if blocked {
+			return nil, errUnreachable, true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_thaw", D{"machine": "box"})
+	blocked = false
+	if failure(r)["code"] != "backend_unavailable" || frozenRow(p.Store, 10100)["thaw_node"] != "carrel01" {
+		t.Fatalf("the first attempt did not wait: %s", encoded(r))
+	}
+	before := starts
+	p.Store.SitePut("node", "carrel01", D{"drained": true})
+	f := failure(member(p, "operation_retry", D{"id": opOf(r)}))
+	if f["code"] != "capacity_exhausted" || starts != before || frozenRow(p.Store, 10100) == nil || p.Store.Get("machines", "10100") != nil {
+		t.Fatalf("the retry restored onto a drained node (starts %d, was %d): %v", starts, before, f)
+	}
+	p.Store.SitePut("node", "carrel01", D{"drained": false})
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
+		t.Fatal("the last retry did not thaw the machine")
 	}
 }
 

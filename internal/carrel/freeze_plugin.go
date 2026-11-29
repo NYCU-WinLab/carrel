@@ -227,6 +227,36 @@ func (e *Execution) freezeCall(node, operation, key string, params, machine D, r
 	return obj(decodeResult(r["result"]))
 }
 
+// freezeRunKnown asks the plugin on node after the run under key without
+// starting it: false when the plugin has no record of it, so its start never
+// arrived and nothing was done under it. A plugin that cannot be asked for
+// pluginPatience in a row fails backend_unavailable, and the key stays.
+func (e *Execution) freezeRunKnown(node, operation, key string) bool {
+	job := D{"op": "plugin", "plugin": frozenPlugin, "operation": operation, "idempotency_key": key, "call": "get"}
+	target := e.P.nodeTarget(node)
+	var unreachable time.Time
+	for {
+		_, err := e.P.Backend.Call(e.Ctx, job, target)
+		if e.Ctx.Err() != nil {
+			panic(e.Ctx.Err())
+		}
+		if err == nil {
+			return true
+		}
+		if str(obj(failureResult(err)["error"])["backend_code"]) == "not_found" {
+			return false
+		}
+		if unreachable.IsZero() {
+			unreachable = time.Now()
+		} else if time.Since(unreachable) > pluginPatience {
+			fail("backend_unavailable", fmt.Sprintf("The freeze plugin on node %s did not answer", node), D{"recovery": "retry_infrastructure"})
+		}
+		if !sleep(e.Ctx, pluginPoll) {
+			panic(e.Ctx.Err())
+		}
+	}
+}
+
 // decodeResult reads a plugin result, a JSON object or its text.
 func decodeResult(v any) any {
 	if s, ok := v.(string); ok {

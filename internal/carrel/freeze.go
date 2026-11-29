@@ -192,16 +192,16 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	}
 	// A freeze that stopped after the backup: the machine row is all that is left to remove.
 	resumed := frozenRow(e.S, m["vmid"]) != nil && (m["state"] == "deleting" || e.freezeCommitted(m["vmid"]))
-	// A retry of a run whose fate is unknown asks the plugin after it: the
-	// machine may already be gone from its node, so only the power check,
-	// which asks the node, is left out. The rest reads carrel's records and
-	// runs again, as the first attempt may have been refused or never sent.
+	// A retry of a run whose fate is unknown asks the plugin after it first
+	// (PerformFreeze): the run may have removed the machine, which must then
+	// be recorded whatever the checks say now. The checks run there again
+	// only when the plugin has no record of the run.
 	pending := pendingFreezeRun(e.Op, "freeze_run")
-	if !resumed {
-		e.freezeChecks(n, m, !pending)
+	if !resumed && !pending {
+		e.freezeChecks(n, m, true)
 	}
 	delta := freezeDelta(m)
-	if !resumed {
+	if !resumed && !pending {
 		e.Quota(t, delta)
 	}
 	if dry {
@@ -218,9 +218,9 @@ func (e *Execution) FreezeMachine(a, t D) D {
 }
 
 // freezeChecks is what a machine must satisfy to be backed up and removed;
-// it runs again when a pending run is retried. onNode also asks the node for
-// the machine's power state; a retry leaves that out, as the machine may
-// already be gone from its node.
+// it runs again when a pending run is retried and the plugin has no record
+// of it. onNode also asks the node for the machine's power state; a retry
+// leaves that out, as the plugin's run checks the machine is stopped.
 func (e *Execution) freezeChecks(n int, m D, onNode bool) {
 	// A thaw writes state stopped, which would lift the import gate.
 	refuseUnnormalizedImport(m)
@@ -230,9 +230,10 @@ func (e *Execution) freezeChecks(n int, m D, onNode bool) {
 	if e.machineBusy(n, m) && e.Op == nil {
 		fail("conflict", "An operation on this machine is queued or running; freeze it once that has finished", D{"recovery": "resolve_prerequisite"})
 	}
-	if !onNode {
-	} else if status := obj(e.Call(D{"op": "status", "machine": m})); powerState(status) != "stopped" {
-		fail("conflict", "Shut the machine down with machine_power before freezing it", D{"recovery": "resolve_prerequisite", "requirements": []string{"machine_stopped"}})
+	if onNode {
+		if status := obj(e.Call(D{"op": "status", "machine": m})); powerState(status) != "stopped" {
+			fail("conflict", "Shut the machine down with machine_power before freezing it", D{"recovery": "resolve_prerequisite", "requirements": []string{"machine_stopped"}})
+		}
 	}
 	e.refusePluginHeld(n, m["vmid"], "freeze", "a frozen machine")
 	if held := e.freezeHeld(n, m); len(held) > 0 {
@@ -322,6 +323,23 @@ func (e *Execution) PerformFreeze() {
 	var key string
 	// A run already sent may be running, whatever a later start of it hears.
 	sent := pendingFreezeRun(e.Op, "freeze_run")
+	if sent && !e.freezeRunKnown(e.P.nodeOf(m).Name, "freeze", str(obj(e.Op["freeze_run"])["key"])) {
+		// Its start never arrived, so the machine is as it was: check it
+		// again, as FreezeMachine skipped the checks, before sending it. A
+		// refusal keeps the key, so the next retry asks again.
+		func() {
+			e.P.writer.Lock()
+			defer e.P.writer.Unlock()
+			row := e.S.Get("machines", str(plan["vmid"]))
+			if row == nil {
+				fail("not_found", "The machine was deleted while freezing")
+			}
+			n := integer(e.Op["tenant_n"])
+			e.freezeChecks(n, row, false)
+			e.Quota(e.S.TenantN(n), freezeDelta(row))
+		}()
+		sent = false
+	}
 	func() {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
@@ -522,6 +540,21 @@ func (e *Execution) ThawMachine(a, t D) D {
 	return D{"machine": D{"name": f["name"], "state": "thawing"}, "dry_run": false, "quota_after": after}
 }
 
+// thawNodeAdmits fails unless the node of a thaw, which ThawMachine keeps
+// without placing, is still undrained and has room for the machine, as
+// Place requires of a first thaw.
+func (e *Execution) thawNodeAdmits(f D) {
+	name := str(f["thaw_node"])
+	node, ok := e.nodeNamed(name)
+	if !ok {
+		fail("conflict", "The node of this machine's thaw is no longer configured", D{"recovery": "contact_administrator"})
+	}
+	if e.drained(name) {
+		fail("capacity_exhausted", "The node of this machine's thaw no longer accepts new machines", D{"recovery": "retry_infrastructure"})
+	}
+	e.admitOn(node, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), nil, false)
+}
+
 // thawFacts are what the freeze plugin is sent of a frozen machine: its
 // VMID, kind and name, and the backup's volume and note.
 func thawFacts(f D) D {
@@ -546,6 +579,17 @@ func (e *Execution) PerformThaw() {
 	}
 	var key string
 	sent := pendingFreezeRun(e.Op, "thaw_run")
+	if sent && !e.freezeRunKnown(str(f["thaw_node"]), "thaw", str(obj(e.Op["thaw_run"])["key"])) {
+		// Its start never arrived, so nothing was restored by it: the node
+		// ThawMachine kept without placing must still take the machine. A
+		// refusal keeps the key, so the next retry asks again.
+		func() {
+			e.P.writer.Lock()
+			defer e.P.writer.Unlock()
+			e.thawNodeAdmits(f)
+		}()
+		sent = false
+	}
 	func() {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()

@@ -52,6 +52,10 @@ func reportFreeze(p *Platform, others ...PluginInfo) {
 // not reach the plugin: the run's fate is unknown, so carrel asks again.
 var errUnreachable = errors.New("plugin unreachable")
 
+// errNoRecord from a handler makes the shim answer as a plugin with no record
+// of the run (not_found): its start never arrived.
+var errNoRecord = errors.New("no record of the run")
+
 // isFreezeJob tells a job for the freeze plugin.
 func isFreezeJob(r D) bool { return r["op"] == "plugin" && r["plugin"] == frozenPlugin }
 
@@ -88,9 +92,14 @@ func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
 	}
 	var last any
 	for _, l := range freezeLegacy(r, target) {
+		// The handler can tell a get, which only asks after a run, from a start.
+		l["call"] = r["call"]
 		v, err := handle(l)
 		if errors.Is(err, errUnreachable) {
 			return nil, err
+		}
+		if errors.Is(err, errNoRecord) {
+			return nil, Failure{D{"ok": false, "error": D{"code": "backend_unavailable", "backend_code": "not_found", "message": err.Error()}}}
 		}
 		if err != nil {
 			return D{"idempotency_key": key, "state": "failed", "done": true, "error": err.Error()}, nil
