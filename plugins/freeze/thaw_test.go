@@ -198,33 +198,28 @@ func resultOf(t *testing.T, op *pluginpb.Operation) map[string]any {
 	return res
 }
 
-func TestThawRestoresTheMachineThenRemovesTheBackup(t *testing.T) {
+func TestThawReturnsAfterTheRestoreAndKeepsTheBackup(t *testing.T) {
 	s, n := thawSite(t)
 	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
 	if op.State != "succeeded" {
 		t.Fatalf("op %+v", op)
 	}
 	res := resultOf(t, op)
-	if res["backup_removed"] != true || res["thaw_backup"] != nil {
+	kept, _ := res["thaw_backup"].(map[string]any)
+	if res["backup_removed"] != false || kept["volid"] != volid || kept["note"] != frozenNote {
 		t.Fatalf("result %v", res)
 	}
-	if n.guest == nil || len(n.backups) != 0 {
-		t.Fatalf("guest %+v backups %+v", n.guest, n.backups)
+	if n.guest == nil || n.backups[volid] == nil || n.called("DELETE /nodes/pve/storage") != 0 {
+		t.Fatalf("guest %+v backups %+v calls %v", n.guest, n.backups, n.calls)
 	}
-	// The backup goes only after the machine is restored.
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	restore, del := -1, -1
-	for i, c := range n.calls {
-		if c == "POST /nodes/pve/qemu" {
-			restore = i
-		}
-		if strings.HasPrefix(c, "DELETE /nodes/pve/storage") {
-			del = i
-		}
-	}
-	if restore < 0 || del < restore || n.restoreForm.Get("archive") != volid || n.restoreForm.Get("storage") != "tank" {
+	if n.restoreForm.Get("archive") != volid || n.restoreForm.Get("storage") != "tank" {
 		t.Fatalf("calls %v", n.calls)
+	}
+	// The same key gives the same result and touches nothing.
+	calls := len(n.calls)
+	again := start(t, s, thawReq("t1"))
+	if !again.Done || again.State != "succeeded" || again.Result != op.Result || len(n.calls) != calls {
+		t.Fatalf("again %+v calls %v", again, n.calls)
 	}
 }
 
@@ -246,17 +241,6 @@ func TestAFailedRestoreRemovesItsHalf(t *testing.T) {
 	}
 }
 
-func TestABackupThatCannotBeRemovedIsReported(t *testing.T) {
-	s, n := thawSite(t)
-	n.removeFails = true
-	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
-	res := resultOf(t, op)
-	kept, _ := res["thaw_backup"].(map[string]any)
-	if op.State != "succeeded" || res["backup_removed"] != false || kept["volid"] != volid || kept["note"] != frozenNote || n.guest == nil || n.backups[volid] == nil {
-		t.Fatalf("op %+v", op)
-	}
-}
-
 func TestAThawAskedAgainAfterItFinishedChangesNothing(t *testing.T) {
 	s, n := thawSite(t)
 	finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
@@ -265,7 +249,8 @@ func TestAThawAskedAgainAfterItFinishedChangesNothing(t *testing.T) {
 	if !again.Done || again.State != "succeeded" || n.called("POST /nodes/pve/qemu") != 1 || len(n.calls) != calls {
 		t.Fatalf("again %+v calls %v", again, n.calls)
 	}
-	// A new key for a machine that is back and whose backup is gone.
+	// A new key for a machine that is back and whose backup was removed.
+	delete(n.backups, volid)
 	other := start(t, s, thawReq("t2"))
 	if !other.Done || other.State != "succeeded" || n.called("POST /nodes/pve/qemu") != 1 {
 		t.Fatalf("other %+v", other)
