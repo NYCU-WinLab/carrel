@@ -783,6 +783,9 @@ def ports_nft(state, address, bindings=()):
     iface = public_interface() if bindings else ""
     bound = [f'iifname "{iface}" ip daddr {public} dnat to {m["ip"]}' for public, m, _ in bindings]
     rules = [f"ip daddr {address} tcp dport {{ 80, 443 }} dnat to 10.200.0.2"]
+    if SITE.exists() and site().get("no_gateway"):
+        # No HTTPS gateway listens in CT 101 (issue #991).
+        rules = []
     if SITE.exists() and site().get("ssh_jump"):
         # The platform SSH jump host (issue #98) in CT 102.
         rules.append(f"ip daddr {address} tcp dport 22 dnat to 10.200.0.4")

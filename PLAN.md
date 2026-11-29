@@ -1786,7 +1786,7 @@ message that says what is missing and names the sites that have it.
 | Migrate and drain | `machine_migrate`, `node_drain`, `node_undrain` | core, on when the site can | 2 or more nodes |
 | Control plane backup | none (a timer) | core, where a control plane runs | a backup target outside the cluster |
 | Image import | `image_import`, `iso_import` | site capability | an image fetcher |
-| Public entry | `domain_*`, `port_*`, `public_ip_*`, `zone_*` and IPv6 | site capability | an exit node with a public address; names also need the DNS module |
+| Public entry | `domain_*`, `port_*`, `public_ip_*`, `zone_*` and IPv6 | site capability | an exit node with a public address; names also need the HTTPS gateway (off with `no_gateway`, feature `domains`) and the DNS module |
 | Connectivity | `vpn_client_*` and the jump host | site capability | a gateway that outside clients can reach |
 | Services | `service_*` | site capability | a service host |
 | DNS and certificates | none (used by public entry and by the control plane's own name) | control plane module, off where the site configures no DNS provider (feature `site_names`) | a DNS provider account and an ACME directory |

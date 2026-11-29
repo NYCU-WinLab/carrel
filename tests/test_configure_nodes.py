@@ -1457,3 +1457,33 @@ def test_a_failed_check_after_the_drop_puts_the_lines_back(monkeypatch, tmp_path
         module.retire_node_key()
     assert (state["101"], state["102"]) == before
     assert state["key"] and KEY in module.AUTHORIZED.read_text()
+
+
+def bootstrap_calls(monkeypatch, tmp_path, site):
+    """What bootstrap-platform.py does on the first exit node of site."""
+    module = load("bootstrap-platform.py")
+    (tmp_path / "site.json").write_text(json.dumps(site))
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    monkeypatch.setattr(module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: site["exit_nodes"][0])
+    calls = []
+    for name in ("ct", "packages", "caddy", "dns", "infra_firewall"):
+        monkeypatch.setattr(
+            module, name, lambda *args, _name=name, **kwargs: calls.append((_name, *args[:2]))
+        )
+    monkeypatch.setattr(module, "write", lambda *args, **kwargs: False)
+    monkeypatch.setattr(module, "ct_template_file", lambda *args: "local:vztmpl/t")
+    monkeypatch.setattr(sys, "argv", ["bootstrap-platform.py", "--admin-key", "k"])
+    module.main()
+    return calls
+
+
+def test_bootstrap_installs_caddy_only_where_the_site_has_a_gateway(monkeypatch, tmp_path):
+    # Issue #991: with no_gateway CT 101 is the tenant resolver alone.
+    site = {k: v for k, v in SITE.items() if k not in ("ssh_jump", "fetch")}
+    for no_gateway in (True, False):
+        calls = bootstrap_calls(monkeypatch, tmp_path, {**site, "no_gateway": True} if no_gateway else site)
+        assert (("caddy", 101) in calls) == (not no_gateway)
+        assert ("packages", 101, "resolver" if no_gateway else "gateway") in calls
+        assert ("ct", 101, "carrel-gateway") in calls
+        assert [c[:2] for c in calls if c[0] == "dns"] == [("dns", 101)]

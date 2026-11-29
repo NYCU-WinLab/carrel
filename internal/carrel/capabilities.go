@@ -31,6 +31,14 @@ var features = []feature{
 		}
 		return ""
 	}},
+	// Every published name is served by the HTTPS gateway, a name in an
+	// added zone too. Listing and removing stay open.
+	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform) string {
+		if p.Config.NoGateway {
+			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
+		}
+		return ""
+	}},
 	// No tool is closed by this one: a name in a zone an admin added
 	// (zone_add) needs no site zone, and a name that does fails where it
 	// is refused where it is planned (requireSiteNames).
@@ -73,26 +81,57 @@ func (p *Platform) sites() []D {
 	return []D{{"name": p.siteName(), "features": out, "plugins": p.pluginCatalog()}}
 }
 
+// siteChoices are the features a site lacks because its operator chose so,
+// not because something broke: a refusal for one is the member's to act on
+// and stays out of the alerts (failureLevel).
+var siteChoices = map[string]bool{"domains": true, "site_names": true}
+
 // requireFeature fails a tool whose feature the site lacks, naming the
 // sites that have it.
 func (p *Platform) requireFeature(tool string) {
 	for _, f := range features {
 		for _, t := range f.tools {
-			if t != tool {
-				continue
+			if t == tool {
+				p.require(f)
 			}
-			reason := f.check(p)
-			if reason == "" {
-				return
-			}
-			have := []string{}
-			for _, s := range p.sites() {
-				if obj(obj(s["features"])[f.name])["available"] == true {
-					have = append(have, str(s["name"]))
-				}
-			}
-			fail("unsupported", fmt.Sprintf("This site does not support %s: %s", f.name, reason),
-				D{"feature": f.name, "site": p.siteName(), "sites_with_feature": have, "recovery": "revise_request"})
 		}
 	}
+}
+
+// requireNamed is requireFeature for what no tool name decides: a request
+// that reaches the feature through another tool or an HTTP endpoint.
+func (p *Platform) requireNamed(name string) {
+	for _, f := range features {
+		if f.name == name {
+			p.require(f)
+		}
+	}
+}
+
+func (p *Platform) require(f feature) {
+	reason := f.check(p)
+	if reason == "" {
+		return
+	}
+	have := []string{}
+	for _, s := range p.sites() {
+		if obj(obj(s["features"])[f.name])["available"] == true {
+			have = append(have, str(s["name"]))
+		}
+	}
+	fail("unsupported", fmt.Sprintf("This site does not support %s: %s", f.name, reason),
+		D{"feature": f.name, "site": p.siteName(), "sites_with_feature": have, "recovery": "revise_request"})
+}
+
+// GatewayConflict names what a site configured with no gateway still holds
+// that only a gateway serves. The service does not start with it: a name
+// nobody serves would stay listed as published (#991).
+func GatewayConflict(s *Store, c Config) string {
+	if !c.NoGateway {
+		return ""
+	}
+	if n := len(s.Objects("domains")) + len(s.Objects("delegated_names")); n > 0 {
+		return fmt.Sprintf("no_gateway is set and %d published names remain; remove them with domain_remove first, or unset no_gateway", n)
+	}
+	return ""
 }

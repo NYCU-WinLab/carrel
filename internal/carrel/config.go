@@ -98,6 +98,10 @@ type Config struct {
 	HostedRedirects []string `json:"hosted_redirects,omitempty"`
 	SSHJump         bool     `json:"ssh_jump,omitempty"`
 	Fetch           bool     `json:"fetch,omitempty"`
+	// NoGateway is a site whose CT 101 runs the tenant resolver alone, with
+	// no HTTPS gateway (#991): the sync carries the hosts file only, and
+	// nothing that publishes a name is offered. Absent means a gateway.
+	NoGateway bool `json:"no_gateway,omitempty"`
 
 	// BackupStorage and FreezeVerifyWait are read and ignored since #720:
 	// the freeze plugin's environment names the storage and the wait. A

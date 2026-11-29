@@ -85,6 +85,10 @@ func main() {
 	if cfg.SSHConfig != "" {
 		backend.Config = cfg.SSHConfig
 	}
+	if problem := carrel.GatewayConflict(store, cfg); problem != "" {
+		slog.Error("invalid configuration", "error", problem)
+		fatal()
+	}
 	platform := carrel.NewPlatform(store, backend, cfg)
 	platform.Telemetry = telemetry
 	if *moveFrozenBack {

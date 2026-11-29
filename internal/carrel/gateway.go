@@ -146,11 +146,19 @@ type gatewaySync struct {
 	caddy string
 	pairs D
 	held  map[string]any
+	// resolverOnly is the sync of a site with no gateway: the hosts alone.
+	resolverOnly bool
 }
 
 // BuildGatewaySync reads the store and renders the gateway's configuration for
 // the desired state. It does not send anything.
 func (e *Execution) BuildGatewaySync(state D) gatewaySync {
+	if e.P.Config.NoGateway {
+		// The resolver's names need no route and no certificate, so
+		// nothing a tenant holds can make this build fail.
+		_, hosts := machineHosts(state, tenantSlugs(state))
+		return gatewaySync{hosts: hosts, held: map[string]any{}, resolverOnly: true}
+	}
 	var origin D
 	if crt, key, ok := e.originFiles(); ok {
 		origin = originPair(crt, key)
@@ -190,6 +198,11 @@ func (e *Execution) BuildGatewaySync(state D) gatewaySync {
 // sendGatewaySync sends a built sync to the gateway and returns the
 // fingerprints of the pairs it now holds. It does not read the store.
 func (e *Execution) sendGatewaySync(g gatewaySync) map[string]any {
+	if g.resolverOnly {
+		// CT 101 takes this shape only where no Caddy is installed.
+		e.Call(D{"op": "sync", "hosts": g.hosts}, "carrel-gateway")
+		return g.held
+	}
 	e.Call(D{"op": "sync", "hosts": g.hosts, "caddy": g.caddy, "certificates": g.pairs}, "carrel-gateway")
 	return g.held
 }

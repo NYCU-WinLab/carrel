@@ -35,6 +35,9 @@ def gateway(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "HOSTS", tmp_path / "hosts")
     monkeypatch.setattr(module, "CADDY", tmp_path / "Caddyfile")
     monkeypatch.setattr(module, "STATE", tmp_path / "state")
+    # A gateway: Caddy is installed (issue #991).
+    monkeypatch.setattr(module, "CADDY_BIN", tmp_path / "caddy")
+    (tmp_path / "caddy").write_text("")
     calls = []
     monkeypatch.setattr(module, "run", lambda *args: calls.append(args))
     return module, calls
@@ -82,7 +85,7 @@ def test_gateway_validates_before_replacing_working_routes(gateway, monkeypatch)
     module.apply(state)
 
     def fail(*args):
-        if args[0] == "/usr/local/bin/caddy":
+        if args[0] == str(module.CADDY_BIN):
             raise RuntimeError("invalid route")
 
     monkeypatch.setattr(module, "run", fail)

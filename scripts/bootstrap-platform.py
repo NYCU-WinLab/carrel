@@ -342,6 +342,8 @@ def packages(vmid, role):
         wanted += ["openssh-server", "python3"]
     elif role == "fetch":
         wanted += ["qemu-utils"]
+    elif role == "resolver":
+        wanted += ["dnsmasq-base", "python3"]
     else:
         wanted += ["caddy", "dnsmasq-base", "python3"]
     run("pct", "exec", str(vmid), "--", "apt-get", "install", "-y", *wanted)
@@ -464,8 +466,13 @@ iface vmbr98 inet static
     ct(101, "carrel-gateway", "10.200.0.2", "vmbr98", "10.200.0.1", 512, a.admin_key, storage, template,
        nameserver=config.get("infra_nameserver", "1.1.1.1"))
     packages(100, "control")
-    packages(101, "gateway")
-    caddy(101)
+    if config.get("no_gateway"):
+        # The tenant resolver alone (issue #991): gateway-sync.py takes the
+        # hosts file only where it finds no Caddy.
+        packages(101, "resolver")
+    else:
+        packages(101, "gateway")
+        caddy(101)
     dns(101, config)
     infra = [100, 101]
     if config.get("ssh_jump"):

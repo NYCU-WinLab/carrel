@@ -48,10 +48,9 @@ func (e *Execution) siteZone() zoneAccess {
 // no DNS provider. Whatever plans such a name calls it before it writes
 // anything: the certificate and the record come later, outside the request.
 func (e *Execution) requireSiteNames() {
-	if e.P.Config.dnsOff() {
-		fail("unsupported", "This site does not support site_names: "+noDNSProvider,
-			D{"feature": "site_names", "site": e.P.siteName(), "sites_with_feature": []string{}, "recovery": "revise_request"})
-	}
+	// Before the provider: a name needs the gateway that serves it.
+	e.P.requireNamed("domains")
+	e.P.requireNamed("site_names")
 }
 
 // siteNamePaused reports a domain under the site's own domain on a site that

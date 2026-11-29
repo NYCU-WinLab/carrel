@@ -3,6 +3,10 @@
 
 Runs in CT 101 for the control plane's key (configure-nodes.py installs it). One JSON
 request on stdin: {"op": "sync", "hosts", "caddy", "certificates"} or {"op": "status"}.
+
+On a site with no gateway CT 101 is the tenant resolver alone and has no Caddy. There the
+sync is {"op": "sync", "hosts"}. Which of the 2 shapes is accepted is a fact of this
+container, whether Caddy is installed, and never the caller's choice (issue #991).
 """
 
 import fcntl
@@ -17,6 +21,7 @@ from pathlib import Path
 
 HOSTS = Path("/etc/carrel-hosts")
 CADDY = Path("/etc/caddy/Caddyfile")
+CADDY_BIN = Path("/usr/local/bin/caddy")
 STATE = Path("/var/lib/carrel-gateway")
 CERTS = Path("/etc/caddy/carrel-certs")
 
@@ -89,7 +94,14 @@ def status():
 def apply(state):
     # No caller-controlled paths, command names, services or validation flags.
     keys = set(state)
-    if keys not in ({"hosts", "caddy"}, {"hosts", "caddy", "certificates"}) or any(
+    targets = [("hosts", HOSTS, "carrel-dns"), ("caddy", CADDY, "caddy")]
+    if not CADDY_BIN.exists():
+        # The resolver alone: a request that carries routes is for a gateway
+        # this container is not, and is refused whole.
+        if keys != {"hosts"} or not isinstance(state["hosts"], str):
+            raise ValueError("expected hosts text alone: this container has no Caddy")
+        targets = targets[:1]
+    elif keys not in ({"hosts", "caddy"}, {"hosts", "caddy", "certificates"}) or any(
         not isinstance(state[k], str) for k in ("hosts", "caddy")
     ):
         raise ValueError("expected hosts and caddy text")
@@ -98,7 +110,7 @@ def apply(state):
     # Caddy validates the files the routes name, so they land first; a new
     # certificate alone changes the receipt and reloads Caddy.
     cert_digest, stale = certificates(state["certificates"]) if "certificates" in state else ("", [])
-    for name, path, service in [("hosts", HOSTS, "carrel-dns"), ("caddy", CADDY, "caddy")]:
+    for name, path, service in targets:
         content = state[name]
         digest = hashlib.sha256((content + (cert_digest if name == "caddy" else "")).encode()).hexdigest()
         receipt = STATE / (name + ".sha256")
@@ -110,9 +122,7 @@ def apply(state):
                 try:
                     pending.write_text(content)
                     pending.chmod(0o644)
-                    run(
-                        "/usr/local/bin/caddy", "validate", "--adapter", "caddyfile", "--config", str(pending)
-                    )
+                    run(str(CADDY_BIN), "validate", "--adapter", "caddyfile", "--config", str(pending))
                 finally:
                     pending.unlink(missing_ok=True)
             write(path, content)

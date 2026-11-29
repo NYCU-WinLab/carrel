@@ -506,10 +506,10 @@ func failureLevel(err any) slog.Level {
 	case "invalid", "not_found", "forbidden", "quota_exceeded", "conflict":
 		return slog.LevelInfo
 	case "unsupported":
-		// A site with no DNS provider chose so (#990). Any other missing
+		// A site with no DNS provider or no gateway chose so. Any other missing
 		// feature may be a fault, a freeze token that lost a privilege
 		// for one, and stays an error.
-		if failure["feature"] == "site_names" {
+		if siteChoices[str(failure["feature"])] {
 			return slog.LevelInfo
 		}
 	case "capacity_exhausted", "guest_not_ready":

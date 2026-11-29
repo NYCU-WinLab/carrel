@@ -72,7 +72,7 @@ func (e *Execution) EnsureOriginCertificate() D {
 // reconciles, so carrel's record would never be written (#569). Without an
 // origin host the gateway gets no origin site and never holds the pair.
 func (e *Execution) originAwaitsGateway() bool {
-	if e.P.Config.OriginHost() == "" {
+	if e.P.Config.OriginHost() == "" || e.P.Config.NoGateway {
 		return false
 	}
 	crt, _, ok := e.originFiles()
@@ -113,7 +113,8 @@ func (e *Execution) maintenanceReconciles() bool {
 func (e *Execution) MaintainOrigin() {
 	// With no DNS provider carrel can neither prove the name to the
 	// certificate authority nor write its record: both are the operator's.
-	if e.P.Config.dnsOff() {
+	// With no gateway nothing would hold the certificate either (#991).
+	if e.P.Config.dnsOff() || e.P.Config.NoGateway {
 		return
 	}
 	crt, _, ok := e.originFiles()
