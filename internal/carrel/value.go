@@ -279,6 +279,19 @@ func failureResult(v any) D {
 	return D{"ok": false, "error": D{"code": "internal", "message": "Operation failed; allocation retained for repair"}}
 }
 
+// failureResult names the site in the error, unless the failure already did.
+// It is the one place the site is added: the failure is raised without it at
+// the many fail calls, and the one site a request runs on is the home site
+// until placement takes another (#1053).
+func (p *Platform) failureResult(v any) D {
+	r := failureResult(v)
+	e := obj(r["error"])
+	if e == nil || e["site"] != nil {
+		return r
+	}
+	return merge(r, D{"error": merge(e, D{"site": p.home().Name})})
+}
+
 // logPanic reports a recovered value that is neither a Failure nor a Waiting:
 // a bug, which failureResult hides behind code internal. Call it inside the
 // deferred recover so the stack still holds the panic site.
