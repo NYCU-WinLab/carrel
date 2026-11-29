@@ -36,13 +36,17 @@ def node(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "ENV", tmp_path / "plugins" / "freeze.env")
     monkeypatch.setattr(m, "CA", tmp_path / "plugins" / "freeze-ca.pem")
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(m, "pvesh_storages", lambda: {"pbs", "pbs-qct-7", "pbs-old", "pbs-new", "local", "rs822rp1"})
+    monkeypatch.setattr(
+        m, "pvesh_storages", lambda: {"pbs", "pbs-qct-7", "pbs-old", "pbs-new", "local", "rs822rp1"}
+    )
     state = {"tokens": [], "roles": {}, "acl": [], "calls": [], "secrets": 0, "privsep": {}}
 
     def pveum(*args, optional=False):
         state["calls"].append(args)
         if args[:3] == ("user", "token", "list"):
-            return json.dumps([{"tokenid": t, "privsep": state["privsep"].get(t, 1), "expire": 0} for t in state["tokens"]])
+            return json.dumps(
+                [{"tokenid": t, "privsep": state["privsep"].get(t, 1), "expire": 0} for t in state["tokens"]]
+            )
         if args[:3] == ("user", "token", "modify"):
             state["privsep"][args[4]] = int(args[args.index("--privsep") + 1])
         if args[:3] == ("user", "token", "add"):
@@ -144,8 +148,16 @@ def test_a_rerun_keeps_other_nodes_acls_and_drops_any_other(node, monkeypatch, c
     ]
     run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
     held = {(a["path"], a["roleid"]) for a in state["acl"]}
-    assert ("/nodes/carrel02", "CarrelFreezeNode") in held and ("/storage/rs822rp1", "CarrelFreezeGuest") in held
-    assert not held & {("/", "PVEAdmin"), ("/storage", "CarrelFreezeBackup"), ("/vms", "PVEAdmin"), ("/nodes/pve", "Administrator")}
+    assert ("/nodes/carrel02", "CarrelFreezeNode") in held and (
+        "/storage/rs822rp1",
+        "CarrelFreezeGuest",
+    ) in held
+    assert not held & {
+        ("/", "PVEAdmin"),
+        ("/storage", "CarrelFreezeBackup"),
+        ("/vms", "PVEAdmin"),
+        ("/nodes/pve", "Administrator"),
+    }
     assert ("/vms", "CarrelFreezeVM") in held and ("/nodes/pve", "CarrelFreezeNode") in held
 
 
@@ -160,7 +172,10 @@ def test_a_token_without_privilege_separation_is_separated(node, monkeypatch, ca
 
 def test_an_unknown_or_uppercase_storage_stops_before_the_token(node, monkeypatch):
     m, state, _ = node
-    for args in (["--backup-storage", "pbs-typo", "--guest-storage", "local"], ["--backup-storage", "PBS", "--guest-storage", "local"]):
+    for args in (
+        ["--backup-storage", "pbs-typo", "--guest-storage", "local"],
+        ["--backup-storage", "PBS", "--guest-storage", "local"],
+    ):
         with pytest.raises(SystemExit):
             run(m, monkeypatch, *args)
     assert state["tokens"] == [] and not m.ENV.exists()
