@@ -335,7 +335,9 @@ func (t *Telemetry) post(path string, body D) {
 // reportCapacity hands each node's admission view to telemetry: what the
 // Proxmox metric server does not export. An alert rule on
 // carrel.node.storage.utilization is how an admin hears about a watermark,
-// and carrel.node.reachable about a node the control plane cannot read.
+// carrel.node.storage.metadata_unreadable about a thin pool whose metadata
+// reading failed, and carrel.node.reachable about a node the control plane
+// cannot read.
 func (p *Platform) reportCapacity() {
 	t := p.Telemetry
 	e := p.execution(p.ctx)

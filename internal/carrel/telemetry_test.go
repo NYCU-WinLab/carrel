@@ -562,3 +562,26 @@ func TestSkillGetSpanAndUsageReport(t *testing.T) {
 		t.Fatal(spans[3])
 	}
 }
+
+// An unreadable thin metadata reading blocks growth but no longer shows as a
+// full pool, so its own gauge must be documented and have an alert in both
+// alert tables, or admission blocks with nothing raised (#1028).
+func TestMetadataUnreadableGaugeIsDocumentedAndAlerted(t *testing.T) {
+	const gauge = "`carrel.node.storage.metadata_unreadable`"
+	read := func(path string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	plan, handbook := read("PLAN.md"), read("docs/operator-handbook.md")
+	if !strings.Contains(plan, "| "+gauge+" | ") {
+		t.Fatal("PLAN 9.1 does not list the metadata_unreadable gauge")
+	}
+	for name, doc := range map[string]string{"PLAN.md": plan, "docs/operator-handbook.md": handbook} {
+		if !strings.Contains(doc, "| Thin metadata unreadable | "+gauge+" equal to 1") {
+			t.Fatalf("%s has no alert row for the metadata_unreadable gauge", name)
+		}
+	}
+}

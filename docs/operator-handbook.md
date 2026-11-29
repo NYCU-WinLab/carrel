@@ -1043,6 +1043,7 @@ carrel sends no alerts itself. Point an alerting service at the collector's back
 | Alert | Rule |
 |---|---|
 | Pool filling | `carrel.node.storage.utilization` above 0.7 warns, above 0.85 is an error |
+| Thin metadata unreadable | `carrel.node.storage.metadata_unreadable` equal to 1 is an error (growth is blocked) |
 | Memory saturated | `carrel.node.memory.utilization` above 0.9 |
 | Node unreadable | `carrel.node.reachable` below 1 |
 | Repair or backup failed | ERROR records such as `reconcile_failed`, `backup_failed`, `certificate_issuance_failed`, `gateway_config_rejected` |

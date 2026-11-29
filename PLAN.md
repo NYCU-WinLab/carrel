@@ -1894,6 +1894,7 @@ not export:
 | `carrel.node.memory.committed`, `.limit` | the same for memory, in bytes |
 | `carrel.node.disk.committed`, `.limit` | the same for disk, in bytes |
 | `carrel.node.storage.utilization` | real use of the node's pool, 0 to 1: the watermark of section 5.2. On a thin pool, the fuller of its data and its metadata |
+| `carrel.node.storage.metadata_unreadable` | on a thin pool only: 1 when the node could not read its metadata use, which blocks growth there, 0 when it could |
 | `carrel.node.snapshot.counted`, `.declared` | what admission counts for snapshots, and the sum of their disks' sizes |
 | `carrel.node.memory.utilization` | real use of the node's memory, 0 to 1 |
 | `carrel.node.guest.running`, `.reporting` | the node's running Carrel VMs, and how many of them report their memory through the balloon device |
@@ -1921,6 +1922,7 @@ B09 uses golem, which sends to Telegram (2026-11-17; no email sender was built).
 | Alert | Signal |
 |---|---|
 | A node's pool passes a watermark | `carrel.node.storage.utilization` above 0.7 is a warning and above 0.85 an error |
+| Thin metadata unreadable | `carrel.node.storage.metadata_unreadable` equal to 1 is an error: growth on that node is blocked |
 | Node memory saturated | `carrel.node.memory.utilization` above 0.9 |
 | A node the control plane cannot read | `carrel.node.reachable` below 1 |
 | Reconciler drift it could not repair, backup failure, certificate failure | the ERROR log records, such as `reconcile_failed`, `gateway_config_rejected`, `backup_failed` and `certificate_issuance_failed` |
