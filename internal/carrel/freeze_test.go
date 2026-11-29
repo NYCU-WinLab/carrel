@@ -119,7 +119,7 @@ func TestFreezeRefusals(t *testing.T) {
 			if frozenOps(*seen, "freeze") != 0 || frozenOps(*seen, "action:delete") != 0 {
 				t.Fatalf("a refused freeze reached the node: %v", *seen)
 			}
-			if p.Store.Get("machines", "10100") == nil || p.Store.Get("frozen", "10100") != nil {
+			if p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
 				t.Fatal("a refused freeze changed the machine")
 			}
 		})
@@ -149,7 +149,7 @@ func TestFailedOrUnverifiedBackupKeepsTheMachine(t *testing.T) {
 			if failure(r)["code"] == nil {
 				t.Fatalf("freeze succeeded: %s", encoded(r))
 			}
-			if frozenOps(*seen, "action:delete") != 0 || p.Store.Get("machines", "10100") == nil || p.Store.Get("frozen", "10100") != nil {
+			if frozenOps(*seen, "action:delete") != 0 || p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
 				t.Fatalf("the machine did not stay: %v", *seen)
 			}
 		})
@@ -164,9 +164,10 @@ func TestFreezeAndThawRoundTrip(t *testing.T) {
 		t.Fatal(encoded(used))
 	}
 	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
-	// The backup is verified before the machine goes.
+	// The plugin backs the machine up, verifies the backup and removes the
+	// machine in one run; carrel deletes nothing itself.
 	order := strings.Join(*seen, ",")
-	if strings.Index(order, "freeze") > strings.Index(order, "action:delete") || frozenOps(*seen, "freeze") != 1 {
+	if frozenOps(*seen, "freeze") != 1 || frozenOps(*seen, "action:delete") != 0 {
 		t.Fatal(order)
 	}
 	used = obj(obj(member(p, "quota_get", D{})["quota"])["used"])
@@ -187,10 +188,11 @@ func TestFreezeAndThawRoundTrip(t *testing.T) {
 	}
 	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
 	m := p.Store.Get("machines", "10100")
-	if m == nil || m["name"] != "box" || m["ip"] != "10.200.1.10" || m["state"] != "stopped" || p.Store.Get("frozen", "10100") != nil {
+	if m == nil || m["name"] != "box" || m["ip"] != "10.200.1.10" || m["state"] != "stopped" || frozenRow(p.Store, 10100) != nil {
 		t.Fatal(encoded(m))
 	}
-	if frozenOps(*seen, "thaw") != 1 || frozenOps(*seen, "backup_remove") != 1 {
+	// The plugin removes the backup once the machine is whole.
+	if frozenOps(*seen, "thaw") != 1 || frozenOps(*seen, "backup_remove") != 0 {
 		t.Fatal(order)
 	}
 	after := obj(obj(member(p, "quota_get", D{})["quota"])["used"])
@@ -211,7 +213,7 @@ func TestThawChecksTheNormalQuota(t *testing.T) {
 	if f["code"] != "quota_exceeded" || f["dimension"] != "vcpu" || f["quota_after"] == nil {
 		t.Fatal(encoded(r))
 	}
-	if frozenOps(*seen, "thaw") != 0 || p.Store.Get("frozen", "10100") == nil || p.Store.Get("machines", "10100") != nil {
+	if frozenOps(*seen, "thaw") != 0 || frozenRow(p.Store, 10100) == nil || p.Store.Get("machines", "10100") != nil {
 		t.Fatal("a refused thaw changed the machine")
 	}
 }
@@ -227,7 +229,7 @@ func TestDeletingAFrozenMachineRemovesItsBackup(t *testing.T) {
 	if _, has := obj(obj(deleted["operation"])["result"])["warnings"]; has {
 		t.Fatalf("a clean delete carries warnings: %s", encoded(deleted))
 	}
-	if frozenOps(*seen, "backup_remove") != 1 || p.Store.Get("frozen", "10100") != nil {
+	if frozenOps(*seen, "backup_remove") != 1 || frozenRow(p.Store, 10100) != nil {
 		t.Fatalf("%v", *seen)
 	}
 	used := obj(obj(member(p, "quota_get", D{})["quota"])["used"])
@@ -268,8 +270,14 @@ func intercept(b *fakeBackend, answer func(r D) (any, error, bool)) {
 	}
 }
 
+// A freeze whose plugin could not be asked how it went is retried under the
+// same key: the plugin answers the run it already made, and keeps its backup
+// only while the machine is unchanged.
 func TestRetriedFreezeKeepsItsBackupIdentity(t *testing.T) {
 	p, b, seen := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
 	ids, failed := []any{}, false
 	intercept(b, func(r D) (any, error, bool) {
 		if r["op"] != "freeze" {
@@ -279,42 +287,87 @@ func TestRetriedFreezeKeepsItsBackupIdentity(t *testing.T) {
 		*seen = append(*seen, "freeze")
 		if !failed {
 			failed = true
-			return nil, errors.New("ssh dropped after the backup"), true
+			return nil, errUnreachable, true
 		}
 		return nil, nil, false
 	})
 	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
-	if failure(r)["code"] == nil || p.Store.Get("machines", "10100") == nil || frozenOps(*seen, "action:delete") != 0 {
+	if failure(r)["code"] != "backend_unavailable" || p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
 		t.Fatalf("the first attempt did not leave the machine: %s", encoded(r))
 	}
 	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
-	if len(ids) != 2 || ids[0] != ids[1] || ids[0] != opOf(r) || p.Store.Get("frozen", "10100") == nil {
-		t.Fatalf("ids %v: a retry must ask for the same backup, which the node keeps only while the machine is unchanged", ids)
+	if len(ids) < 3 || ids[0] != ids[len(ids)-1] || ids[0] != opOf(r)+"-1" || frozenRow(p.Store, 10100) == nil {
+		t.Fatalf("ids %v: a retry must ask after the same run", ids)
 	}
 }
 
-func TestMachineThatRanDuringTheBackupIsKept(t *testing.T) {
+// A run the plugin reports failed left the machine as it was: the retry backs
+// it up anew, under the next key.
+func TestAFailedFreezeRunLeavesTheMachine(t *testing.T) {
 	p, b, seen := freezeSite(t)
-	started := false
+	ids, failed := []any{}, false
 	intercept(b, func(r D) (any, error, bool) {
-		switch r["op"] {
-		case "freeze":
-			// Someone started the machine while vzdump was running.
-			started = true
-		case "status":
-			if started {
-				return D{"status": "running"}, nil, true
-			}
+		if r["op"] != "freeze" {
+			return nil, nil, false
+		}
+		ids = append(ids, r["freeze_id"])
+		if !failed {
+			failed = true
+			return nil, errors.New("the machine ran during the backup; the backup was removed"), true
 		}
 		return nil, nil, false
 	})
 	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
-	if failure(r)["code"] != "conflict" || p.Store.Get("machines", "10100") == nil || p.Store.Get("frozen", "10100") != nil {
-		t.Fatalf("a machine that ran was frozen: %s", encoded(r))
+	if failure(r)["code"] != "plugin_failed" || p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
+		t.Fatalf("a failed run did not leave the machine: %s", encoded(r))
 	}
-	if frozenOps(*seen, "action:delete") != 0 || frozenOps(*seen, "backup_remove") != 1 {
-		t.Fatalf("the stale backup stayed or the machine went: %v", *seen)
+	if frozenOps(*seen, "action:delete") != 0 {
+		t.Fatalf("the machine went: %v", *seen)
 	}
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if len(ids) != 2 || ids[0] != opOf(r)+"-1" || ids[1] != opOf(r)+"-2" || frozenRow(p.Store, 10100) == nil {
+		t.Fatalf("ids %v: the retry must start a new run", ids)
+	}
+}
+
+// A removal that failed after the backup leaves the backup as the machine's
+// only whole copy: the machine row names it, so the sweep keeps it.
+func TestABackupKeptAfterAFailedRemovalIsNamed(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	var sweep D
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			sweep = r
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	// The plugin's answer to a run whose removal failed.
+	p.Backend = keptBackend{b, D{"backup_kept": D{"volid": "pbs:backup/vm/10100/kept", "note": "carrel-freeze kept"}}}
+	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+	m := p.Store.Get("machines", "10100")
+	if failure(r)["code"] != "plugin_failed" || m == nil || obj(m["freeze_backup"])["volid"] != "pbs:backup/vm/10100/kept" {
+		t.Fatalf("the kept backup is not named: %s %s", encoded(r), encoded(m))
+	}
+	assertOK(t, p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true)))
+	if !contains(arr(sweep["keep_volids"]), "pbs:backup/vm/10100/kept") {
+		t.Fatalf("the sweep may remove it: %s", encoded(sweep))
+	}
+}
+
+// keptBackend answers a freeze as the plugin does when the removal failed
+// after the backup.
+type keptBackend struct {
+	*fakeBackend
+	details D
+}
+
+func (k keptBackend) Call(ctx context.Context, r D, target string) (any, error) {
+	if isFreezeJob(r) && r["operation"] == "machine_freeze" {
+		return D{"idempotency_key": r["idempotency_key"], "state": "failed", "done": true,
+			"error": "the machine was not removed; the backup is kept", "error_details": string(encoded(k.details))}, nil
+	}
+	return k.fakeBackend.Call(ctx, r, target)
 }
 
 func TestFreezeAndThawLeaveTheWriterLockFree(t *testing.T) {
@@ -352,7 +405,7 @@ func TestInterruptedThawIsFinishedOnTheSameNode(t *testing.T) {
 		return nil, nil, false
 	})
 	r := member(p, "machine_thaw", D{"machine": "box"})
-	f := p.Store.Get("frozen", "10100")
+	f := frozenRow(p.Store, 10100)
 	if failure(r)["code"] == nil || f == nil || f["thaw_node"] == nil || p.Store.Get("machines", "10100") != nil {
 		t.Fatalf("an interrupted thaw must keep the frozen row and say where it restores: %s", encoded(r))
 	}
@@ -360,18 +413,23 @@ func TestInterruptedThawIsFinishedOnTheSameNode(t *testing.T) {
 		t.Fatal("the backup went before the machine was recorded")
 	}
 	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
-	if len(nodes) != 2 || nodes[0] != nodes[1] || p.Store.Get("machines", "10100") == nil || p.Store.Get("frozen", "10100") != nil {
+	if len(nodes) != 2 || nodes[0] != nodes[1] || p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
 		t.Fatalf("nodes %v", nodes)
 	}
 }
 
+// A backup the plugin could not remove after a thaw stays named on the
+// recorded machine, and is removed by a retry.
 func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
 	p, b, seen := freezeSite(t)
 	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
 	failed, recorded := false, []bool{}
 	intercept(b, func(r D) (any, error, bool) {
-		if r["op"] == "backup_remove" {
-			recorded = append(recorded, p.Store.Get("machines", "10100") != nil && p.Store.Get("frozen", "10100") == nil)
+		switch r["op"] {
+		case "thaw":
+			return D{"thaw_backup": D{"volid": "pbs:backup/vm/10100/2026-10-26T00:00:00Z", "note": "carrel-freeze test"}}, nil, true
+		case "backup_remove":
+			recorded = append(recorded, p.Store.Get("machines", "10100") != nil && frozenRow(p.Store, 10100) == nil)
 			if !failed {
 				failed = true
 				return nil, errors.New("pbs unreachable"), true
@@ -411,7 +469,7 @@ func TestDeletingAfterAPartialThawDiscardsWhatItRestored(t *testing.T) {
 		t.Fatal("the thaw did not fail")
 	}
 	assertOK(t, member(p, "machine_delete", D{"machine": "box", "confirm": "box"}))
-	if strings.Join(order, ",") != "discard,backup_remove" || p.Store.Get("frozen", "10100") != nil {
+	if strings.Join(order, ",") != "discard,backup_remove" || frozenRow(p.Store, 10100) != nil {
 		t.Fatalf("%v %v", order, *seen)
 	}
 }
@@ -434,28 +492,32 @@ func TestPowerDuringAFreezeIsHeldUntilTheMachineIsGone(t *testing.T) {
 		t.Fatalf("the machine started while it was being frozen: %v", *seen)
 	}
 	awaitState(t, p, started, "failed")
-	if frozenOps(*seen, "action:start") != 0 || p.Store.Get("frozen", "10100") == nil {
+	if frozenOps(*seen, "action:start") != 0 || frozenRow(p.Store, 10100) == nil {
 		t.Fatalf("%v", *seen)
 	}
 }
 
-// A freeze that stops after its frozen row is written must finish on
-// recovery or retry without touching the backup that row names.
+// A freeze whose plugin answer was lost after the plugin removed the machine
+// must finish on recovery or retry, under the same run, without touching the
+// backup.
 func TestAFreezeStoppedAfterItsRowIsWrittenKeepsTheBackup(t *testing.T) {
 	for _, how := range []string{"recover", "retry"} {
 		t.Run(how, func(t *testing.T) {
 			p, b, seen := freezeSite(t)
+			saved := pluginPatience
+			pluginPatience = 20 * time.Millisecond
+			t.Cleanup(func() { pluginPatience = saved })
 			failed := false
 			intercept(b, func(r D) (any, error, bool) {
-				if r["op"] == "action" && r["action"] == "delete" && !failed {
+				if r["op"] == "freeze" && !failed {
 					failed = true
-					return nil, errors.New("carrel stopped before the machine was deleted"), true
+					return nil, errUnreachable, true
 				}
 				return nil, nil, false
 			})
 			r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
 			id := opOf(r)
-			if failure(r)["code"] == nil || p.Store.Get("frozen", "10100") == nil || p.Store.Get("machines", "10100")["state"] != "deleting" {
+			if failure(r)["code"] == nil || frozenRow(p.Store, 10100) != nil || p.Store.Get("machines", "10100") == nil {
 				t.Fatalf("setup: %s", encoded(r))
 			}
 			if how == "recover" {
@@ -468,7 +530,7 @@ func TestAFreezeStoppedAfterItsRowIsWrittenKeepsTheBackup(t *testing.T) {
 			} else {
 				assertOK(t, member(p, "operation_retry", D{"id": id}))
 			}
-			if frozenOps(*seen, "backup_remove") != 0 || p.Store.Get("frozen", "10100") == nil || p.Store.Get("machines", "10100") != nil {
+			if frozenOps(*seen, "backup_remove") != 0 || frozenRow(p.Store, 10100) == nil || p.Store.Get("machines", "10100") != nil {
 				t.Fatalf("the backup or the row was lost: %v", *seen)
 			}
 		})
@@ -483,6 +545,12 @@ func TestDeletingAThawedMachineWhoseBackupRemainedRemovesTheBackup(t *testing.T)
 		if r["op"] == "backup_remove" && !failed {
 			failed = true
 			return nil, errors.New("pbs unreachable"), true
+		}
+		return nil, nil, false
+	})
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "thaw" {
+			return D{"thaw_backup": D{"volid": "pbs:backup/vm/10100/2026-10-26T00:00:00Z", "note": "carrel-freeze test"}}, nil, true
 		}
 		return nil, nil, false
 	})
@@ -641,7 +709,7 @@ func TestDeleteWaitsForAThawInProgress(t *testing.T) {
 		t.Fatalf("a discard ran under the thaw: %v", *seen)
 	}
 	awaitState(t, p, opOf(deleted), "succeeded")
-	if p.Store.Get("machines", "10100") != nil || p.Store.Get("frozen", "10100") != nil {
+	if p.Store.Get("machines", "10100") != nil || frozenRow(p.Store, 10100) != nil {
 		t.Fatal("the machine survived its delete")
 	}
 }
@@ -663,7 +731,7 @@ func TestResizeDuringAFreezeIsHeld(t *testing.T) {
 		t.Fatalf("the machine was resized while frozen: %v", *seen)
 	}
 	awaitState(t, p, opOf(resized), "failed")
-	if f := p.Store.Get("frozen", "10100"); f == nil || num(f["disk_gb"]) == 40 {
+	if f := frozenRow(p.Store, 10100); f == nil || num(f["disk_gb"]) == 40 {
 		t.Fatalf("frozen row: %s", encoded(f))
 	}
 }
@@ -695,7 +763,7 @@ func TestReconcileRunSweepsOrphanedBackups(t *testing.T) {
 	r := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
 	assertOK(t, r)
 	result := obj(awaitState(t, p, opOf(r), "succeeded")["result"])
-	if sweep == nil || sweep["storage"] != "pbs" || !contains(arr(sweep["keep"]), "carrel-freeze test") || !contains(arr(sweep["keep_volids"]), "pbs:backup/vm/10100/2026-10-26T00:00:00Z") || sweep["keep_ids"] == nil || len(arr(obj(result["backups_swept"])["removed"])) != 1 {
+	if sweep == nil || !contains(arr(sweep["keep"]), "carrel-freeze test") || !contains(arr(sweep["keep_volids"]), "pbs:backup/vm/10100/2026-10-26T00:00:00Z") || len(arr(obj(result["backups_swept"])["removed"])) != 1 {
 		t.Fatalf("sweep %s result %s", encoded(sweep), encoded(result))
 	}
 }
@@ -784,22 +852,22 @@ func TestFreezeKeepsTheDomainForTheGateway(t *testing.T) {
 	p.Store.Put("domains", "d2", 1, D{"id": "d2", "tenant_n": 1, "vmid": 10100, "sub": "old", "name": "old." + slug + ".winlab.tw", "state": "deleting", "target_port": 80})
 	// As FinishFreeze leaves the records just before it reconciles.
 	m := p.Store.Get("machines", "10100")
-	p.Store.Put("frozen", 10100, 1, merge(m, D{"state": "frozen"}))
+	putFrozen(p.Store, 1, merge(m, D{"state": "frozen"}))
 	m["state"] = "deleting"
 	p.Store.Put("machines", 10100, 1, m)
 	if len(dicts(p.Store.Desired()["domains"])) != 0 {
 		t.Fatal("the desired state keeps the domains of a machine that is going")
 	}
-	kept := withFrozenDomains(dicts(p.Store.Desired()["domains"]), p.Store.Objects("domains"), p.Store.Objects("frozen"))
+	kept := withFrozenDomains(dicts(p.Store.Desired()["domains"]), p.Store.Objects("domains"), frozenRows(p.Store))
 	if len(kept) != 1 || kept[0]["id"] != "d1" {
 		t.Fatalf("the gateway gets %s", encoded(kept))
 	}
 	// A domain of another tenant on the same VMID, or one already listed, is not added.
-	other := withFrozenDomains(kept, []D{{"id": "d1", "tenant_n": 1, "vmid": 10100}, {"id": "d9", "tenant_n": 2, "vmid": 10100, "state": "ready"}}, p.Store.Objects("frozen"))
+	other := withFrozenDomains(kept, []D{{"id": "d1", "tenant_n": 1, "vmid": 10100}, {"id": "d9", "tenant_n": 2, "vmid": 10100, "state": "ready"}}, frozenRows(p.Store))
 	if len(other) != 1 {
 		t.Fatalf("added %s", encoded(other))
 	}
-	view := D{"tenants": p.Store.Tenants(), "machines": []any{}, "domains": kept, "frozen": p.Store.Objects("frozen")}
+	view := D{"tenants": p.Store.Tenants(), "machines": []any{}, "domains": kept, "frozen": frozenRows(p.Store)}
 	crt, key := testPair(t, "*."+slug+".winlab.tw")
 	caddy, _, _ := gatewayConfig(view, "", nil, []D{{"slug": slug, "fullchain": string(crt), "privkey": string(key)}})
 	if !strings.Contains(caddy, "host web."+slug+".winlab.tw") || !strings.Contains(caddy, "respond 503") {
@@ -1031,7 +1099,7 @@ func TestFreezeRemovesTheRecordWhenReconcileFails(t *testing.T) {
 	if op := obj(r["operation"]); op["state"] != "succeeded" {
 		t.Fatalf("a tolerated reconcile failure failed the freeze: %s", encoded(r))
 	}
-	if !deleted || p.Store.Get("machines", "10100") != nil || p.Store.Get("frozen", "10100") == nil {
+	if !deleted || p.Store.Get("machines", "10100") != nil || frozenRow(p.Store, 10100) == nil {
 		t.Fatal("the machine record stayed, or the frozen row is missing")
 	}
 }

@@ -24,7 +24,7 @@ type fakeBackend struct {
 
 func (b *fakeBackend) Call(ctx context.Context, r D, target string) (any, error) {
 	if isFreezeJob(r) {
-		return freezeShim(r, func(l D) (any, error) { return b.Call(ctx, l, target) })
+		return freezeShim(r, target, func(l D) (any, error) { return b.Call(ctx, l, target) })
 	}
 	b.mu.Lock()
 	b.calls = append(b.calls, clone(r))

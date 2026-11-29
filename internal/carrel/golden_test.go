@@ -105,7 +105,7 @@ func (r *recorder) Call(ctx context.Context, req D, target string) (any, error) 
 		r.mu.Lock()
 		r.sent = append(r.sent, target+" "+normalize(encoded(req)))
 		r.mu.Unlock()
-		return freezeShim(req, func(l D) (any, error) { return r.Call(ctx, merge(l, D{"shim": true}), target) })
+		return freezeShim(req, target, func(l D) (any, error) { return r.Call(ctx, merge(l, D{"shim": true}), target) })
 	}
 	r.mu.Lock()
 	if req["op"] == "sync" && target == "carrel-gateway" {

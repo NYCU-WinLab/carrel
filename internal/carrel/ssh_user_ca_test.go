@@ -351,17 +351,17 @@ func TestBackfillAliasConfirmed(t *testing.T) {
 	p.Store.Remove("keys", "k3")
 	p.Store.Remove("keys", "k2")
 	// So does a frozen VM created with the CA.
-	p.Store.Put("frozen", 10299, integer(tenant["n"]), D{"vmid": 10299, "name": "cold", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_sync": "pull", "ca_principals": []any{"tachen"}, "ca_created": true})
+	putFrozen(p.Store, integer(tenant["n"]), D{"vmid": 10299, "name": "cold", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_sync": "pull", "ca_principals": []any{"tachen"}, "ca_created": true})
 	if got := run("chen", true); got["result"] != "skipped" || !strings.Contains(str(got["message"]), "tachen") || b.count("ca_backfill") != 0 {
 		t.Fatalf("contradicting frozen record: %s", encoded(got))
 	}
-	p.Store.Remove("frozen", 10299)
+	removeFrozen(p.Store, 10299)
 	// VMs created with the CA before ca_sync existed still count as a record, live or frozen.
-	p.Store.Put("frozen", 10298, integer(tenant["n"]), D{"vmid": 10298, "name": "cold2", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_principals": []any{"tachen"}})
+	putFrozen(p.Store, integer(tenant["n"]), D{"vmid": 10298, "name": "cold2", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_principals": []any{"tachen"}})
 	if got := run("chen", true); got["result"] != "skipped" || !strings.Contains(str(got["message"]), "tachen") || b.count("ca_backfill") != 0 {
 		t.Fatalf("frozen record without ca_sync: %s", encoded(got))
 	}
-	p.Store.Remove("frozen", 10298)
+	removeFrozen(p.Store, 10298)
 	live := seedMachine(p, "live-ca", 10297)
 	live["tenant_n"], live["ssh_user_ca"], live["ca_principals"] = tenant["n"], "ssh-ed25519 AAAA", []any{"tachen"}
 	p.Store.Exec("UPDATE objects SET tenant=?, data=? WHERE kind='machines' AND id='10297'", tenant["n"], string(encoded(live)))
@@ -370,8 +370,8 @@ func TestBackfillAliasConfirmed(t *testing.T) {
 	}
 	p.Store.Remove("machines", 10297)
 	// A pre-ca_sync CA record that matches owner is accepted, and a backfilled row without ca_sync is no record.
-	p.Store.Put("frozen", 10296, integer(tenant["n"]), D{"vmid": 10296, "name": "cold3", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_principals": []any{"chen"}})
-	p.Store.Put("frozen", 10295, integer(tenant["n"]), D{"vmid": 10295, "name": "cold4", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_principals": []any{"tachen"}, "ca_backfilled": true})
+	putFrozen(p.Store, integer(tenant["n"]), D{"vmid": 10296, "name": "cold3", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_principals": []any{"chen"}})
+	putFrozen(p.Store, integer(tenant["n"]), D{"vmid": 10295, "name": "cold4", "state": "frozen", "ssh_user_ca": "ssh-ed25519 AAAA", "ca_principals": []any{"tachen"}, "ca_backfilled": true})
 	if got := run("chen", true); got["result"] != "backfilled" || !equal(storedMachine(p, 10203)["ca_principals"], []any{"chen"}) {
 		t.Fatalf("with the flag: %s", encoded(got))
 	}

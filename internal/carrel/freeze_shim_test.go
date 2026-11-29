@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/NYCU-WinLab/carrel/plugins/freeze"
@@ -44,17 +45,21 @@ func reportFreeze(p *Platform, others ...PluginInfo) {
 	}
 }
 
+// errUnreachable from a handler makes the shim answer as an agent that could
+// not reach the plugin: the run's fate is unknown, so carrel asks again.
+var errUnreachable = errors.New("plugin unreachable")
+
 // isFreezeJob tells a job for the freeze plugin.
 func isFreezeJob(r D) bool { return r["op"] == "plugin" && r["plugin"] == frozenPlugin }
 
 // freezeLegacy are the node agent actions a freeze plugin job replaced.
-func freezeLegacy(r D) []D {
+func freezeLegacy(r D, target string) []D {
 	params, m := obj(r["params"]), obj(r["machine"])
 	switch r["operation"] {
 	case "machine_freeze":
 		return []D{{"op": "freeze", "machine": m, "freeze_id": r["idempotency_key"]}}
 	case "machine_thaw":
-		return []D{{"op": "thaw", "machine": m, "volid": m["backup_volid"], "storage": m["backup_storage"]}}
+		return []D{{"op": "thaw", "machine": merge(m, D{"node": target}), "volid": m["backup_volid"], "storage": m["backup_storage"]}}
 	case "frozen_delete":
 		out := []D{}
 		if params["vmid"] != nil {
@@ -69,11 +74,14 @@ func freezeLegacy(r D) []D {
 
 // freezeShim answers a freeze plugin job with what handle answers its
 // legacy actions: done at once, failed on the first error.
-func freezeShim(r D, handle func(D) (any, error)) (any, error) {
+func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
 	key := r["idempotency_key"]
 	var last any
-	for _, l := range freezeLegacy(r) {
+	for _, l := range freezeLegacy(r, target) {
 		v, err := handle(l)
+		if errors.Is(err, errUnreachable) {
+			return nil, err
+		}
 		if err != nil {
 			return D{"idempotency_key": key, "state": "failed", "done": true, "error": err.Error()}, nil
 		}
@@ -87,6 +95,8 @@ func freezeShim(r D, handle func(D) (any, error)) (any, error) {
 			return D{"idempotency_key": key, "state": "failed", "done": true, "error": "the backup was not verified; it was removed"}, nil
 		}
 		result = D{"gone": true, "backup": pick(b, "volid", "size", "note", "verification")}
+	case "machine_thaw":
+		result = pick(obj(last), "thaw_backup")
 	case "backup_sweep":
 		result = obj(last)
 	}
