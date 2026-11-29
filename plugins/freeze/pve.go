@@ -358,7 +358,10 @@ func (p *pve) start(ctx context.Context, r *run) (string, error) {
 	switch r.Phase {
 	case "backup":
 		data, err = p.do(ctx, http.MethodPost, fmt.Sprintf("/nodes/%s/vzdump", url.PathEscape(p.node)), url.Values{
-			"vmid": {fmt.Sprint(r.VMID)}, "storage": {r.Storage}, "mode": {"stop"}, "notes-template": {r.Note}})
+			"vmid": {fmt.Sprint(r.VMID)}, "storage": {r.Storage}, "mode": {"stop"}, "notes-template": {r.Note},
+			// Protected by the task that writes it: a prune never sees the
+			// backup without its protection, on a storage that keeps files too.
+			"protected": {"1"}})
 	case "destroy", "discard":
 		data, err = p.do(ctx, http.MethodDelete, p.guest(r.Kind, r.VMID)+"?"+url.Values{"purge": {"1"}}.Encode(), nil)
 	case "restore":

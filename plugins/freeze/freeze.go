@@ -536,7 +536,7 @@ func (s *server) followBackup(ctx context.Context, r *run) bool {
 }
 
 // followVerify waits for the backup server to verify the backup, protects
-// it, and starts the removal of the machine. On a storage that verifies no
+// it if the backup task did not, and starts the removal of the machine. On a storage that verifies no
 // backup there is no state to wait for: the backup task ended well
 // (followBackup) and the backup is listed here with its size.
 func (s *server) followVerify(ctx context.Context, r *run) bool {
@@ -617,16 +617,9 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 			r.Done, r.State = true, "succeeded"
 			return false
 		}
-		// Nothing is removed yet: the last chance to see a change.
-		if same, err := s.unchanged(ctx, r); err != nil {
-			return false
-		} else if !same {
-			s.abort(ctx, r, changed)
-			return false
-		}
-		// The backup too: it was unprotected until a moment ago, and a prune
-		// may have taken it. A storage that keeps files protects a backup by
-		// a marker beside it, and writes one for a file that is gone.
+		// Nothing is removed yet. The backup must still be there, whole and
+		// protected: a storage that keeps files protects a backup by a marker
+		// beside it, and writes one for a file that is gone.
 		b, err := s.pve.backupVolid(ctx, r.Storage, r.VMID, r.Volid)
 		if err != nil {
 			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
@@ -634,6 +627,14 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 		}
 		if b == nil || b.Size <= 0 || b.Protected == 0 || !s.ownBackup(b, r.Note) {
 			s.abort(ctx, r, "the backup "+r.Volid+" is no longer whole and protected on the storage; the machine is unchanged")
+			return false
+		}
+		// The machine last: the look at the storage takes time, and a start
+		// in it would be a change the backup does not hold.
+		if same, err := s.unchanged(ctx, r); err != nil {
+			return false
+		} else if !same {
+			s.abort(ctx, r, changed)
 			return false
 		}
 		var api *apiError

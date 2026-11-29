@@ -5,7 +5,7 @@ Proxmox VE HTTP API. A frozen machine is a record of the `frozen` object kind; i
 `frozen_gb` and keeps the machine's name, address, domains and ports.
 
 `freeze` runs: the plugin takes a stop-mode backup of the stopped machine to the backup
-storage (`vzdump`), waits for the backup server to verify it, protects it, then removes the machine
+storage (`vzdump`, which also protects the backup), waits for the backup server to verify it, then removes the machine
 from the node. A failed, unverified or cancelled backup is removed and the machine stays.
 Only a Proxmox Backup Server verifies a backup. The cluster's storage configuration gives the storage's type
 before the backup starts, and the run keeps it: on any other type (a directory, NFS) the plugin does

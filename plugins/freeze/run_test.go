@@ -45,18 +45,18 @@ type node struct {
 	digest string
 	onboot int
 	// what the node does
-	dumpExit, destroyExit string // exit status of the task, "OK" unless set
-	verification          string // "ok" unless set
-	storeType             string // "pbs" unless set; any other type lists no verification
-	storeContent          string // "backup" unless set
-	storeFails            bool   // the storage configuration answers 500
-	dumpVolid             string // the volume the backup task leaves, whatever the type says
-	dumpEmpty             bool   // the backup is listed with no size
-	protectLoses          bool   // the backup is gone when it is protected, and PVE says done
-	noStore               bool   // the cluster does not have the storage
-	dumpLeavesNothing     bool   // the backup task ends well and the storage lists no backup
-	startDuringDump       bool   // someone starts and stops the machine while it is backed up
-	loseDumpAnswer        bool   // do the work, answer 504
+	dumpExit, destroyExit string               // exit status of the task, "OK" unless set
+	verification          string               // "ok" unless set
+	storeType             string               // "pbs" unless set; any other type lists no verification
+	storeContent          string               // "backup" unless set
+	storeFails            bool                 // the storage configuration answers 500
+	dumpVolid             string               // the volume the backup task leaves, whatever the type says
+	dumpEmpty             bool                 // the backup is listed with no size
+	onList                func(n *node, i int) // called with the count of each list of the backups, before its answer
+	noStore               bool                 // the cluster does not have the storage
+	dumpLeavesNothing     bool                 // the backup task ends well and the storage lists no backup
+	startDuringDump       bool                 // someone starts and stops the machine while it is backed up
+	loseDumpAnswer        bool                 // do the work, answer 504
 	// imgdelTask: a backup is removed in an imgdel task, which runs for
 	// imgdelPolls looks at its state and ends with imgdelExit ("OK" unless set).
 	imgdelTask  bool
@@ -64,6 +64,7 @@ type node struct {
 	imgdelExit  string
 	imgdelOf    string // the backup the running imgdel task removes
 	// what happened
+	lists   int // lists of the backups so far
 	calls   []string
 	destroy url.Values // the query of the last guest removal
 	backups map[string]*backupEntry
@@ -152,7 +153,7 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		upid := n.task("vzdump", n.dumpExit)
 		if (n.dumpExit == "" || n.dumpExit == "OK") && !n.dumpLeavesNothing {
-			n.backups[n.made()] = &backupEntry{notes: r.Form.Get("notes-template")}
+			n.backups[n.made()] = &backupEntry{notes: r.Form.Get("notes-template"), protected: map[string]int{"1": 1}[r.Form.Get("protected")]}
 		}
 		if n.startDuringDump {
 			start := fmt.Sprintf("UPID:pve:%08X:%08X:%08X:qmstart:10100:alice@pve:", len(n.tasks)+1, 1, time.Now().Unix())
@@ -202,6 +203,10 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		storeConfig(w, "pbs", stores)
 	case r.Method == "GET" && path == "/nodes/pve/storage/pbs/content":
+		n.lists++
+		if n.onList != nil {
+			n.onList(n, n.lists)
+		}
 		list := []map[string]any{}
 		for id, b := range n.backups {
 			entry := map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected}
@@ -223,12 +228,6 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(list)
 	case r.Method == "PUT" && strings.HasPrefix(path, "/nodes/pve/storage/pbs/content/"):
 		id := strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")
-		if n.protectLoses {
-			// A storage that keeps files writes the marker with no look at the file.
-			delete(n.backups, id)
-			reply(nil)
-			return
-		}
 		b := n.backups[id]
 		if b == nil {
 			http.NotFound(w, r)
@@ -319,7 +318,9 @@ func TestFreezeBacksUpVerifiesAndRemovesTheMachine(t *testing.T) {
 	if err := json.Unmarshal([]byte(op.Result), &res); err != nil || !res.Gone || res.Backup.Volid != volid || res.Backup.Verification != "ok" || res.Backup.Size <= 0 {
 		t.Fatalf("result %s: %v", op.Result, err)
 	}
-	if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 || n.backups[volid].notes != "carrel-freeze b09 k1" {
+	// The backup task protects the backup itself: no call of its own does.
+	if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 || n.backups[volid].notes != "carrel-freeze b09 k1" ||
+		n.called("PUT /nodes/pve/storage") != 0 {
 		t.Fatalf("node: exists=%v backups=%+v", n.exists, n.backups)
 	}
 	// Only the disks of the config, which the backup holds, are removed.
@@ -620,13 +621,31 @@ func TestAStorageThatVerifiesNothingKeepsTheOtherChecks(t *testing.T) {
 	if op := finish(t, s, start(t, s, freezeReq("k3")).IdempotencyKey); op.State != "failed" || !n.exists || len(n.backups) != 0 {
 		t.Fatalf("started: %+v backups %+v", op, n.backups)
 	}
-	// A backup that a prune took before it was protected: PVE protects a file
-	// that is gone and says done.
+	// A backup that went after the run listed it: the last look before the
+	// removal finds it gone.
 	s, n = site(t)
-	n.storeType, n.protectLoses = "dir", true
+	n.storeType = "dir"
+	n.onList = func(n *node, i int) {
+		if i == 2 {
+			n.backups = map[string]*backupEntry{}
+		}
+	}
 	if op := finish(t, s, start(t, s, freezeReq("k4")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "no longer whole") ||
 		!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
 		t.Fatalf("lost backup: %+v", op)
+	}
+	// A machine that ran during that last look: the look at the machine comes
+	// after it.
+	s, n = site(t)
+	n.storeType = "dir"
+	n.onList = func(n *node, i int) {
+		if i == 2 {
+			start := fmt.Sprintf("UPID:pve:%08X:%08X:%08X:qmstart:10100:alice@pve:", len(n.tasks)+1, 1, time.Now().Unix())
+			n.tasks = append(n.tasks, taskEntry{start, "qmstart", "OK", time.Now().Unix() + 1})
+		}
+	}
+	if op := finish(t, s, start(t, s, freezeReq("k8")).IdempotencyKey); op.State != "failed" || !n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+		t.Fatalf("started during the last look: %+v", op)
 	}
 	// A storage that became a Proxmox Backup Server under the same name after
 	// the freeze began: its backup has no state, and nothing vouches for it.

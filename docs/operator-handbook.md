@@ -685,7 +685,7 @@ wrong one (`snapshots/<vmid>-<name>` or `plugin_objects/snapshot/snapshot/<vmid>
 
 `plugins/freeze` backs a stopped machine up to the backup storage, waits for a Proxmox Backup Server
 to verify it (a storage of any other type verifies nothing, and the plugin goes on once the backup
-task ended well), protects it and removes the machine; it also restores a frozen machine and removes
+task ended well), and removes the machine; the backup task protects the backup as it writes it; it also restores a frozen machine and removes
 freeze backups (#664, #720). carrel calls it under its own `machine_freeze` and `machine_thaw`: none
 of its operations is listed as a plugin tool. A frozen machine is a record of the plugin's `frozen`
 kind in `plugin_objects` (`freeze/frozen/<vmid>/<vmid>`), which keeps the machine row it froze with.
