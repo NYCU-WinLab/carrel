@@ -420,9 +420,9 @@ func TestARequestPVERefusesFailsTheOperation(t *testing.T) {
 		code   string
 		detail string
 	}{
-		{"permission", pveError{403, "Permission check failed (/vms/101, VM.Config.Options)"}, "", ""},
-		{"invalid", pveError{400, "Parameter verification failed. tags: invalid format"}, "invalid", `{"recovery":"revise_request"}`},
-		{"gone", pveError{404, "no such guest"}, "not_found", ""},
+		{"permission", pveError{403, "Permission check failed (/vms/101, VM.Config.Options)"}, "", `{"made_nothing":true}`},
+		{"invalid", pveError{400, "Parameter verification failed. tags: invalid format"}, "invalid", `{"made_nothing":true,"recovery":"revise_request"}`},
+		{"gone", pveError{404, "no such guest"}, "not_found", `{"made_nothing":true}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -618,7 +618,7 @@ func TestRemove(t *testing.T) {
 func TestRemoveOfAnAbsentTagIsNotFound(t *testing.T) {
 	h := newHarness(t)
 	op := h.must(start("k1", "remove", "db", 101))
-	if op.State != "failed" || op.ErrorCode != "not_found" || !op.Done || op.Error == "" {
+	if op.State != "failed" || op.ErrorCode != "not_found" || !op.Done || op.Error == "" || op.ErrorDetails != `{"made_nothing":true}` {
 		t.Fatalf("operation: %+v", op)
 	}
 	if _, puts := h.calls(); puts != 0 || h.runs() != 1 {
