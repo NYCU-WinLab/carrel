@@ -844,4 +844,4 @@ var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 // notePrefix starts the notes of every backup a freeze of this site makes.
 func (s *server) notePrefix() string { return freezeNote + s.site + " " }
 
-var backupVolume = regexp.MustCompile(`^[a-z][a-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
+var backupVolume = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
