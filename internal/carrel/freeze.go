@@ -235,15 +235,20 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	// be recorded whatever the checks say now. The checks run there again
 	// only when the plugin has no record of the run.
 	pending := pendingFreezeRun(e.Op, "freeze_run")
-	if !resumed && !pending {
+	checked := !resumed && !pending
+	if checked {
 		e.freezeChecks(n, m, true)
 	}
-	delta := freezeDelta(m)
-	if !resumed && !pending {
-		e.Quota(t, delta)
+	// quota_after is the usage after the freeze. Where the checks are
+	// skipped it is shown without the delta, which Quota would refuse when
+	// the tenant's frozen_gb filled since the first attempt.
+	delta := D{}
+	if checked {
+		delta = freezeDelta(m)
 	}
+	after := e.Quota(t, delta)
 	if dry {
-		return D{"machine": D{"name": m["name"], "state": "frozen_planned"}, "dry_run": true, "quota_after": e.Quota(t, delta), "requirements": []string{"machine_stopped"}, "ready_to_apply": true}
+		return D{"machine": D{"name": m["name"], "state": "frozen_planned"}, "dry_run": true, "quota_after": after, "requirements": []string{"machine_stopped"}, "ready_to_apply": true}
 	}
 	if e.Op == nil {
 		fail("internal", "A freeze runs as an operation")
@@ -252,7 +257,7 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	// the plugin keeps the backup only while the machine has not run since.
 	e.Op["freeze"] = D{"vmid": m["vmid"], "freeze_id": e.Op["id"], "resumed": resumed}
 	e.P.Operations.Save(e.Op)
-	return D{"machine": D{"name": m["name"], "state": "freezing"}, "dry_run": false, "quota_after": e.Quota(t, delta)}
+	return D{"machine": D{"name": m["name"], "state": "freezing"}, "dry_run": false, "quota_after": after}
 }
 
 // freezeChecks is what a machine must satisfy to be backed up and removed;
@@ -582,7 +587,15 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		fail("not_found", "No frozen machine of this name in this tenant")
 	}
-	after := e.Quota(t, thawDelta(f))
+	// A retry of a run whose fate is unknown checks the quota in PerformThaw,
+	// and only when the plugin has no record of the run: a run that restored
+	// the machine must be recorded whatever the quota says now.
+	pending := pendingFreezeRun(e.Op, "thaw_run")
+	delta := D{}
+	if !pending {
+		delta = thawDelta(f)
+	}
+	after := e.Quota(t, delta)
 	var node nodeRef
 	var admission D
 	if name := str(f["thaw_node"]); name != "" {
@@ -604,7 +617,10 @@ func (e *Execution) ThawMachine(a, t D) D {
 	// Written before the restore: from here a node may hold the machine, and
 	// a retry or a delete must look there.
 	f["thaw_node"] = node.Name
-	f["thaw_reserved"] = true
+	if !pending {
+		// A pending run reserves in PerformThaw once its quota is checked.
+		f["thaw_reserved"] = true
+	}
 	putFrozen(e.S, n, f)
 	e.Op["thaw"] = D{"vmid": f["vmid"]}
 	e.P.Operations.Save(e.Op)
@@ -652,12 +668,24 @@ func (e *Execution) PerformThaw() {
 	sent := pendingFreezeRun(e.Op, "thaw_run")
 	if sent && !e.freezeRunKnown(str(f["thaw_node"]), "thaw", str(obj(e.Op["thaw_run"])["key"])) {
 		// Its start never arrived, so nothing was restored by it: the node
-		// ThawMachine kept without placing must still take the machine. A
-		// refusal keeps the key, so the next retry asks again.
+		// ThawMachine kept without placing must still take the machine, and
+		// the tenant's quota the checks ThawMachine skipped. A refusal keeps
+		// the key, so the next retry asks again.
 		func() {
 			e.P.writer.Lock()
 			defer e.P.writer.Unlock()
-			e.thawNodeAdmits(f)
+			row := frozenRow(e.S, plan["vmid"])
+			if row == nil {
+				fail("not_found", "The frozen machine was deleted while thawing")
+			}
+			n := integer(e.Op["tenant_n"])
+			e.thawNodeAdmits(row)
+			e.Quota(e.S.TenantN(n), thawDelta(row))
+			if !boolean(row["thaw_reserved"]) {
+				row["thaw_reserved"] = true
+				putFrozen(e.S, n, row)
+			}
+			f = row
 		}()
 		sent = false
 	}

@@ -328,6 +328,32 @@ func TestRetriedFreezeRecordsARunThatFinished(t *testing.T) {
 	}
 }
 
+// The same with the tenant's frozen_gb quota filled meanwhile: FreezeMachine
+// skips Quota for a pending run, and quota_after must not refuse it either.
+func TestRetriedFreezeRecordsARunThatFinishedOverTheTenantQuota(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
+	blocked := true
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "freeze" && blocked {
+			return nil, errUnreachable, true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+	if failure(r)["code"] != "backend_unavailable" {
+		t.Fatalf("the first attempt did not wait: %s", encoded(r))
+	}
+	blocked = false
+	p.Store.Exec(`UPDATE tenants SET quota='{"frozen_gb":1}' WHERE n=1`)
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if frozenRow(p.Store, 10100) == nil || p.Store.Get("machines", "10100") != nil {
+		t.Fatal("the retry did not record the machine its run froze")
+	}
+}
+
 // A retry whose run the plugin has no record of (its start never arrived)
 // checks the site's records again before it sends one: a cap that filled
 // since the first attempt refuses it, and the next retry asks again.
@@ -408,6 +434,73 @@ func TestRetriedThawChecksItsNodeWhenTheRunNeverArrived(t *testing.T) {
 	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
 	if p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
 		t.Fatal("the last retry did not thaw the machine")
+	}
+}
+
+// thawRetryOverQuota freezes box, lets its first thaw start go unanswered,
+// and fills the tenant's vcpu quota. The frozen row loses thaw_reserved, as a
+// row written before reservations, so the thaw delta still adds compute.
+func thawRetryOverQuota(t *testing.T, get func() error) (p *Platform, op string, starts *int) {
+	p, b, _ := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	blocked, n := true, 0
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] != "thaw" || r["discard"] != nil {
+			return nil, nil, false
+		}
+		if r["call"] == "get" {
+			if err := get(); err != nil {
+				return nil, err, true
+			}
+			return nil, nil, false
+		}
+		n++
+		if blocked {
+			return nil, errUnreachable, true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_thaw", D{"machine": "box"})
+	blocked = false
+	if failure(r)["code"] != "backend_unavailable" {
+		t.Fatalf("the first attempt did not wait: %s", encoded(r))
+	}
+	f := frozenRow(p.Store, 10100)
+	delete(f, "thaw_reserved")
+	putFrozen(p.Store, 1, f)
+	p.Store.Exec(`UPDATE tenants SET quota='{"vcpu":0}' WHERE n=1`)
+	return p, opOf(r), &n
+}
+
+// A thaw retry whose run restored the machine, with its reply lost, records
+// the thaw even though the tenant's quota filled meanwhile.
+func TestRetriedThawRecordsARunThatFinishedOverTheTenantQuota(t *testing.T) {
+	p, op, _ := thawRetryOverQuota(t, func() error { return nil })
+	assertOK(t, member(p, "operation_retry", D{"id": op}))
+	if p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
+		t.Fatal("the retry did not record the machine its run thawed")
+	}
+}
+
+// A thaw retry whose run never arrived checks the tenant's quota before it
+// sends a start, and keeps the key when refused.
+func TestRetriedThawChecksTheQuotaWhenTheRunNeverArrived(t *testing.T) {
+	p, op, starts := thawRetryOverQuota(t, func() error { return errNoRecord })
+	before := *starts
+	f := failure(member(p, "operation_retry", D{"id": op}))
+	if f["code"] != "quota_exceeded" || *starts != before || frozenRow(p.Store, 10100) == nil {
+		t.Fatalf("the retry skipped the quota (starts %d, was %d): %v", *starts, before, f)
+	}
+	if !pendingFreezeRun(p.Store.Get("operations", op), "thaw_run") || boolean(frozenRow(p.Store, 10100)["thaw_reserved"]) {
+		t.Fatal("a refused retry dropped the run's key or reserved the compute")
+	}
+	p.Store.Exec("UPDATE tenants SET quota=? WHERE n=1", string(encoded(DefaultQuota)))
+	assertOK(t, member(p, "operation_retry", D{"id": op}))
+	if *starts != before+1 || p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
+		t.Fatalf("the last retry did not thaw the machine (starts %d, was %d)", *starts, before)
 	}
 }
 
