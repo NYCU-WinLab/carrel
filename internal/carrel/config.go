@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/acme"
@@ -266,6 +267,8 @@ func (c Config) dnsOff() bool {
 func (c Config) HasDNSProvider() bool { return !c.dnsOff() }
 
 // Validate is what main checks before anything opens (ValidateNodes before #189).
+var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
 func (c Config) Validate() error {
 	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {
 		return errors.New("public_address must be an IPv4 address")
@@ -275,6 +278,12 @@ func (c Config) Validate() error {
 	}
 	if c.Domain != "" && !zonePattern.MatchString(c.Domain) {
 		return errors.New("domain must be a lower-case DNS name, such as winlab.tw")
+	}
+	// The site's name goes into the owner tag of its DNS records (#828):
+	// one DNS label, as configure-nodes.py takes it, keeps tags of two
+	// sites apart and inside the provider's comment limit.
+	if c.Site != "" && !sitePattern.MatchString(c.Site) {
+		return errors.New("site must be a lower-case DNS label of up to 32 characters, such as b09")
 	}
 	// The gateway builds the origin site in the site's own zone, where its
 	// certificate is issued, and refuses any other host (#794).

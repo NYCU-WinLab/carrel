@@ -48,6 +48,9 @@ func (e *Execution) siteZone() zoneAccess {
 	return z
 }
 
+// zoneProbeOwner tags the TXT record zone_add writes to test a token.
+const zoneProbeOwner = "carrel:zone-probe"
+
 // requireSiteNames refuses a name under the site's own domain on a site with
 // no gateway or no DNS provider. Whatever plans such a name calls it before
 // it writes anything: the certificate and the record come later, outside the
@@ -299,11 +302,11 @@ func (e *Execution) zoneProbe(z *zoneRecord, access zoneAccess, old D, fromFile 
 	// A probe record proves the token may write; it goes at once. One
 	// that a failed run left behind goes first.
 	for _, r := range dicts(e.cfIn(access, "GET", "?type=TXT&name=_carrel-probe."+name, nil)["result"]) {
-		if r["comment"] == "carrel:zone-probe" {
+		if r["comment"] == zoneProbeOwner {
 			e.cfIn(access, "DELETE", "/"+str(r["id"]), nil)
 		}
 	}
-	probe := e.cfIn(access, "POST", "", D{"type": "TXT", "name": "_carrel-probe." + name, "content": "carrel zone check", "ttl": 60, "proxied": false, "comment": "carrel:zone-probe"})
+	probe := e.cfIn(access, "POST", "", D{"type": "TXT", "name": "_carrel-probe." + name, "content": "carrel zone check", "ttl": 60, "proxied": false, "comment": zoneProbeOwner})
 	e.cfIn(access, "DELETE", "/"+str(obj(probe["result"])["id"]), nil)
 	must(os.MkdirAll(e.zoneDir(), 0700))
 	path := e.zoneTokenPath(name)

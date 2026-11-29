@@ -111,10 +111,12 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    `carrel.<domain>`). Both are fixed for the life of a site: names already handed out keep them.
    `site` names the site in `catalog_get` and in the comment carrel writes on each DNS record
    it owns, `carrel:<site>:tenant:<n>` or `carrel:<site>:grant:<id>`. A site with no `site`
-   writes `carrel:b09:`, the tag every site wrote before tags named the site. Two sites that
-   share a zone need a `site` each, or each takes the other's records for its own. Setting
-   `site` later is safe: a record with the old tag stays carrel's and takes the new tag the
-   next time carrel writes or checks it.
+   writes `carrel:b09:`, the tag every site wrote before tags named the site. Carrel takes only
+   records with its own tag as its own. Two sites that share a zone need a different `site`
+   each, or each takes the other's records for its own. Set `site` before the site publishes a
+   name: a site that changes it finds its existing records foreign until their comments are
+   changed to the new tag at the DNS provider. B09 has no `site`; setting it to `b09` changes
+   nothing.
    The DNS provider is optional. A site that sets neither `cloudflare_zone` nor
    `cloudflare_token` runs without one: members register, machines, networks and public ports
    work, and `catalog_get` shows the feature `site_names` as unavailable. Names under `domain`

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -153,6 +154,27 @@ func (e *Execution) zoneRecords(z zoneAccess) []D {
 	return dicts(data["result"])
 }
 
+// recordOfOwn reports whether a DNS record is one carrel keeps apart from
+// any grant: an ACME challenge, the origin record or a zone probe; or one
+// that carries this site's tag for one of its tenants or grants as they are
+// now, at the name carrel writes for it.
+func (e *Execution) recordOfOwn(r D) bool {
+	comment, name := str(r["comment"]), str(r["name"])
+	if comment == acmeOwner || comment == originOwner || comment == zoneProbeOwner {
+		return true
+	}
+	if id, ok := strings.CutPrefix(comment, e.P.dnsOwner("grant", "")); ok {
+		g, held := rowOf[domainGrant](e.S, "domain_grants", id)
+		return held && g.Name == name
+	}
+	if id, ok := strings.CutPrefix(comment, e.P.dnsOwner("tenant", "")); ok {
+		n, err := strconv.Atoi(id)
+		t := e.S.TenantN(n)
+		return err == nil && t != nil && name == "*."+str(t["slug"])+"."+specialZone
+	}
+	return false
+}
+
 // addressRecord reports whether a record answers for a name the gateway
 // would serve. TXT, MX and the rest of a name stay as they are.
 func addressRecord(r D) bool {
@@ -263,10 +285,12 @@ func (e *Execution) checkGrantOverlap(t D, kind, name, ignore, ignoreGrant, zone
 	}
 	existing := false
 	for _, r := range e.zoneRecords(e.zoneNamed(zone)) {
-		// This site's records are checked through its grants and tenants
-		// above. A record with another site's tag, or with the old tag on
-		// a site with a name, is someone else's (#828).
-		if strings.HasPrefix(str(r["comment"]), e.P.dnsTagPrefix()) {
+		// Carrel's own challenge, origin and probe records stay out of the
+		// way, and a record of one of this site's tenants or grants is
+		// checked through them above. Any other record is someone else's:
+		// another site's, or one a removed grant left behind, which
+		// publication would refuse as foreign too (#828).
+		if e.recordOfOwn(r) {
 			continue
 		}
 		recorded := str(r["name"])
@@ -392,7 +416,7 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 	records := dicts(e.cfIn(z, "GET", "?name="+url.QueryEscape(g.Name), nil)["result"])
 	ours, foreign := []D{}, []D{}
 	for _, r := range records {
-		if e.P.ownsRecord(r, "grant", g.ID) {
+		if r["comment"] == owner {
 			ours = append(ours, r)
 		} else if addressRecord(r) {
 			foreign = append(foreign, r)
@@ -405,7 +429,7 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 		return
 	}
 	address := e.P.Config.PublicAddress
-	if len(ours) == 1 && len(foreign) == 0 && ours[0]["type"] == "A" && ours[0]["content"] == address && boolean(ours[0]["proxied"]) == g.Proxied && ours[0]["comment"] == owner {
+	if len(ours) == 1 && len(foreign) == 0 && ours[0]["type"] == "A" && ours[0]["content"] == address && boolean(ours[0]["proxied"]) == g.Proxied {
 		return
 	}
 	// A proxied record has Cloudflare's automatic TTL (domain_proxy).
@@ -434,14 +458,8 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 	}
 	for i, r := range ours {
 		if i == 0 && r["type"] == "A" {
-			if r["content"] != address || boolean(r["proxied"]) != g.Proxied || r["comment"] != owner {
-				change := D{"content": address, "ttl": ttl, "proxied": g.Proxied}
-				// A record with the tag from before tags named the site
-				// takes this site's tag.
-				if r["comment"] != owner {
-					change["comment"] = owner
-				}
-				e.cfIn(z, "PATCH", "/"+str(r["id"]), change)
+			if r["content"] != address || boolean(r["proxied"]) != g.Proxied {
+				e.cfIn(z, "PATCH", "/"+str(r["id"]), D{"content": address, "ttl": ttl, "proxied": g.Proxied})
 			}
 			continue
 		}
@@ -697,7 +715,7 @@ func (e *Execution) srvRecord(g domainGrant, remove bool) {
 	records := dicts(e.cfIn(z, "GET", "?name="+url.QueryEscape(g.Name), nil)["result"])
 	ours, foreign := []D{}, []D{}
 	for _, r := range records {
-		if e.P.ownsRecord(r, "grant", g.ID) {
+		if r["comment"] == owner {
 			ours = append(ours, r)
 		} else if r["type"] == "SRV" {
 			foreign = append(foreign, r)
@@ -725,12 +743,8 @@ func (e *Execution) srvRecord(g domainGrant, remove bool) {
 	data := D{"priority": 0, "weight": 0, "port": port, "target": publicHost}
 	for i, r := range ours {
 		if i == 0 {
-			if current := obj(r["data"]); integer(current["port"]) != port || current["target"] != data["target"] || r["comment"] != owner {
-				change := D{"data": data}
-				if r["comment"] != owner {
-					change["comment"] = owner
-				}
-				e.cfIn(z, "PATCH", "/"+str(r["id"]), change)
+			if current := obj(r["data"]); integer(current["port"]) != port || current["target"] != data["target"] {
+				e.cfIn(z, "PATCH", "/"+str(r["id"]), D{"data": data})
 			}
 			continue
 		}

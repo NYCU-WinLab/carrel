@@ -81,7 +81,7 @@ func (e *Execution) DomainRecord(t D, remove bool) {
 	id := strconv.Itoa(integer(t["n"]))
 	owner := e.P.dnsOwner("tenant", id)
 	records := dicts(e.CF("GET", "?name="+url.QueryEscape(name), nil)["result"])
-	if len(records) > 0 && (len(records) != 1 || !e.P.ownsRecord(records[0], "tenant", id)) {
+	if len(records) > 0 && (len(records) != 1 || records[0]["comment"] != owner) {
 		fail("conflict", "Refusing DNS record owned outside carrel")
 	}
 	address := e.P.Config.PublicAddress
@@ -89,49 +89,23 @@ func (e *Execution) DomainRecord(t D, remove bool) {
 		e.CF("DELETE", "/"+str(records[0]["id"]), nil)
 	} else if !remove && len(records) == 0 {
 		e.CF("POST", "", D{"type": "A", "name": name, "content": address, "ttl": 120, "proxied": false, "comment": owner})
-	} else if !remove {
-		change := D{}
+	} else if !remove && records[0]["content"] != address && e.tenantCertificateHeld(t) {
 		// A record that points elsewhere moves here only once the gateway
 		// confirmed the tenant's certificate.
-		if records[0]["content"] != address && e.tenantCertificateHeld(t) {
-			change["content"] = address
-		}
-		// A record with the tag from before tags named the site takes this
-		// site's tag.
-		if records[0]["comment"] != owner {
-			change["comment"] = owner
-		}
-		if len(change) > 0 {
-			e.CF("PATCH", "/"+str(records[0]["id"]), change)
-		}
+		e.CF("PATCH", "/"+str(records[0]["id"]), D{"content": address})
 	}
 }
 
-// legacyTagSite is the site part every DNS owner tag carried before tags
-// named the configured site (#828).
-const legacyTagSite = "b09"
+// unnamedSiteTag is the site part of the DNS owner tag of a site with no
+// name: the tag every site wrote before tags named the site (#828).
+const unnamedSiteTag = "b09"
 
-// dnsOwner is the comment carrel writes on a DNS record it owns: the site,
-// then what the record is for. A site with no name keeps the tag it always
-// wrote, so its records stay as they are.
+// dnsOwner is the comment carrel writes on a DNS record it owns, and the
+// only one it takes as its own: the site, then what the record is for. A
+// site with no name keeps the tag it always wrote, so its records stay as
+// they are. Another site's tag is someone else's, even in a shared zone.
 func (p *Platform) dnsOwner(kind, id string) string {
-	return p.dnsTagPrefix() + kind + ":" + id
-}
-
-// dnsTagPrefix starts every DNS owner tag of this site.
-func (p *Platform) dnsTagPrefix() string {
-	return "carrel:" + or(p.Config.Site, legacyTagSite) + ":"
-}
-
-// ownsRecord reports whether a DNS record is carrel's record for kind and
-// id: it carries this site's tag, or the tag from before tags named the
-// site. The old tag is matched in full, kind and id included, so a record
-// of another site in a shared zone is carrel's here only where its id is
-// this site's own: grant ids are random, and a tenant's record also has to
-// be at the tenant's own name.
-func (p *Platform) ownsRecord(r D, kind, id string) bool {
-	c := str(r["comment"])
-	return c == p.dnsOwner(kind, id) || c == "carrel:"+legacyTagSite+":"+kind+":"+id
+	return "carrel:" + or(p.Config.Site, unnamedSiteTag) + ":" + kind + ":" + id
 }
 
 func (e *Execution) tenantCertificateHeld(t D) bool {
