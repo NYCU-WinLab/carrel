@@ -46,6 +46,10 @@ func main() {
 		slog.Error("invalid configuration", "error", err)
 		os.Exit(1)
 	}
+	if len(cfg.Sites) > 1 {
+		slog.Error("invalid configuration", "error", "sites lists more than 1 site: per-site desired state and exit nodes come in step 3 of #1036")
+		os.Exit(1)
+	}
 	// From here WARN and ERROR records also go to the collector, when the
 	// configuration names one. Close sends what is queued before any exit.
 	telemetry := carrel.NewTelemetry(cfg, stderr)
@@ -169,7 +173,7 @@ func main() {
 	}
 	// Before any operation is recovered: the snapshot tools are the
 	// snapshot plugin's from this release on (#663).
-	if migrated, err := carrel.MigrateSnapshots(store); err != nil {
+	if migrated, err := carrel.MigrateSnapshots(store, cfg.HomeSite()); err != nil {
 		slog.Error("snapshot_migration_failed", "error", err)
 		fatal()
 	} else if migrated["moved"] != 0 || migrated["dropped"] != nil {

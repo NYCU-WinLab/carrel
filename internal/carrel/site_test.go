@@ -2,8 +2,11 @@ package carrel
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // A config may name its one site in a sites list instead of the flat keys
@@ -156,5 +159,101 @@ func TestSlotsAreFreeAcrossEverySite(t *testing.T) {
 	p.Store.Put("machines", 10101, 1, D{"vmid": 10101, "tenant_n": 1, "name": "b", "node": "carrel03"})
 	if slot := p.execution(context.Background()).freeSlot(p.Store.TenantN(1)); slot != 2 {
 		t.Fatal(slot)
+	}
+}
+
+// Each site's catalog entry lists the plugins its own nodes report, and a
+// plugin tool resolves from either site (#1052).
+func TestPluginCatalogIsPerSite(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	withPlugin(t, p, b)
+	twoSites(p)
+	p.Hub.Hello("carrel03", "s", AgentProtocol, "test", []PluginInfo{{Name: "gpu", Contract: 1, Supported: true, Operations: []PluginOperation{
+		{Name: "list", ReadOnly: true, Params: json.RawMessage(`{"type":"object"}`)}}}})
+	p.Hub.Heartbeat("carrel03", "s", uint64(time.Now().UnixNano()), nil)
+	names := map[string][]string{}
+	for _, s := range p.sites() {
+		for _, tool := range dicts(obj(s["plugins"])["tools"]) {
+			names[str(s["name"])] = append(names[str(s["name"])], str(tool["tool"]))
+		}
+	}
+	if fmt.Sprint(names["b09"]) != "[backup_prune backup_take]" || fmt.Sprint(names["gpu"]) != "[gpu_list]" {
+		t.Fatalf("%v", names)
+	}
+	tools := p.pluginTools()
+	if tools["backup_take"] == nil || tools["gpu_list"] == nil {
+		t.Fatalf("one registry serves both sites: %v", tools)
+	}
+}
+
+// Every error result names its site (#1053): a plain failure gets the key
+// where it becomes a result, and one that already carries it keeps it.
+func TestErrorResultNamesTheSite(t *testing.T) {
+	p, _, _ := originFixture(t)
+	r := p.failureResult(attempt(func() { fail("not_found", "Tenant not found") }))
+	if got := obj(r["error"])["site"]; got != p.home().Name {
+		t.Fatalf("site = %v", got)
+	}
+	r = p.failureResult(attempt(func() { fail("unsupported", "no", D{"site": "other"}) }))
+	if got := obj(r["error"])["site"]; got != "other" {
+		t.Fatalf("site = %v", got)
+	}
+}
+
+// LoadConfig folds a one-entry sites list into the flat fields, accepts 2
+// sites, and refuses a duplicate site, a node twice across sites and both
+// forms together (#1050).
+func TestLoadConfigFoldsAndChecksSites(t *testing.T) {
+	p, _, _ := originFixture(t)
+	flat := p.Config
+	flat.Site, flat.Database = "b09", "carrel.db"
+	flat.Nodes = []NodeConfig{{Name: "carrel01", Target: "carrel01"}, {Name: "carrel02", Target: "carrel02"}}
+	load := func(c Config) (Config, error) {
+		raw, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return LoadConfig(raw)
+	}
+	want, err := load(flat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := flat
+	listed.Sites = []SiteConfig{{Name: "b09", PublicAddress: flat.PublicAddress, Nodes: flat.Nodes, Fetch: flat.Fetch,
+		NoGateway: flat.NoGateway, ServiceHosts: flat.ServiceHosts, IPv6Prefix: flat.IPv6Prefix}}
+	listed.Site, listed.PublicAddress, listed.Nodes, listed.Fetch, listed.NoGateway, listed.ServiceHosts, listed.IPv6Prefix = "", "", nil, false, false, nil, ""
+	got, err := load(listed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v != %+v", got, want)
+	}
+	if len(flat.Nodes) < 2 {
+		t.Fatal("fixture needs 2 nodes")
+	}
+	two := listed
+	two.Sites = []SiteConfig{
+		{Name: "b09", PublicAddress: flat.PublicAddress, Nodes: flat.Nodes[:1]},
+		{Name: "gpu", PublicAddress: flat.PublicAddress, Nodes: flat.Nodes[1:]},
+	}
+	if c, err := load(two); err != nil || len(c.Sites) != 2 {
+		t.Fatalf("%v %+v", err, c.Sites)
+	}
+	for name, change := range map[string]func(*Config){
+		"a duplicate site":            func(c *Config) { c.Sites[1].Name = "b09" },
+		"a node in two sites":         func(c *Config) { c.Sites[1].Nodes = c.Sites[0].Nodes },
+		"sites with the flat nodes":   func(c *Config) { c.Nodes = flat.Nodes },
+		"sites with the flat site":    func(c *Config) { c.Site = "b09" },
+		"a site name not a label":     func(c *Config) { c.Sites[1].Name = "GPU" },
+		"a second site with no nodes": func(c *Config) { c.Sites[1].Nodes = nil },
+	} {
+		c := two
+		c.Sites = append([]SiteConfig(nil), two.Sites...)
+		change(&c)
+		if _, err := load(c); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }

@@ -103,3 +103,10 @@ func (p *Platform) storageKey(tenant int, site string) string {
 	}
 	return fmt.Sprintf("%d:%s", tenant, site)
 }
+
+// HomeSite is the name of the config's first site.
+func (c Config) HomeSite() string { return (&Platform{Config: c}).home().Name }
+
+// recordSite is the site a plugin record belongs to: a record from before it
+// had a site reads as home (#1037).
+func recordSite(o pluginObject, home string) string { return or(o.Site, home) }

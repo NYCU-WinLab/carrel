@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ func TestSnapshotMigrationMovesReadyRows(t *testing.T) {
 	p := unmigrated(t)
 	old := legacySnapshot(10100, "before", nil)
 	p.Store.Put("snapshots", old["id"], 1, old)
-	r, err := MigrateSnapshots(p.Store)
+	r, err := MigrateSnapshots(p.Store, "")
 	if err != nil || r["moved"] != 1 {
 		t.Fatal(r, err)
 	}
@@ -40,13 +41,13 @@ func TestSnapshotMigrationMovesReadyRows(t *testing.T) {
 	if p.Store.Get("snapshots", str(old["id"])) != nil {
 		t.Fatal("the old row is still counted by the release before")
 	}
-	if r, err := MigrateSnapshots(p.Store); err != nil || r["moved"] != 0 {
+	if r, err := MigrateSnapshots(p.Store, ""); err != nil || r["moved"] != 0 {
 		t.Fatal("second run", r, err)
 	}
 	// A rollback to the release before took a snapshot; the next start moves it.
 	later := legacySnapshot(10100, "later", nil)
 	p.Store.Put("snapshots", later["id"], 1, later)
-	if r, err := MigrateSnapshots(p.Store); err != nil || r["moved"] != 1 || p.Store.Get(pluginObjectRows, pluginObjectID("snapshot", "snapshot", 10100, "later")) == nil {
+	if r, err := MigrateSnapshots(p.Store, ""); err != nil || r["moved"] != 1 || p.Store.Get(pluginObjectRows, pluginObjectID("snapshot", "snapshot", 10100, "later")) == nil {
 		t.Fatal("after a rollback", r, err)
 	}
 	if m := p.Store.SiteGet("migration", snapshotMigration); num(m["moved"]) != 2 {
@@ -76,7 +77,7 @@ func TestSnapshotMigrationRefusesWhatItCannotCarry(t *testing.T) {
 			p := unmigrated(t)
 			c.setup(p)
 			before, core := len(p.Store.Objects(pluginObjectRows)), len(p.Store.Objects("snapshots"))
-			r, err := MigrateSnapshots(p.Store)
+			r, err := MigrateSnapshots(p.Store, "")
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatal(r, err)
 			}
@@ -124,7 +125,7 @@ func TestSnapshotsMoveBackForARollback(t *testing.T) {
 	p := unmigrated(t)
 	old := legacySnapshot(10100, "before", nil)
 	p.Store.Put("snapshots", old["id"], 1, old)
-	if _, err := MigrateSnapshots(p.Store); err != nil {
+	if _, err := MigrateSnapshots(p.Store, ""); err != nil {
 		t.Fatal(err)
 	}
 	// A snapshot the plugin took after the switch goes back too.
@@ -145,7 +146,7 @@ func TestSnapshotsMoveBackForARollback(t *testing.T) {
 	if len(p.Store.SiteRows(pluginQuotaRows)) != 0 || len(p.Store.SiteRows(pluginToolRows)) != 0 {
 		t.Fatal("the move back left the plugin's site rows")
 	}
-	if r, err := MigrateSnapshots(p.Store); err != nil || r["moved"] != 2 || len(p.Store.Objects("snapshots")) != 0 {
+	if r, err := MigrateSnapshots(p.Store, ""); err != nil || r["moved"] != 2 || len(p.Store.Objects("snapshots")) != 0 {
 		t.Fatal("forward again", r, err)
 	}
 }
@@ -180,13 +181,13 @@ func TestSnapshotsMoveDeletesByRowKey(t *testing.T) {
 	p := unmigrated(t)
 	old := legacySnapshot(10100, "before", nil)
 	p.Store.Put("snapshots", "other-key", 1, old)
-	if _, err := MigrateSnapshots(p.Store); err != nil {
+	if _, err := MigrateSnapshots(p.Store, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(p.Store.Objects("snapshots")) != 0 {
 		t.Fatal("the core row stayed")
 	}
-	if r, err := MigrateSnapshots(p.Store); err != nil || r["moved"] != 0 {
+	if r, err := MigrateSnapshots(p.Store, ""); err != nil || r["moved"] != 0 {
 		t.Fatal(r, err)
 	}
 }
@@ -198,7 +199,7 @@ func TestSnapshotCollision(t *testing.T) {
 	for name, c := range map[string]struct {
 		move func(*Store) (D, error)
 		key  string
-	}{"back": {MoveSnapshotsBack, "replaced"}, "forward": {MigrateSnapshots, "dropped"}} {
+	}{"back": {MoveSnapshotsBack, "replaced"}, "forward": {func(s *Store) (D, error) { return MigrateSnapshots(s, "") }, "dropped"}} {
 		for _, differ := range []D{nil, {"configuration": merge(cfg, D{"memory_mb": 8192})}, {"disk_gb": 40}} {
 			t.Run(fmt.Sprintf("%s/%v", name, differ), func(t *testing.T) {
 				p, _ := fixture(t)
@@ -223,5 +224,27 @@ func TestSnapshotCollision(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A migrated record carries the site, and a row without one reads as the
+// home site (#1046).
+func TestMigratedSnapshotCarriesSite(t *testing.T) {
+	p := unmigrated(t)
+	old := legacySnapshot(10100, "sited", nil)
+	p.Store.Put("snapshots", old["id"], 1, old)
+	if _, err := MigrateSnapshots(p.Store, "b09"); err != nil {
+		t.Fatal(err)
+	}
+	row := p.Store.Get(pluginObjectRows, pluginObjectID("snapshot", "snapshot", 10100, "sited"))
+	if row == nil || row["site"] != "b09" {
+		t.Fatalf("%v", row)
+	}
+	var old2 pluginObject
+	if err := json.Unmarshal([]byte(`{"id":"x","plugin":"p","kind":"k"}`), &old2); err != nil {
+		t.Fatal(err)
+	}
+	if recordSite(old2, "b09") != "b09" || recordSite(pluginObject{Site: "gpu"}, "b09") != "gpu" {
+		t.Fatal("recordSite")
 	}
 }

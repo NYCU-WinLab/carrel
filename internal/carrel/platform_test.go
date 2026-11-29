@@ -78,7 +78,7 @@ func fixture(t *testing.T) (*Platform, *fakeBackend) {
 	s.Register("winlab-projects/shared", "shared")
 	// As every site after #663: the snapshot plugin's dimensions and tools
 	// are known before any node reports it.
-	if _, err := MigrateSnapshots(s); err != nil {
+	if _, err := MigrateSnapshots(s, ""); err != nil {
 		t.Fatal(err)
 	}
 	b := &fakeBackend{inventory: baseInventory()}

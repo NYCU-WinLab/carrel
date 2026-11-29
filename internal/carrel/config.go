@@ -226,7 +226,21 @@ func LoadConfig(content []byte) (Config, error) {
 		return c, fmt.Errorf("invalid configuration: %w", err)
 	}
 	c = c.WithDefaults()
-	return c, c.Validate()
+	if err := c.Validate(); err != nil {
+		return c, err
+	}
+	// One site is the flat config, so the platform is built as from one.
+	// Two or more stay listed (main refuses them until step 3 of #1036).
+	if len(c.Sites) == 1 {
+		c = c.fold(c.Sites[0])
+	}
+	return c, nil
+}
+
+// fold is the config with the site's keys in the flat fields and no list.
+func (c Config) fold(s SiteConfig) Config {
+	c.Sites, c.Site, c.PublicAddress, c.Nodes, c.Fetch, c.NoGateway, c.ServiceHosts, c.IPv6Prefix = nil, s.Name, s.PublicAddress, s.Nodes, s.Fetch, s.NoGateway, s.ServiceHosts, s.IPv6Prefix
+	return c
 }
 
 // WithDefaults fills every optional value the control plane reads.
@@ -292,16 +306,31 @@ func (c Config) Validate() error {
 		if c.Site != "" || c.PublicAddress != "" || len(c.Nodes) > 0 || c.Fetch || c.NoGateway || len(c.ServiceHosts) > 0 || c.IPv6Prefix != "" {
 			return errors.New("sites replaces site, public_address, nodes, fetch, no_gateway, service_hosts and ipv6_prefix: set one or the other")
 		}
-		// Each site needs its own desired state and exit node before a
-		// control plane can run 2 (#1036).
-		if len(c.Sites) > 1 {
-			return errors.New("sites lists 1 site until sites have their own desired state")
+		// Each site is checked as the flat config it would be alone; the
+		// names and the nodes must also keep apart across sites.
+		sites, nodes := map[string]bool{}, map[string]bool{}
+		for _, s := range c.Sites {
+			if s.Name == "" {
+				return errors.New("each site needs a name")
+			}
+			if !sitePattern.MatchString(s.Name) {
+				return fmt.Errorf("site %q must be a lower-case DNS label of up to 32 characters, such as b09", s.Name)
+			}
+			if sites[s.Name] {
+				return fmt.Errorf("duplicate site %s", s.Name)
+			}
+			sites[s.Name] = true
+			for _, n := range s.Nodes {
+				if nodes[n.Name] {
+					return fmt.Errorf("site %s: duplicate node %s", s.Name, n.Name)
+				}
+				nodes[n.Name] = true
+			}
+			if err := c.fold(s).Validate(); err != nil {
+				return fmt.Errorf("site %s: %w", s.Name, err)
+			}
 		}
-		s := c.Sites[0]
-		if s.Name == "" {
-			return errors.New("each site needs a name")
-		}
-		c.Sites, c.Site, c.PublicAddress, c.Nodes, c.Fetch, c.NoGateway, c.ServiceHosts, c.IPv6Prefix = nil, s.Name, s.PublicAddress, s.Nodes, s.Fetch, s.NoGateway, s.ServiceHosts, s.IPv6Prefix
+		return nil
 	}
 	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {
 		return errors.New("public_address must be an IPv4 address")
