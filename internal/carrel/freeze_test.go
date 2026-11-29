@@ -1209,3 +1209,24 @@ func TestDeletingAStaleFrozenRowKeepsTheThawedMachine(t *testing.T) {
 		t.Fatalf("no hint: %s", encoded(r))
 	}
 }
+
+// A thaw is placed only on a node that reports the freeze plugin (#952): the
+// first node here ties on memory and would win, but does not report it.
+func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		v, err := inner(r, target)
+		if r["op"] == "inventory" && target == "carrel02" {
+			v = merge(obj(v), D{"node": "carrel02"})
+		}
+		return v, err
+	}
+	p.Config.Nodes = []NodeConfig{{Name: "carrel02", Target: "carrel02"}, p.Config.Nodes[0]}
+	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
+	m := p.Store.Get("machines", "10100")
+	if m == nil || m["node"] != "carrel01" {
+		t.Fatalf("the thaw was placed on %v", m)
+	}
+}
