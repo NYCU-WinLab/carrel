@@ -793,6 +793,40 @@ func (e *Execution) pluginObjectsFreed(n int, m D, delta D) {
 	}
 }
 
+// quotaSites names the site in a quota_get answer (PLAN 8.4). One site keeps
+// the flat shape plus "site". With several, "quota" stays the tenant totals
+// and "sites" holds, per site, the per-site dimensions with used, limit and
+// remaining.
+func (e *Execution) quotaSites(t D, out D) D {
+	sites := e.P.Sites()
+	if len(sites) == 1 {
+		out["site"] = sites[0].Name
+		return out
+	}
+	per := D{}
+	for _, s := range sites {
+		q := e.Quota(t, s.Name)
+		keep := func(m D) D {
+			r := D{}
+			for k, v := range m {
+				if SiteQuotaDimensions[k] {
+					r[k] = v
+				}
+			}
+			return r
+		}
+		over := []string{}
+		for _, k := range arr(q["over_limit"]) {
+			if SiteQuotaDimensions[str(k)] {
+				over = append(over, str(k))
+			}
+		}
+		per[s.Name] = D{"used": keep(obj(q["used"])), "limit": keep(obj(q["limit"])), "remaining": keep(obj(q["remaining"])), "over_limit": over}
+	}
+	out["sites"] = per
+	return out
+}
+
 // quotaStorage adds to a quota_get answer the storage view of each object
 // kind charged to a measured dimension: the kinds a node reports now, those
 // a node reported before, and the kinds the tenant holds records of. A key the core answers already stays.

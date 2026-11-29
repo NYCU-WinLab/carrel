@@ -33,3 +33,34 @@ func TestSiteQuotaLimits(t *testing.T) {
 		t.Fatalf("the tenant's own quota must not be modified: %v", alice["quota"])
 	}
 }
+
+// quota_get names the site of a one-site platform, and splits the per-site
+// dimensions on a platform with several (#1043).
+func TestQuotaGetReportsUsagePerSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	for i, node := range []string{"carrel01", "carrel03"} {
+		p.Store.Put("machines", 10300+i, 1, D{"vmid": 10300 + i, "name": "m" + str(i), "node": node, "cpu": 2 * (i + 1), "memory_mb": 1024, "disk_gb": 10})
+	}
+	one := member(p, "quota_get", D{})
+	if one["site"] == nil || one["sites"] != nil {
+		t.Fatalf("one site keeps the flat shape plus site: %s", encoded(one))
+	}
+	twoSites(p)
+	r := member(p, "quota_get", D{})
+	sites := obj(r["sites"])
+	if r["site"] != nil || len(sites) != 2 {
+		t.Fatalf("two sites: %s", encoded(r))
+	}
+	for name, want := range map[string]float64{"b09": 2, "gpu": 4} {
+		s := obj(sites[name])
+		if num(obj(s["used"])["vcpu"]) != want || num(obj(s["limit"])["vcpu"]) != num(DefaultQuota["vcpu"]) || num(obj(s["remaining"])["vcpu"]) != num(DefaultQuota["vcpu"])-want {
+			t.Fatalf("%s: %s", name, encoded(s))
+		}
+		if _, shared := obj(s["used"])["public_ports"]; shared {
+			t.Fatalf("a per-tenant dimension is listed under a site: %s", encoded(s))
+		}
+	}
+	if num(obj(obj(r["quota"])["used"])["vcpu"]) != 6 || obj(obj(r["quota"])["used"])["public_ports"] == nil {
+		t.Fatalf("the totals stay: %s", encoded(r["quota"]))
+	}
+}
