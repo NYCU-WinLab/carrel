@@ -20,6 +20,21 @@ import (
 
 const volid = "pbs:backup/vm/10100/2026-11-27T00:00:00Z"
 
+// fileVolid is the backup a storage that keeps files lists.
+const fileVolid = "pbs:backup/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst"
+
+// made is the volume a backup task leaves: a snapshot on a Proxmox Backup
+// Server, a file on any other storage.
+func (n *node) made() string {
+	switch {
+	case n.dumpVolid != "":
+		return n.dumpVolid
+	case n.storeType == "" || n.storeType == "pbs":
+		return volid
+	}
+	return fileVolid
+}
+
 // node is a fake PVE node with one machine, VMID 10100, and a backup storage.
 type node struct {
 	mu sync.Mutex
@@ -35,6 +50,9 @@ type node struct {
 	storeType             string // "pbs" unless set; any other type lists no verification
 	storeContent          string // "backup" unless set
 	storeFails            bool   // the storage configuration answers 500
+	dumpVolid             string // the volume the backup task leaves, whatever the type says
+	dumpEmpty             bool   // the backup is listed with no size
+	protectLoses          bool   // the backup is gone when it is protected, and PVE says done
 	noStore               bool   // the cluster does not have the storage
 	dumpLeavesNothing     bool   // the backup task ends well and the storage lists no backup
 	startDuringDump       bool   // someone starts and stops the machine while it is backed up
@@ -128,7 +146,7 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		upid := n.task("vzdump", n.dumpExit)
 		if (n.dumpExit == "" || n.dumpExit == "OK") && !n.dumpLeavesNothing {
-			n.backups[volid] = &backupEntry{notes: r.Form.Get("notes-template")}
+			n.backups[n.made()] = &backupEntry{notes: r.Form.Get("notes-template")}
 		}
 		if n.startDuringDump {
 			start := fmt.Sprintf("UPID:pve:%08X:%08X:%08X:qmstart:10100:alice@pve:", len(n.tasks)+1, 1, time.Now().Unix())
@@ -173,6 +191,9 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		list := []map[string]any{}
 		for id, b := range n.backups {
 			entry := map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected}
+			if n.dumpEmpty {
+				entry["size"] = 0
+			}
 			// Only a Proxmox Backup Server lists a verification state.
 			if n.storeType == "" || n.storeType == "pbs" {
 				v := n.verification
@@ -187,7 +208,14 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(list)
 	case r.Method == "PUT" && strings.HasPrefix(path, "/nodes/pve/storage/pbs/content/"):
-		b := n.backups[strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")]
+		id := strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")
+		if n.protectLoses {
+			// A storage that keeps files writes the marker with no look at the file.
+			delete(n.backups, id)
+			reply(nil)
+			return
+		}
+		b := n.backups[id]
 		if b == nil {
 			http.NotFound(w, r)
 			return
@@ -540,10 +568,10 @@ func TestFreezeOnAStorageThatVerifiesNothing(t *testing.T) {
 			op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey)
 			res := resultOf(t, op)
 			b, _ := res["backup"].(map[string]any)
-			if op.State != "succeeded" || res["gone"] != true || b["verification"] != "none" || b["volid"] != volid {
+			if op.State != "succeeded" || res["gone"] != true || b["verification"] != "none" || b["volid"] != fileVolid {
 				t.Fatalf("op %+v", op)
 			}
-			if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 {
+			if n.exists || n.backups[fileVolid] == nil || n.backups[fileVolid].protected != 1 {
 				t.Fatalf("node: exists=%v backups=%+v", n.exists, n.backups)
 			}
 			if r, _ := s.runs.load("k1"); r == nil || !r.Unverified {
@@ -572,6 +600,35 @@ func TestAStorageThatVerifiesNothingKeepsTheOtherChecks(t *testing.T) {
 	n.storeType, n.startDuringDump = "dir", true
 	if op := finish(t, s, start(t, s, freezeReq("k3")).IdempotencyKey); op.State != "failed" || !n.exists || len(n.backups) != 0 {
 		t.Fatalf("started: %+v backups %+v", op, n.backups)
+	}
+	// A backup that a prune took before it was protected: PVE protects a file
+	// that is gone and says done.
+	s, n = site(t)
+	n.storeType, n.protectLoses = "dir", true
+	if op := finish(t, s, start(t, s, freezeReq("k4")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "no longer whole") ||
+		!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+		t.Fatalf("lost backup: %+v", op)
+	}
+	// A storage that became a Proxmox Backup Server under the same name after
+	// the freeze began: its backup has no state, and nothing vouches for it.
+	s, n = site(t)
+	n.storeType, n.dumpVolid, n.verification = "dir", volid, "absent"
+	if op := finish(t, s, start(t, s, freezeReq("k5")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "is not a file on the storage") ||
+		!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 || len(n.backups) != 0 {
+		t.Fatalf("storage replaced: %+v backups %+v", op, n.backups)
+	}
+	// A backup with no size, and one a thaw would not find by the machine's VMID.
+	for key, setup := range map[string]func(*node){
+		"k6": func(n *node) { n.dumpEmpty = true },
+		"k7": func(n *node) { n.dumpVolid = strings.Replace(fileVolid, "-10100-", "-10101-", 1) },
+	} {
+		s, n = site(t)
+		n.storeType = "dir"
+		setup(n)
+		if op := finish(t, s, start(t, s, freezeReq(key)).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "no size or no volume") ||
+			!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+			t.Fatalf("%s: %+v", key, op)
+		}
 	}
 }
 

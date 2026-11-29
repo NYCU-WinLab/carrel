@@ -96,7 +96,7 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(c)
 	case r.Method == "POST" && path == "/nodes/pve/qemu":
 		n.restoreForm = r.Form
-		if r.Form.Get("vmid") != "10100" || r.Form.Get("archive") != volid || r.Form.Get("storage") != "tank" {
+		if r.Form.Get("vmid") != "10100" || n.backups[r.Form.Get("archive")] == nil || r.Form.Get("storage") != "tank" {
 			http.Error(w, "bad request", 400)
 			return
 		}
@@ -156,7 +156,7 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && path == content:
 		list := []map[string]any{}
 		for id, b := range n.backups {
-			if v := r.Form.Get("vmid"); v != "" && !strings.Contains(id, "/"+v+"/") {
+			if v := r.Form.Get("vmid"); v != "" && !strings.Contains(id, "/"+v+"/") && !strings.Contains(id, "-"+v+"-") {
 				continue
 			}
 			entry := map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected, "ctime": b.ctime}
@@ -561,10 +561,26 @@ func TestThawFromAStorageThatVerifiesNothing(t *testing.T) {
 	if _, err := s.StartOperation(context.Background(), thawReq("t0")); status.Code(err) != codes.Unavailable || n.called("POST") != 0 {
 		t.Fatalf("an unreadable storage: %v, calls %v", err, n.calls)
 	}
+	// A storage that keeps files lists a file, with no state.
 	n.storeFails, n.storeType = false, "dir"
-	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
-	if op.State != "succeeded" || n.guest == nil || n.restoreForm.Get("archive") != volid {
-		t.Fatalf("op %+v guest %+v", op, n.guest)
+	delete(n.backups, volid)
+	n.backups[fileVolid] = &thawBackup{notes: frozenNote, protected: 1, ctime: time.Now().Unix()}
+	req := thawReq("t1")
+	req.Machine = strings.ReplaceAll(req.Machine, volid, fileVolid)
+	// A backup that carries a state is judged by it whatever the storage says.
+	n.backups[fileVolid].verified = "failed"
+	if _, err := s.StartOperation(context.Background(), req); status.Code(err) != codes.FailedPrecondition || n.called("POST") != 0 {
+		t.Fatalf("a failed backup: %v, calls %v", err, n.calls)
+	}
+	n.backups[fileVolid].verified = ""
+	op := finish(t, s, start(t, s, req).IdempotencyKey)
+	if op.State != "succeeded" || n.guest == nil || n.restoreForm.Get("archive") != fileVolid {
+		t.Fatalf("op %+v guest %+v backups %+v", op, n.guest, n.backups)
+	}
+	// The removal of the file, which carrel asks for once the machine is back.
+	op = finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+fileVolid+`","note":"`+frozenNote+`"}`)).IdempotencyKey)
+	if op.State != "succeeded" || n.backups[fileVolid] != nil {
+		t.Fatalf("delete %+v backups %+v", op, n.backups)
 	}
 }
 

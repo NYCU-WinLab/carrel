@@ -547,6 +547,13 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 		s.abort(ctx, r, "the backup is not on the storage; the machine is unchanged")
 		return false
 	}
+	// The run skips the wait because the storage kept files when it began. A
+	// backup that is no file says the storage is another one now, such as a
+	// Proxmox Backup Server under the same name: nothing vouches for it.
+	if r.Unverified && !fileBackup(b.Volid) {
+		s.abort(ctx, r, "the backup "+b.Volid+" is not a file on the storage, so the storage is not what it was when the freeze began; the machine is unchanged")
+		return false
+	}
 	overdue := s.now().Unix() >= r.VerifyBy
 	if !r.Unverified {
 		switch b.Verification.State {
@@ -585,7 +592,9 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 			return false
 		}
 	}
-	if b.Size <= 0 || !backupVolume.MatchString(b.Volid) {
+	// A thaw and a delete find the backup by the machine's VMID in its volume:
+	// one they would refuse must not be the machine's only copy.
+	if b.Size <= 0 || !backupVolume.MatchString(b.Volid) || volidVMID(b.Volid) != r.VMID {
 		s.abort(ctx, r, "the backup has no size or no volume the plugin knows; the machine is unchanged")
 		return false
 	}
@@ -611,6 +620,18 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 			return false
 		} else if !same {
 			s.abort(ctx, r, changed)
+			return false
+		}
+		// The backup too: it was unprotected until a moment ago, and a prune
+		// may have taken it. A storage that keeps files protects a backup by
+		// a marker beside it, and writes one for a file that is gone.
+		b, err := s.pve.backupVolid(ctx, r.Storage, r.VMID, r.Volid)
+		if err != nil {
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
+		}
+		if b == nil || b.Size <= 0 || b.Protected == 0 || !s.ownBackup(b, r.Note) {
+			s.abort(ctx, r, "the backup "+r.Volid+" is no longer whole and protected on the storage; the machine is unchanged")
 			return false
 		}
 		var api *apiError

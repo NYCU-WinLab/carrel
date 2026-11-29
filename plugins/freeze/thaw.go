@@ -171,6 +171,13 @@ func (s *server) parseDelete(req *pluginpb.StartRequest) (*run, error) {
 // vzdump-lxc-10100-2026_11_27-00_00_00.tar.zst.
 var dumpFile = regexp.MustCompile(`^vzdump-(?:qemu|lxc)-([0-9]+)-`)
 
+// fileBackup reports a backup that is a file on its storage, as every
+// storage but a Proxmox Backup Server keeps one.
+func fileBackup(volid string) bool {
+	_, name, ok := strings.Cut(volid, ":backup/")
+	return ok && dumpFile.MatchString(name)
+}
+
 // volidVMID is the VMID in a backup volume, such as 10100 in
 // pbs:backup/vm/10100/2026-11-27T00:00:00Z or in
 // local:backup/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst, or 0.
@@ -247,7 +254,8 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 			r.Done, r.State, r.Result = true, "succeeded", thawResult(r, nil)
 		case state != guestWhole && b == nil:
 			return nil, refuse(codes.FailedPrecondition, "the backup %s is not on the storage", r.Volid)
-		case state != guestWhole && verifies && b.Verification.State != "ok":
+		case state != guestWhole && (verifies || b.Verification.State != "") && b.Verification.State != "ok":
+			// A backup that carries a state is judged by it on any storage.
 			return nil, refuse(codes.FailedPrecondition, "the backup %s is not verified", r.Volid)
 		}
 	} else if state == guestForeign || state == guestWhole {
