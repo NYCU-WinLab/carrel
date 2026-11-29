@@ -139,6 +139,7 @@ def reconcile_writes(monkeypatch, tmp_path, first):
     )
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: "clsact")
     monkeypatch.setattr(module, "api", lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "pool_adopt", list)
     monkeypatch.setattr(
         module, "topology_read", lambda: ([{"vnet": "t003", "zone": "tenants"}], {"t003": [{}]})
     )

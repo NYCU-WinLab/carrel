@@ -2106,6 +2106,7 @@ def test_a_failed_reconcile_keeps_the_pending_marker_and_a_good_one_clears_it(mo
     monkeypatch.setattr(module, "site_ipv6", lambda: None)
     monkeypatch.setattr(module, "V6_OWNED", tmp_path / "ipv6-prefixes.json")
     monkeypatch.setattr(module, "run", lambda *a, **k: "")
+    monkeypatch.setattr(module, "pool_adopt", list)
 
     def boom(*a, **k):
         raise RuntimeError("mid-way")
@@ -2147,6 +2148,7 @@ def _stub_reconcile(module, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "site_ipv6", lambda: None)
     monkeypatch.setattr(module, "V6_OWNED", tmp_path / "ipv6-prefixes.json")
     monkeypatch.setattr(module, "run", lambda *a, **k: "")
+    monkeypatch.setattr(module, "pool_adopt", list)
     for name in ("vpn", "ipv6", "guest_sets_prune"):
         monkeypatch.setattr(module, name, lambda *a, **k: {})
     monkeypatch.setattr(module, "private_dhcp", lambda *a, **k: None)
@@ -2778,3 +2780,44 @@ def test_pool_add_refuses_non_tenant_vmid(monkeypatch, vmid):
     with pytest.raises(ValueError):
         module.pool_add(vmid)
     assert commands == []
+
+
+def adopt_agent(monkeypatch, guests, members):
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], members)
+    monkeypatch.setattr(module, "pve_get", lambda resource, **p: guests[resource.rsplit("/", 1)[1]])
+    return module, commands
+
+
+ADOPT_GUESTS = {
+    "qemu": [
+        {"vmid": 10100, "tags": "carrel;tenant-1"},
+        {"vmid": 10101, "tags": "carrel;tenant-1"},
+        {"vmid": 10102, "tags": "other"},
+        {"vmid": 10103},
+        {"vmid": 10104, "tags": "carrel"},
+    ],
+    "lxc": [
+        {"vmid": 100, "tags": "carrel;tenant-1"},
+        {"vmid": 101},
+        {"vmid": 10200, "tags": "tenant-2;carrel"},
+    ],
+}
+
+
+def test_pool_adopt_adds_only_tagged_unpooled_tenant_guests(monkeypatch):
+    module, commands = adopt_agent(monkeypatch, ADOPT_GUESTS, [{"vmid": 10101}])
+    assert module.pool_adopt() == [10100, 10200]
+    sets = [c for c in commands if c[:2] == ["pvesh", "set"]]
+    assert sets == [
+        ["pvesh", "set", "/pools/carrel-tenants", "--vms", "10100"],
+        ["pvesh", "set", "/pools/carrel-tenants", "--vms", "10200"],
+    ]
+    assert not any(c[0] == "pvesh" and c[1] in ("delete", "create") for c in commands)
+
+
+def test_pool_adopt_second_run_changes_nothing(monkeypatch):
+    module, commands = adopt_agent(
+        monkeypatch, ADOPT_GUESTS, [{"vmid": 10100}, {"vmid": 10101}, {"vmid": 10200}]
+    )
+    assert module.pool_adopt() == []
+    assert not [c for c in commands if c[:2] == ["pvesh", "set"]]

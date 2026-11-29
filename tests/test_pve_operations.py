@@ -215,6 +215,7 @@ def test_no_machine_is_created_with_the_balloon_device_off():
 
 def test_topology_observes_missing_subnets(tmp_path, monkeypatch):
     module = script("node-agent.py")
+    monkeypatch.setattr(module, "pool_adopt", list)
 
     def local(path):
         path = Path(path)
@@ -443,6 +444,7 @@ def test_reconcile_stores_its_revision_and_a_boot_replay_restores_only_this_node
     """Issue #603: the state is kept with its revision, and the boot unit puts
     back only what lives in /run, never the cluster-wide SDN or firewalls."""
     module = script("node-agent.py")
+    monkeypatch.setattr(module, "pool_adopt", list)
 
     def local(path):
         path = Path(path)

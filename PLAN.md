@@ -1006,6 +1006,8 @@ after their own timeout).
 
 ## 7. Machines
 
+Tenant machines live in the PVE pool `carrel-tenants`; each node adds its guests tagged `carrel` and `tenant-N` (VMID 10100 to 35499) to it during reconcile and never removes one.
+
 ### 7.1 Images
 
 Only LTS or stable releases still under vendor security support, at most 3 per distribution, the

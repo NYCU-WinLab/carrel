@@ -491,6 +491,30 @@ def pool_add(vmid):
     return True
 
 
+def pool_adopt():
+    """Add this node's existing tenant guests to the pool. Idempotent, add-only.
+
+    A tenant guest is one tagged `carrel` and `tenant-N` whose VMID is in the
+    tenant range. Infra guests (CT 100 and 101) and untagged guests never match.
+    """
+    ensure_pool()
+    pool = json.loads(run("pvesh", "get", f"/pools/{TENANT_POOL}", "--output-format", "json") or "{}")
+    pooled = {m.get("vmid") for m in pool.get("members", [])}
+    moved = []
+    for kind in ("qemu", "lxc"):
+        for g in pve_get(f"/nodes/{NODE}/{kind}"):
+            vmid = g.get("vmid")
+            tags = str(g.get("tags", "")).split(";")
+            if type(vmid) is not int or vmid not in TENANT_VMIDS or vmid in pooled:
+                continue
+            if "carrel" not in tags or not any(re.fullmatch(r"tenant-\d+", t) for t in tags):
+                continue
+            if pool_add(vmid):
+                print(f"pool: added {kind} {vmid} to {TENANT_POOL}", file=sys.stderr)
+                moved.append(vmid)
+    return moved
+
+
 def write(path, data, mode=0o640):
     p = Path(path)
     if p.exists() and p.read_text() == data:
@@ -1487,6 +1511,7 @@ def reconcile(state, first=True, revision=None):
     # From here on, node files change. Until desired.json is saved, a boot
     # replay would bring back older state, so it stays out (see replay).
     write(PENDING, "")
+    pool_adopt()
     for t in state["tenants"]:
         n, vnet = tenant_config(t)
         if ensure(
