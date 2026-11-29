@@ -177,12 +177,27 @@ func slicesIndex(list []string, v string) int {
 }
 
 // frozenSite is the site a frozen machine thaws on: the site it froze on,
-// or, for a row from before rows named it, the site of its last node.
+// or, for a row from before rows named it, the site of its last node. A node
+// no site lists is refused, as a gone site is: with two or more sites a guess
+// could act on the wrong site's storage. A row with neither site nor node
+// falls back to the only site, and only when exactly one is configured.
 func (p *Platform) frozenSite(f D) site {
 	if name := str(f["site"]); name != "" {
 		return p.savedSite(name)
 	}
-	return p.siteOf(f)
+	if node := str(f["node"]); node != "" {
+		for _, s := range p.Sites() {
+			if s.has(node) {
+				return s
+			}
+		}
+		fail("conflict", "Node "+node+" is no longer configured", D{"node": node})
+	}
+	if sites := p.Sites(); len(sites) == 1 {
+		return sites[0]
+	}
+	fail("conflict", "The frozen record names neither a site nor a node", D{})
+	return site{}
 }
 
 // savedSite is the site a record names. A name the configuration no longer

@@ -185,17 +185,18 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 	if len(e.ports(integer(t["n"])))+integer(delta["public_ports"]) > 10 {
 		fail("quota_exceeded", "Public port block is full", D{"dimension": "public_ports"})
 	}
-	before, after := e.Quota(t), e.Quota(t, delta)
 	admission := D{"accepted": true, "reserved": false, "reason": "no_compute_or_storage_growth"}
 	// A named site is checked even when no machine is placed on it.
-	siteName := ""
+	siteName, s := "", site{}
 	if len(machines) > 0 || a["site"] != nil {
-		s := e.siteFor(t, a)
+		s = e.siteFor(t, a)
 		siteName = s.Name
-		if len(machines) > 0 {
-			// A deployment's new machines share one node, so their connections stay local.
-			e.placement, admission = e.Place(s, num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
-		}
+	}
+	// The new machines are admitted against their site's limits.
+	before, after := e.Quota(t, siteName), e.Quota(t, siteName, delta)
+	if len(machines) > 0 {
+		// A deployment's new machines share one node, so their connections stay local.
+		e.placement, admission = e.Place(s, num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
 	}
 	planned, requirements := []D{}, accessRequirements
 	for _, m := range machines {
@@ -409,7 +410,7 @@ func (e *Execution) DeploymentApply(t, a, w D) D {
 		e.Call(D{"op": "action", "action": "nic_attach", "machine": m, "index": nic["index"], "serial": network["serial"], "nic": nic})
 		e.NICReadiness(m, nic)
 	}
-	return D{"deployment": deployment, "quota_after": e.Quota(t)}
+	return D{"deployment": deployment, "quota_after": e.Quota(t, "")}
 }
 func (e *Execution) PublishDeployment(t, a, w D) {
 	deployment := obj(e.Op["deployment"])

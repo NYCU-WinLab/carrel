@@ -31,7 +31,7 @@ func (e *Execution) FileRequest(k requestKind, a, w, t D) D {
 	answer := func(r D) D {
 		out := D{"request": without(r, "fingerprint", "idempotency_key")}
 		if k.quotaAfter {
-			out["quota_after"] = e.Quota(t)
+			out["quota_after"] = e.Quota(t, "")
 		}
 		return out
 	}

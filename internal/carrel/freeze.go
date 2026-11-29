@@ -99,7 +99,7 @@ func (tx *Execution) reserveFrozen(op string, n int, m D) {
 	if tx.S.Get(freezeReservations, op) != nil {
 		return
 	}
-	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"])})
+	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"]), "site": tx.P.siteOf(m).Name})
 }
 
 // releaseFrozen drops the reservation of freeze operation op, if any.
@@ -113,11 +113,26 @@ func (tx *Execution) releaseFrozen(op string) {
 // pruned or whose machine was deleted has no owner left to release it, so it
 // holds nothing (PruneOperations removes the row).
 func (e *Execution) reservedDisks(excludeOp string, tenant ...int) float64 {
+	return e.reservedDisksAt(excludeOp, "", tenant...)
+}
+
+// reservedDisksAt is reservedDisks for one site; the empty site is all of
+// them. A reservation from before rows named a site reads as the site of
+// its machine.
+func (e *Execution) reservedDisksAt(excludeOp, site string, tenant ...int) float64 {
 	sum := 0.0
 	for _, r := range e.S.Objects(freezeReservations, tenant...) {
-		if str(r["op"]) != excludeOp && e.S.Get("operations", str(r["op"])) != nil && e.S.Get("machines", str(r["vmid"])) != nil {
-			sum += num(r["disk_gb"])
+		if str(r["op"]) == excludeOp {
+			continue
 		}
+		m := e.S.Get("machines", str(r["vmid"]))
+		if e.S.Get("operations", str(r["op"])) == nil || m == nil {
+			continue
+		}
+		if site != "" && or(str(r["site"]), e.P.siteOf(m).Name) != site {
+			continue
+		}
+		sum += num(r["disk_gb"])
 	}
 	return sum
 }
@@ -241,10 +256,10 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	}
 	delta := freezeDelta(m)
 	if !resumed && !pending {
-		e.Quota(t, delta)
+		e.Quota(t, e.P.siteOf(m).Name, delta)
 	}
 	if dry {
-		return D{"machine": D{"name": m["name"], "state": "frozen_planned"}, "dry_run": true, "quota_after": e.Quota(t, delta), "requirements": []string{"machine_stopped"}, "ready_to_apply": true}
+		return D{"machine": D{"name": m["name"], "state": "frozen_planned"}, "dry_run": true, "quota_after": e.Quota(t, e.P.siteOf(m).Name, delta), "requirements": []string{"machine_stopped"}, "ready_to_apply": true}
 	}
 	if e.Op == nil {
 		fail("internal", "A freeze runs as an operation")
@@ -261,14 +276,14 @@ func (e *Execution) FreezeMachine(a, t D) D {
 		e.Transaction(func(tx *Execution) {
 			if !pending {
 				tx.refuseFrozenTotal(m)
-				tx.Quota(t, delta)
+				tx.Quota(t, tx.P.siteOf(m).Name, delta)
 			}
 			tx.reserveFrozen(str(tx.Op["id"]), n, m)
 		})
 	}
 	e.Op["freeze"] = D{"vmid": m["vmid"], "freeze_id": e.Op["id"], "resumed": resumed}
 	e.P.Operations.Save(e.Op)
-	return D{"machine": D{"name": m["name"], "state": "freezing"}, "dry_run": false, "quota_after": e.Quota(t, delta)}
+	return D{"machine": D{"name": m["name"], "state": "freezing"}, "dry_run": false, "quota_after": e.Quota(t, e.P.siteOf(m).Name, delta)}
 }
 
 // freezeChecks is what a machine must satisfy to be backed up and removed;
@@ -506,7 +521,7 @@ func (e *Execution) FinishFreeze(t D) D {
 	if m == nil {
 		if committed {
 			e.Transaction(func(tx *Execution) { tx.releaseFrozen(str(e.Op["id"])) })
-			return D{"machine": e.PublicFrozen(frozenRow(e.S, plan["vmid"])), "dry_run": false, "quota_after": e.Quota(t)}
+			return D{"machine": e.PublicFrozen(frozenRow(e.S, plan["vmid"])), "dry_run": false, "quota_after": e.Quota(t, "")}
 		}
 		fail("not_found", "The machine was deleted while freezing")
 	}
@@ -554,7 +569,7 @@ func (e *Execution) FinishFreeze(t D) D {
 		}
 		fail("internal", "The machine was frozen, but the follow-up reconcile hit an internal error; the next reconcile pass will catch up", D{"recovery": "contact_administrator"})
 	}
-	return D{"machine": e.PublicFrozen(frozenRow(e.S, m["vmid"])), "dry_run": false, "quota_after": e.Quota(t)}
+	return D{"machine": e.PublicFrozen(frozenRow(e.S, m["vmid"])), "dry_run": false, "quota_after": e.Quota(t, "")}
 }
 
 // withFrozenDomains returns the desired domains plus those of frozen machines
@@ -630,7 +645,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		fail("not_found", "No frozen machine of this name in this tenant")
 	}
-	after := e.Quota(t, thawDelta(f))
+	after := e.Quota(t, e.P.frozenSite(f).Name, thawDelta(f))
 	var node nodeRef
 	var admission D
 	if name := str(f["thaw_node"]); name != "" {
@@ -783,7 +798,7 @@ func (e *Execution) FinishThaw(t D) D {
 		e.Put("machines", m["vmid"], n, m)
 	}
 	e.Reconcile()
-	return D{"machine": e.PublicMachine(m, e.ports(n)), "dry_run": false, "quota_after": e.Quota(t)}
+	return D{"machine": e.PublicMachine(m, e.ports(n)), "dry_run": false, "quota_after": e.Quota(t, "")}
 }
 
 // DeleteFrozen removes a frozen machine and its backup.
@@ -800,7 +815,7 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		if !dry {
 			e.Transaction(func(tx *Execution) { removeFrozen(tx.S, f["vmid"]) })
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t), "thawed": D{"name": live["name"], "state": str(live["state"])},
+		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "thawed": D{"name": live["name"], "state": str(live["state"])},
 			"hint": "The machine is already thawed, so only its stale frozen record was removed. Use machine_delete to remove the machine."}
 	}
 	delta := D{"ips": -1, "frozen_gb": -num(f["disk_gb"]), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
@@ -828,9 +843,9 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		})
 		e.Reconcile()
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, e.P.frozenSite(f).Name, delta)
 	}
 	r := D{"dry_run": dry, "quota_after": q}
 	if !dry {

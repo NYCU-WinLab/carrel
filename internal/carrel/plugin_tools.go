@@ -519,15 +519,15 @@ func (e *Execution) pluginInline(pt *pluginTool, a, w, t D) D {
 				object["state"], view = row.State, pluginObjectView(*row)
 			}
 			if dry {
-				before = e.Quota(t)
+				before = e.Quota(t, "")
 				planned["quota_after"] = before
 			}
 			switch {
 			case charge != nil:
 				object["charge"] = charge
-				planned["quota_after"] = e.Quota(t, e.pluginDelta(n, charge))
+				planned["quota_after"] = e.Quota(t, "", e.pluginDelta(n, charge))
 			case dry && op.ObjectEffect == "delete":
-				planned["quota_after"] = e.Quota(t, e.pluginFreed(n, []pluginObject{*row}))
+				planned["quota_after"] = e.Quota(t, "", e.pluginFreed(n, []pluginObject{*row}))
 			}
 			planned["object"], planned[op.ObjectKind] = object, view
 		}
@@ -889,7 +889,7 @@ func (e *Execution) FinishPlugin() D {
 			r[kind+"_storage"] = s
 		}
 		if before := obj(plug["quota_before"]); len(before) > 0 {
-			r = mutationResult(before, merge(r, D{"quota_after": e.Quota(t)}), false)
+			r = mutationResult(before, merge(r, D{"quota_after": e.Quota(t, "")}), false)
 		}
 	}
 	return r

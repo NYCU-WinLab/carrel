@@ -41,7 +41,7 @@ func (e *Execution) PowerMachine(m, a, t D) D {
 		refuseUnnormalizedImport(m)
 	}
 	if boolean(a["dry_run"]) {
-		return D{"dry_run": true, "quota_after": e.Quota(t)}
+		return D{"dry_run": true, "quota_after": e.Quota(t, "")}
 	}
 	// Persist the old boot before sending the mutation. An adapter receipt can be
 	// replayed after a restart, but the new report must not become its own baseline.
@@ -103,7 +103,7 @@ func (e *Execution) PowerMachine(m, a, t D) D {
 	// The owner decides now: a platform start must not undo this.
 	e.platformForget(m["vmid"])
 	e.P.invalidateInventory()
-	r := D{"action": action, "changed": boolean(result["changed"]), "resource_changes": boolean(result["changed"]), "machine": e.PublicMachine(m, e.ports(integer(t["n"]))), "quota_after": e.Quota(t)}
+	r := D{"action": action, "changed": boolean(result["changed"]), "resource_changes": boolean(result["changed"]), "machine": e.PublicMachine(m, e.ports(integer(t["n"]))), "quota_after": e.Quota(t, "")}
 	if state == "paused" {
 		r["pause"] = D{"mode": "memory", "survives_host_restart": false}
 	}

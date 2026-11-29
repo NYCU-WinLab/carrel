@@ -24,7 +24,7 @@ func (e *Execution) PublicStatus() D {
 	tenants := []D{}
 	others := D{"tenants": 0, "machines": 0.0, "vcpu": 0.0, "memory_gib": 0.0, "disk_gib": 0.0}
 	for _, t := range e.S.Tenants() {
-		u := e.Usage(t)
+		u := e.Usage(t, "")
 		if num(u["machines"]) == 0 {
 			continue
 		}

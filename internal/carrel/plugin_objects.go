@@ -402,7 +402,7 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 		}
 		e.refuseVMIDOnAnotherSite(id, integer(m["vmid"]), e.P.siteOf(m).Name)
 		charge := pluginCharge(k, m)
-		q := e.Quota(t, e.pluginDelta(integer(t["n"]), charge))
+		q := e.Quota(t, "", e.pluginDelta(integer(t["n"]), charge))
 		// A measured dimension holds nothing new yet, so there is no size to
 		// check: a tenant already over its limit gets no more.
 		measured, _ := e.measuredNow(integer(t["n"]))
@@ -452,7 +452,7 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 	if plug["quota_before"] == nil {
 		// The quota before the first run changed anything: the result's
 		// delta is counted from it, as a core action's is.
-		plug["quota_before"] = e.Quota(t)
+		plug["quota_before"] = e.Quota(t, "")
 	}
 	switch {
 	case op.ObjectEffect == "create" && row == nil:
@@ -610,17 +610,32 @@ func (e *Execution) refusePluginHeld(n int, vmid any, action, verb string) {
 	fail("conflict", fmt.Sprintf("Delete the machine's %s %s first; %s cannot keep it", held[0]["kind"], held[0]["name"], verb), details)
 }
 
-// pluginUsage adds what a tenant's plugin objects charge to used.
-func (e *Execution) pluginUsage(n int, used D) {
+// pluginUsage adds what a tenant's plugin objects charge to used. For a site,
+// the per-site dimensions take only the objects on that site.
+func (e *Execution) pluginUsage(n int, site string, used D) {
 	for name := range e.pluginDims() {
 		if used[name] == nil {
 			used[name] = 0
 		}
 	}
 	measured, held := e.measuredNow(n)
+	if site != "" {
+		measured, held = map[string]bool{}, 0
+		if h, ok := e.heldSample(n, site); ok {
+			held = h
+			for name, q := range e.pluginDims() {
+				if q.Measured {
+					measured[name] = true
+				}
+			}
+		}
+	}
 	holders := map[string]bool{}
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows, n) {
 		for d, v := range o.Charge {
+			if site != "" && SiteQuotaDimensions[d] && recordSite(o, e.P.home().Name) != site {
+				continue
+			}
 			if measured[d] {
 				holders[d] = true
 				continue

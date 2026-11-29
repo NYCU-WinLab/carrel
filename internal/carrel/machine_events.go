@@ -61,7 +61,7 @@ func (e *Execution) emitQuotaWarnings(n int) {
 		return
 	}
 	var q D
-	if attempt(func() { q = e.Quota(t) }) != nil {
+	if attempt(func() { q = e.Quota(t, "") }) != nil {
 		return
 	}
 	used, limit := obj(q["used"]), obj(q["limit"])

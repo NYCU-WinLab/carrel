@@ -117,8 +117,8 @@ func snapshotScenario(g *goldenRun, fb *flakyBackend, b *fakeBackend) {
 		call(step, "usage_report", D{}, admin)
 		e := g.p.execution(context.Background())
 		g.lines = append(g.lines, step+" capacity-fresh "+normalize(encoded(e.Capacity(nil, false))))
-		g.lines = append(g.lines, step+" usage1 "+normalize(encoded(e.Usage(g.p.Store.TenantN(1)))))
-		g.lines = append(g.lines, step+" usage2 "+normalize(encoded(e.Usage(g.p.Store.TenantN(2)))))
+		g.lines = append(g.lines, step+" usage1 "+normalize(encoded(e.Usage(g.p.Store.TenantN(1), ""))))
+		g.lines = append(g.lines, step+" usage2 "+normalize(encoded(e.Usage(g.p.Store.TenantN(2), ""))))
 	}
 
 	call("s", "ssh_key_add", D{"key": key}, alice)
@@ -318,7 +318,7 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 			}
 		}
 		for _, n := range []int{1, 2} {
-			lines = append(lines, fmt.Sprintf("%s usage%d %s", step, n, normalize(encoded(e.Usage(p.Store.TenantN(n))))))
+			lines = append(lines, fmt.Sprintf("%s usage%d %s", step, n, normalize(encoded(e.Usage(p.Store.TenantN(n), "")))))
 		}
 	}
 	record("n")

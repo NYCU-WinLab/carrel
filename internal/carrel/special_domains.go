@@ -370,7 +370,7 @@ func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 		tx.Put("domain_grants", g.ID, n, g)
 		r["grant"] = g.ID
 	})
-	return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t)}
+	return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t, "")}
 }
 
 // EnsureGrantCertificate issues or renews the grant's certificate. A first
