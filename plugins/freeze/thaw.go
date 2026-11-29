@@ -430,21 +430,22 @@ func (s *server) followDiscard(ctx context.Context, r *run) bool {
 
 // followRemove removes the backup of a frozen-delete; a backup that stays fails it.
 func (s *server) followRemove(ctx context.Context, r *run) bool {
-	b, err := s.pve.backupVolid(ctx, r.Storage, volidVMID(r.Volid), r.Volid)
-	if err != nil {
-		slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
-		return false
-	}
-	if b != nil && !s.ownBackup(b, r.Note) {
-		s.fail(r, "the backup "+r.Volid+" is not the backup of a frozen machine")
-		return false
-	}
-	var left *backup
-	var cause string
-	if b != nil {
-		if err := s.pve.removeBackup(ctx, r.Storage, b); err != nil {
-			left, cause = b, err.Error()
+	var b *backup
+	if r.UPID == "" {
+		var err error
+		b, err = s.pve.backupVolid(ctx, r.Storage, volidVMID(r.Volid), r.Volid)
+		if err != nil {
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
 		}
+		if b != nil && !s.ownBackup(b, r.Note) {
+			s.fail(r, "the backup "+r.Volid+" is not the backup of a frozen machine")
+			return false
+		}
+	}
+	ended, left, cause := s.removeStep(ctx, r, b)
+	if !ended {
+		return false
 	}
 	if r.Operation == "thaw" {
 		r.Done, r.State, r.Result = true, "succeeded", thawResult(r, left)
@@ -460,6 +461,81 @@ func (s *server) followRemove(ctx context.Context, r *run) bool {
 	res, _ := json.Marshal(map[string]any{"deleted": true, "volid": r.Volid})
 	r.Done, r.State, r.Result = true, "succeeded", string(res)
 	return false
+}
+
+// removeStep moves the removal of a backup one step, and never waits: PVE
+// removes a backup in a task, which the run keeps in r.UPID and follows across
+// calls. With no task followed yet it starts the removal of b, the backup as
+// just looked up (nil: it is gone). ended is false while the removal goes on:
+// the task runs, its state cannot be read, or the request went unanswered and
+// the next look sees whether the backup is still there. Once ended, kept is
+// the backup when it stayed on the storage, and cause says why.
+func (s *server) removeStep(ctx context.Context, r *run, b *backup) (ended bool, kept *backup, cause string) {
+	if r.UPID != "" {
+		known, kept, cause := s.removalEnd(ctx, r.UPID, r.Storage, r.Volid, r.Unprotected)
+		if known {
+			r.UPID = ""
+		}
+		return known, kept, cause
+	}
+	if b == nil {
+		return true, nil, ""
+	}
+	// Kept across a request sent again, which finds the protection lifted.
+	r.Unprotected = r.Unprotected || b.Protected != 0
+	id, err := s.pve.startRemoval(ctx, r.Storage, b)
+	var api *apiError
+	switch {
+	case errors.As(err, &api):
+		// PVE refused: no task runs, the backup stays.
+		s.reprotect(ctx, r.Storage, b, r.Unprotected)
+		return true, b, err.Error()
+	case err != nil:
+		slog.Warn("freeze_removal_unanswered", "key", r.Key, "volid", b.Volid, "error", err)
+		return false, nil, ""
+	case id == "":
+		return true, nil, ""
+	}
+	r.UPID, r.Volid = id, b.Volid
+	return false, nil, ""
+}
+
+// removalEnd looks once at the removal task id of the backup volid. known is
+// false while the task runs or its state or the storage cannot be read. Once
+// the task has ended, kept is the backup when it is still on the storage, with
+// its protection put back if the removal lifted it, and cause says why.
+func (s *server) removalEnd(ctx context.Context, id, storage, volid string, unprotected bool) (known bool, kept *backup, cause string) {
+	ended, exit, err := s.pve.taskStatus(ctx, id)
+	if err != nil || !ended {
+		return false, nil, ""
+	}
+	b, err := s.pve.backupVolid(ctx, storage, volidVMID(volid), volid)
+	if err != nil {
+		slog.Warn("freeze_backup_unreadable", "volid", volid, "error", err)
+		return false, nil, ""
+	}
+	if b == nil {
+		return true, nil, ""
+	}
+	cause = "PVE's removal task failed: " + exit
+	if exit == "OK" {
+		cause = "PVE's removal task ended but the backup is still there"
+	}
+	s.reprotect(ctx, storage, b, unprotected)
+	return true, b, cause
+}
+
+// reprotect puts back the protection a removal that failed lifted, so a
+// prune job still skips the backup that stays.
+func (s *server) reprotect(ctx context.Context, storage string, b *backup, unprotected bool) {
+	if !unprotected {
+		return
+	}
+	if err := s.pve.protect(ctx, storage, b.Volid, true); err != nil {
+		slog.Warn("freeze_reprotect_failed", "volid", b.Volid, "error", err)
+		return
+	}
+	b.Protected = 1
 }
 
 // sweep lists the freeze backups no record names and, with older_than,
@@ -483,7 +559,7 @@ func (s *server) sweep(ctx context.Context, req *pluginpb.StartRequest) (*plugin
 	for _, k := range p.KeepKeys {
 		keep = append(keep, s.notePrefix()+k)
 	}
-	orphans, removed, failed := []string{}, []string{}, []string{}
+	orphans, removed, failed, pending := []string{}, []string{}, []string{}, []string{}
 	for i := range list {
 		b := &list[i]
 		notes := strings.TrimSpace(b.Notes)
@@ -495,14 +571,30 @@ func (s *server) sweep(ctx context.Context, req *pluginpb.StartRequest) (*plugin
 		orphans = append(orphans, b.Volid)
 		// Only a backup whose age is known goes.
 		if p.OlderThan > 0 && !req.DryRun && b.CTime > 0 && b.CTime < s.now().Unix()-p.OlderThan {
-			if err := s.pve.removeBackup(ctx, s.storage, b); err != nil {
+			id, err := s.pve.startRemoval(ctx, s.storage, b)
+			if err != nil {
+				s.reprotect(ctx, s.storage, b, b.Protected != 0)
 				failed = append(failed, b.Volid)
-			} else {
+				continue
+			}
+			if id == "" {
+				removed = append(removed, b.Volid)
+				continue
+			}
+			// One look at the removal task, never a wait: a removal still
+			// running is pending, and the next sweep sees whether it stayed.
+			known, kept, _ := s.removalEnd(ctx, id, s.storage, b.Volid, b.Protected != 0)
+			switch {
+			case !known:
+				pending = append(pending, b.Volid)
+			case kept != nil:
+				failed = append(failed, b.Volid)
+			default:
 				removed = append(removed, b.Volid)
 			}
 		}
 	}
-	res, _ := json.Marshal(map[string]any{"orphans": orphans, "removed": removed, "failed": failed})
+	res, _ := json.Marshal(map[string]any{"orphans": orphans, "removed": removed, "failed": failed, "pending": pending})
 	op := done(req.IdempotencyKey, "succeeded")
 	op.Result = string(res)
 	return op, nil

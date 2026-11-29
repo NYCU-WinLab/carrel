@@ -57,6 +57,12 @@ type node struct {
 	dumpLeavesNothing     bool   // the backup task ends well and the storage lists no backup
 	startDuringDump       bool   // someone starts and stops the machine while it is backed up
 	loseDumpAnswer        bool   // do the work, answer 504
+	// imgdelTask: a backup is removed in an imgdel task, which runs for
+	// imgdelPolls looks at its state and ends with imgdelExit ("OK" unless set).
+	imgdelTask  bool
+	imgdelPolls int
+	imgdelExit  string
+	imgdelOf    string // the backup the running imgdel task removes
 	// what happened
 	calls   []string
 	destroy url.Values // the query of the last guest removal
@@ -166,6 +172,14 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && strings.HasSuffix(path, "/status") && strings.HasPrefix(path, "/nodes/pve/tasks/"):
 		for _, t := range n.tasks {
 			if strings.HasSuffix(strings.TrimSuffix(path, "/status"), t.upid) {
+				if t.typ == "imgdel" && n.imgdelPolls > 0 {
+					n.imgdelPolls--
+					reply(map[string]any{"status": "running"})
+					return
+				}
+				if t.typ == "imgdel" && t.exit == "OK" {
+					delete(n.backups, n.imgdelOf)
+				}
 				reply(map[string]any{"status": "stopped", "exitstatus": t.exit})
 				return
 			}
@@ -226,6 +240,11 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")
 		if b := n.backups[id]; b == nil || b.protected != 0 {
 			http.Error(w, "protected", 400)
+			return
+		}
+		if n.imgdelTask {
+			n.imgdelOf = id
+			reply(n.task("imgdel", n.imgdelExit))
 			return
 		}
 		delete(n.backups, id)
@@ -655,5 +674,55 @@ func TestAPBSBackupWithNoStateStillWaits(t *testing.T) {
 	s.now = func() time.Time { return time.Now().Add(s.verifyWait + time.Second) }
 	if op := get(t, s, "k1"); op.State != "failed" || !strings.Contains(op.Error, "not verified in time") || !n.exists {
 		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestAFailedFreezeFollowsTheRemovalTaskOfItsBackup(t *testing.T) {
+	s, n := site(t)
+	n.verification, n.imgdelTask, n.imgdelPolls = "failed", true, 3
+	key := start(t, s, freezeReq("k1")).IdempotencyKey
+	var op *pluginpb.Operation
+	for i := 0; i < 3; i++ {
+		op = get(t, s, key)
+	}
+	// The removal task still runs: the run stays open and the backup is there.
+	if op.Done || op.State != "running" || op.Message != "remove" || len(n.backups) != 1 {
+		t.Fatalf("op %+v backups %+v", op, n.backups)
+	}
+	op = finish(t, s, key)
+	if op.State != "failed" || !strings.Contains(op.Error, "verification") || strings.Contains(op.Error, "could not be removed") ||
+		!strings.Contains(op.Error, "the backup was removed") || len(n.backups) != 0 {
+		t.Fatalf("op %+v backups %+v", op, n.backups)
+	}
+	if n.called("DELETE /nodes/pve/storage") != 1 {
+		t.Fatalf("calls %v", n.calls)
+	}
+}
+
+func TestAFailedFreezeReportsABackupWhoseRemovalTaskFailed(t *testing.T) {
+	s, n := site(t)
+	n.verification, n.imgdelTask, n.imgdelExit = "failed", true, "permission check failed - missing Datastore.Prune"
+	op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey)
+	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || !strings.Contains(op.Error, "Datastore.Prune") ||
+		strings.Contains(op.Error, "was removed") || len(n.backups) != 1 {
+		t.Fatalf("op %+v backups %+v", op, n.backups)
+	}
+}
+
+func TestACancelledFreezeStaysCancelledWhileItsBackupIsRemoved(t *testing.T) {
+	s, n := site(t)
+	n.verification, n.imgdelTask, n.imgdelPolls = "pending", true, 2
+	start(t, s, freezeReq("k1"))
+	op, err := s.Cancel(context.Background(), &pluginpb.CancelRequest{IdempotencyKey: "k1"})
+	if err != nil || op.Done || op.Message != "remove" {
+		t.Fatalf("cancel: %+v %v", op, err)
+	}
+	// A second cancel does not start another removal.
+	if _, err := s.Cancel(context.Background(), &pluginpb.CancelRequest{IdempotencyKey: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	op = finish(t, s, "k1")
+	if op.State != "cancelled" || len(n.backups) != 0 || n.called("DELETE /nodes/pve/storage") != 1 {
+		t.Fatalf("op %+v calls %v", op, n.calls)
 	}
 }

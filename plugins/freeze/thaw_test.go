@@ -27,6 +27,9 @@ type thawNode struct {
 	restoreExit       string // exit status of the restore task, "OK" unless set
 	restoreLeavesHalf bool   // a failed restore leaves the guest locked
 	removeFails       bool   // the backup cannot be removed
+	imgdelExit        string // exit status of the removal task, OK unless set
+	imgdelPolls       int    // looks at the removal task's state that find it running
+	imgdelOf          string // the backup the removal task removes
 	discardExit       string
 	running           bool   // the restore task has not ended
 	refuseLocked      bool   // PVE refuses to destroy a locked guest, as it does for a token
@@ -138,6 +141,14 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					reply(map[string]any{"status": "running"})
 					return
 				}
+				if t.typ == "imgdel" && n.imgdelPolls > 0 {
+					n.imgdelPolls--
+					reply(map[string]any{"status": "running"})
+					return
+				}
+				if t.typ == "imgdel" && t.exit == "OK" {
+					delete(n.backups, n.imgdelOf)
+				}
 				reply(map[string]any{"status": "stopped", "exitstatus": t.exit})
 				return
 			}
@@ -181,8 +192,9 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "storage error", 500)
 			return
 		}
-		delete(n.backups, id)
-		reply(nil)
+		// PVE removes the backup in the task, when it ends.
+		n.imgdelOf = id
+		reply(n.task("imgdel", n.imgdelExit))
 	default:
 		http.NotFound(w, r)
 	}
@@ -465,6 +477,85 @@ func TestDeleteFrozenReportsABackupThatStays(t *testing.T) {
 	n.removeFails = true
 	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
 	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || n.backups[volid] == nil {
+		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestDeleteFrozenReportsAFailedRemovalTask(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "proxmox-backup-client failed: permission check failed - missing Datastore.Prune"
+	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
+	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || !strings.Contains(op.Error, "Datastore.Prune") || n.backups[volid] == nil {
+		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestDeleteFrozenPutsTheProtectionBackWhenTheRemovalTaskFails(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "permission check failed"
+	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
+	if op.State != "failed" || n.backups[volid] == nil || n.backups[volid].protected != 1 {
+		t.Fatalf("op %+v backup %+v", op, n.backups[volid])
+	}
+}
+
+func TestDeleteFrozenFollowsARunningRemovalTaskAcrossCalls(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelPolls = 3
+	key := start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey
+	for i := 0; i < 3; i++ {
+		if op := get(t, s, key); op.Done || op.State != "running" || n.backups[volid] == nil {
+			t.Fatalf("look %d: op %+v", i, op)
+		}
+	}
+	op := finish(t, s, key)
+	if op.State != "succeeded" || len(n.backups) != 0 || n.called("DELETE /nodes/pve/storage") != 1 {
+		t.Fatalf("op %+v calls %v", op, n.calls)
+	}
+}
+
+func TestDeleteFrozenStaysRunningWhenTheCallEndsMidTask(t *testing.T) {
+	for _, exit := range []string{"OK", "permission check failed"} {
+		s, n := thawSite(t)
+		n.imgdelPolls, n.imgdelExit = 1, exit
+		key := start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey
+		// The agent's deadline for the call has passed: nothing can be read.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		op, err := s.GetOperation(ctx, &pluginpb.GetRequest{IdempotencyKey: key})
+		if err != nil || op.Done || op.State != "running" || op.Task == "" {
+			t.Fatalf("%s: op %+v %v", exit, op, err)
+		}
+		op = finish(t, s, key)
+		if exit == "OK" && (op.State != "succeeded" || len(n.backups) != 0) {
+			t.Fatalf("%s: op %+v", exit, op)
+		}
+		if exit != "OK" && (op.State != "failed" || !strings.Contains(op.Error, exit) || n.backups[volid] == nil) {
+			t.Fatalf("%s: op %+v", exit, op)
+		}
+		if n.called("DELETE /nodes/pve/storage") != 1 {
+			t.Fatalf("%s: calls %v", exit, n.calls)
+		}
+	}
+}
+
+func TestSweepReportsARemovalStillRunningAsPending(t *testing.T) {
+	s, n := thawSite(t)
+	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	n.backups = map[string]*thawBackup{"pbs:backup/vm/3/a": {notes: "carrel-freeze b09 orphan", ctime: old, verified: "ok"}}
+	n.imgdelPolls = 5
+	op := start(t, s, &pluginpb.StartRequest{Operation: "backup-sweep", Params: `{"older_than":604800}`})
+	res := resultOf(t, op)
+	if pending, _ := res["pending"].([]any); len(pending) != 1 || pending[0] != "pbs:backup/vm/3/a" || len(res["removed"].([]any)) != 0 || len(res["failed"].([]any)) != 0 {
+		t.Fatalf("result %v", res)
+	}
+}
+
+func TestAThawKeepsABackupWhoseRemovalTaskFailed(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "permission check failed"
+	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
+	if op.State != "succeeded" || n.backups[volid] == nil || !strings.Contains(op.Result, `"backup_removed":false`) {
 		t.Fatalf("op %+v", op)
 	}
 }
