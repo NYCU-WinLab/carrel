@@ -383,6 +383,8 @@ verification. `/etc/carrel/config.json` keeps two settings:
 `frozen_total_gb` caps the frozen disk space across every tenant. carrel marks each backup protected once
 PBS has verified it, so PBS prune jobs skip it from then on; still keep prune jobs off the frozen
 namespace, and never delete its backups by hand: `machine_delete` and `machine_thaw` remove them.
+The PBS account that PVE signs in with needs `Datastore.Prune` on the datastore (for example the role
+`DatastorePowerUser`) as well, or the removal fails and the backup is kept.
 
 The cluster may also run scheduled backups of the same machines, into this storage or another. carrel
 tells its own backups apart by their notes (`carrel-freeze <site> <run>`) and never reads, reuses, counts or

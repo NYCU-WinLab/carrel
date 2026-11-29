@@ -27,6 +27,7 @@ type thawNode struct {
 	restoreExit       string // exit status of the restore task, "OK" unless set
 	restoreLeavesHalf bool   // a failed restore leaves the guest locked
 	removeFails       bool   // the backup cannot be removed
+	imgdelExit        string // exit status of the removal task, OK unless set
 	discardExit       string
 	running           bool // the restore task has not ended
 	refuseLocked      bool // PVE refuses to destroy a locked guest, as it does for a token
@@ -165,8 +166,12 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "storage error", 500)
 			return
 		}
+		if n.imgdelExit != "" && n.imgdelExit != "OK" {
+			reply(n.task("imgdel", n.imgdelExit))
+			return
+		}
 		delete(n.backups, id)
-		reply(nil)
+		reply(n.task("imgdel", "OK"))
 	default:
 		http.NotFound(w, r)
 	}
@@ -449,6 +454,24 @@ func TestDeleteFrozenReportsABackupThatStays(t *testing.T) {
 	n.removeFails = true
 	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
 	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || n.backups[volid] == nil {
+		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestDeleteFrozenReportsAFailedRemovalTask(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "proxmox-backup-client failed: permission check failed - missing Datastore.Prune"
+	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
+	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || !strings.Contains(op.Error, "Datastore.Prune") || n.backups[volid] == nil {
+		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestAThawKeepsABackupWhoseRemovalTaskFailed(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "permission check failed"
+	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
+	if op.State != "succeeded" || n.backups[volid] == nil || !strings.Contains(op.Result, `"backup_removed":false`) {
 		t.Fatalf("op %+v", op)
 	}
 }

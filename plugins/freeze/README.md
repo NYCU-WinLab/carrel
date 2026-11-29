@@ -61,6 +61,11 @@ lets the plugin see starts of the machine by any user, which prove it unchanged 
 `SDN.Use` lets a restore put the NICs back on their networks, which PVE checks for any user but
 `root@pam`.
 
+On a Proxmox Backup Server storage, the account PVE signs in to the PBS with must also be able to remove a
+backup: `Datastore.Prune` (for example the role `DatastorePowerUser`) on the datastore, besides
+`DatastoreBackup`. PVE removes a backup in a task, and without that privilege the task fails; the plugin
+follows it, reports the backup as kept, and the backup stays on the storage.
+
 ## Build
 
 ```sh
