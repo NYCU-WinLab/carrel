@@ -29,7 +29,8 @@ Keep previous generations for rollback. Existing template IDs are never overwrit
 Each node keeps its own `templates.json` and imports the same prepared image at VMIDs from its own
 block of 20 (PLAN 6.1), because a linked clone works only on the node that holds its template.
 `build-templates.py` refuses a VMID that exists on another node. The guest storage id is `storage`
-in `/etc/carrel/node.json`, a ZFS pool (`local-zfs` at B09). Set it before `configure-reader.py` and template import. `configure-reader.py` creates the read-only
+in `/etc/carrel/node.json`, a ZFS pool (`local-zfs` at B09) or an LVM thin pool (`local-lvm`, what the
+Proxmox installer makes on a disk without ZFS). Set it before `configure-reader.py` and template import. `configure-reader.py` creates the read-only
 PVE API token that node-agent uses on every node; it lives in `/etc/pve/priv/carrel-reader.json`,
 which the cluster shares and only root reads.
 Several nodes are listed in `/etc/carrel/config.json` as
@@ -61,7 +62,14 @@ scripts/install.sh --site sites/<site>/cluster.json --join <first node>
 ```
 
 - The host must be listed under `nodes` in the site file.
-- Guest storage (`storage`, or `--storage`) must be a ZFS pool.
+- Guest storage (`storage`, or `--storage`) must be a ZFS pool or an LVM thin pool, the same id on
+  every node.
+  - On a thin pool the node cannot tell what a snapshot alone holds, so the snapshot quota and
+    disk admission count each snapshot at the size of its disk.
+  - A thin pool also has a metadata area that fills up apart from its data and stops every write
+    when full. `capacity_get` reports it as `thin_metadata_used`, and the fuller of data and
+    metadata sets the disk watermark. Grow it with `lvextend --poolmetadatasize` before it
+    reaches 80 percent.
 - `--join` runs `pvecm add <node> --use_ssh 1` once, on a host with no guests.
   - Root on the joining host must reach `root@<node>` by that name without a prompt: its key in the
     node's `authorized_keys`, and the node's host key in its `known_hosts` under that name.

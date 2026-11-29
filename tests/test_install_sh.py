@@ -89,9 +89,11 @@ def test_another_node_outside_a_cluster_needs_join(tmp_path):
     assert r.returncode != 0 and "--join" in r.stderr
 
 
-def test_guest_storage_must_be_zfs(tmp_path):
+def test_guest_storage_must_be_zfs_or_a_thin_pool(tmp_path):
+    r = install(tmp_path, "n1", "--admin-key", "KEY", storage_type="dir")
+    assert r.returncode != 0 and "ZFS pool (zfspool) or an LVM thin pool" in r.stderr
     r = install(tmp_path, "n1", "--admin-key", "KEY", storage_type="lvmthin")
-    assert r.returncode != 0 and "ZFS pool" in r.stderr
+    assert "guest storage" not in r.stderr
 
 
 def test_a_host_outside_the_site_file_is_refused(tmp_path):

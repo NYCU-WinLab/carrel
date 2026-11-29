@@ -68,9 +68,9 @@ PY
 ) || die "the site file does not fit this host"
 first_exit=${facts[0]} storage=${facts[1]}
 
-# node-agent.py takes only a ZFS pool for guests (PLAN 8.2).
+# node-agent.py takes a ZFS pool or an LVM thin pool for guests (PLAN 8.2).
 type=$(pvesh get "/storage/$storage" --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("type",""))' || true)
-[[ $type == zfspool ]] || die "guest storage $storage must be a ZFS pool (zfspool), not '${type:-missing}'"
+[[ $type == zfspool || $type == lvmthin ]] || die "guest storage $storage must be a ZFS pool (zfspool) or an LVM thin pool (lvmthin), not '${type:-missing}'"
 
 if [[ $node == "$first_exit" && ! -f /etc/pve/lxc/100.conf ]]; then
 	[[ -n $admin_key && -f $admin_key ]] || die "the first exit node needs --admin-key <public key file> for CT 100 and CT 101"

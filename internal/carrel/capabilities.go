@@ -13,7 +13,8 @@ type feature struct {
 // features are decided from the configuration and the plugins the nodes
 // last reported, so catalog_get and the gate never call a node.
 var features = []feature{
-	// Guest storage must be a ZFS pool (node-agent.py), so every site has it.
+	// Guest storage is a ZFS pool or an LVM thin pool (node-agent.py), and
+	// both take snapshots, so every site has it.
 	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform) string { return "" }},
 	// Freezing runs in the freeze plugin (#720): its Probe says why a node
 	// cannot, such as no backup storage or a token that lacks a privilege.

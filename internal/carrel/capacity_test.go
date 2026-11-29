@@ -51,6 +51,30 @@ func TestStorageWatermark(t *testing.T) {
 	}
 }
 
+// A thin pool's metadata area fills up apart from its data, and a full one
+// stops every write: the fuller of the two sets the watermark (#993).
+func TestThinPoolMetadataWatermark(t *testing.T) {
+	for _, c := range []struct {
+		used, metadata float64
+		want           string
+	}{{10, 0.5, "ok"}, {10, 0.75, "warning"}, {10, 0.81, "blocked"}, {10, 0.9, "critical"}, {82, 0.1, "blocked"}, {90, 0.75, "critical"}} {
+		inventory := baseInventory()
+		inventory["storage"] = D{"total": 100 * GiB, "used": c.used * GiB}
+		inventory["thin_metadata_fraction"] = c.metadata
+		summary := summarize(inventory, nil, nil, time.Now())
+		policy := obj(summary["policy"])
+		if policy["storage_watermark"] != c.want || boolean(policy["storage_admission_blocked"]) != (c.want == "blocked" || c.want == "critical") {
+			t.Errorf("%v GiB used, metadata %v: %v", c.used, c.metadata, policy["storage_watermark"])
+		}
+		if obj(obj(summary["physical"])["disk"])["thin_metadata_used"] != c.metadata {
+			t.Errorf("metadata %v not reported", c.metadata)
+		}
+	}
+	if _, ok := obj(obj(summarize(baseInventory(), nil, nil, time.Now())["physical"])["disk"])["thin_metadata_used"]; ok {
+		t.Error("a ZFS node reports thin metadata")
+	}
+}
+
 // A snapshot is admitted against what the node holds now: other snapshots
 // no longer reserve their full size, but one disk that could outgrow the
 // headroom on its own is still refused.

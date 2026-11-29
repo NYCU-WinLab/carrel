@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"slices"
 	"time"
 )
 
@@ -92,6 +93,12 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 	memLimit := max(0, (totalMem-8*GiB)*0.9)
 	diskLimit := totalDisk * 1.5
 	level := watermark(usedDisk, totalDisk)
+	// A thin pool whose metadata is full stops every write, however much
+	// data space is left (#993): the fuller of the two decides.
+	metadata := inventory["thin_metadata_fraction"]
+	if metadata != nil && slices.Index(watermarks, watermark(num(metadata), 1)) > slices.Index(watermarks, level) {
+		level = watermark(num(metadata), 1)
+	}
 	blocked := level == "blocked" || level == "critical"
 	diskRemaining := max(0, diskLimit-disk) / GiB
 	if blocked {
@@ -105,7 +112,11 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 		usedMem = num(mem["used"]) / GiB
 		freeMem = (totalMem - num(mem["used"])) / GiB
 	}
-	return D{"checked_at": at.UTC().Format(time.RFC3339Nano), "scope": scope(inventory), "units": D{"memory": "GiB", "disk": "GiB", "cpu_utilization": "fraction"}, "physical": D{"cpu": D{"logical_cpus": info["cpus"], "cores": cores, "utilization": status["cpu"]}, "memory": D{"total": totalMem / GiB, "used": usedMem, "free": freeMem}, "disk": D{"storage": storageID(inventory), "total": totalDisk / GiB, "used": usedDisk / GiB, "free": (totalDisk - usedDisk) / GiB, "snapshot_gib": held / GiB, "snapshot_declared_gib": declared / GiB}}, "allocatable": D{"vcpu": D{"limit": cpuLimit, "committed": cpu, "remaining": max(0, cpuLimit-cpu)}, "memory_gib": D{"limit": memLimit / GiB, "committed": memory / GiB, "remaining": max(0, memLimit-memory) / GiB}, "disk_gib": D{"limit": diskLimit / GiB, "committed": disk / GiB, "remaining": diskRemaining}}, "policy": D{"cpu_overcommit": 4, "memory_reserve_gib": 8, "memory_fraction": 0.9, "disk_overcommit": 1.5, "disk_usage_warning": diskWarning, "disk_usage_ceiling": diskCeiling, "disk_usage_critical": diskCritical, "storage_watermark": level, "snapshot_accounting": accounting, "snapshot_headroom_gib": max(0, headroom) / GiB, "storage_admission_blocked": blocked, "disk_accounting": "all_guest_storage_volumes", "cpu_memory_accounting": "running unmanaged guests plus all allocated Carrel machines (including stopped)", "tenant_quotas_apply_separately": true, "stopped_machines_retain_capacity": true, "cpu_is_shared": true, "quota_is_a_ceiling_not_a_capacity_reservation": true, "reserves_capacity": false}, "gpu": D{"allocation_supported": false, "inventory": "unknown"}}
+	physicalDisk := D{"storage": storageID(inventory), "total": totalDisk / GiB, "used": usedDisk / GiB, "free": (totalDisk - usedDisk) / GiB, "snapshot_gib": held / GiB, "snapshot_declared_gib": declared / GiB}
+	if metadata != nil {
+		physicalDisk["thin_metadata_used"] = num(metadata)
+	}
+	return D{"checked_at": at.UTC().Format(time.RFC3339Nano), "scope": scope(inventory), "units": D{"memory": "GiB", "disk": "GiB", "cpu_utilization": "fraction"}, "physical": D{"cpu": D{"logical_cpus": info["cpus"], "cores": cores, "utilization": status["cpu"]}, "memory": D{"total": totalMem / GiB, "used": usedMem, "free": freeMem}, "disk": physicalDisk}, "allocatable": D{"vcpu": D{"limit": cpuLimit, "committed": cpu, "remaining": max(0, cpuLimit-cpu)}, "memory_gib": D{"limit": memLimit / GiB, "committed": memory / GiB, "remaining": max(0, memLimit-memory) / GiB}, "disk_gib": D{"limit": diskLimit / GiB, "committed": disk / GiB, "remaining": diskRemaining}}, "policy": D{"cpu_overcommit": 4, "memory_reserve_gib": 8, "memory_fraction": 0.9, "disk_overcommit": 1.5, "disk_usage_warning": diskWarning, "disk_usage_ceiling": diskCeiling, "disk_usage_critical": diskCritical, "storage_watermark": level, "snapshot_accounting": accounting, "snapshot_headroom_gib": max(0, headroom) / GiB, "storage_admission_blocked": blocked, "disk_accounting": "all_guest_storage_volumes", "cpu_memory_accounting": "running unmanaged guests plus all allocated Carrel machines (including stopped)", "tenant_quotas_apply_separately": true, "stopped_machines_retain_capacity": true, "cpu_is_shared": true, "quota_is_a_ceiling_not_a_capacity_reservation": true, "reserves_capacity": false}, "gpu": D{"allocation_supported": false, "inventory": "unknown"}}
 }
 func (e *Execution) Capacity(proposed D, cached bool) D {
 	nodes, unavailable := e.nodeCapacities(proposed, cached)

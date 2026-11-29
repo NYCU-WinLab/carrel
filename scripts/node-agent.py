@@ -46,7 +46,7 @@ CT_TEMPLATES = {
 
 
 def storage_id():
-    # One guest storage id per site (PLAN 8.2), a ZFS pool.
+    # One guest storage id per site (PLAN 8.2), a ZFS pool or an LVM thin pool.
     value = json.loads(CONFIG.read_text()).get("storage")
     if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,62}", value):
         raise ValueError("invalid storage id")
@@ -69,11 +69,34 @@ def storage_entry(storage, text=None):
     return found
 
 
+# The kinds of storage a site may keep guests on (#993): a ZFS pool, or an
+# LVM thin pool, which the Proxmox installer makes on a disk without ZFS.
+GUEST_STORAGE_TYPES = ("zfspool", "lvmthin")
+
+
 def storage_definition(storage, text=None):
     found = storage_entry(storage, text)
-    if found is None or found["type"] != "zfspool":
-        raise ValueError("guest storage must be a ZFS pool")
+    if found is None or found["type"] not in GUEST_STORAGE_TYPES:
+        raise ValueError("guest storage must be a ZFS pool or an LVM thin pool")
     return found
+
+
+def thin_metadata_fraction(definition):
+    # A thin pool stops writing to every disk once its metadata is full, well
+    # before its data is: admission reads both (capacity.go).
+    pool = json.loads(run("lvs", "--reportformat", "json", "-o", "metadata_percent",
+                          f"{definition['vgname']}/{definition['thinpool']}", timeout=30))
+    return float(pool["report"][0]["lv"][0]["metadata_percent"] or 0) / 100
+
+
+def unmeasured_usage(machines):
+    # Thin snapshots share blocks with their disk, and only a dump of the
+    # pool's metadata tells which are a snapshot's alone. Without a sample
+    # the snapshot quota counts each snapshot at the size of its disk.
+    now = time.time()
+    return [{"tenant_n": n, "sampled_at": now, "available": False,
+             "retained_snapshot_bytes": 0, "unique_total_bytes": 0,
+             "accounting": "lvmthin_unmeasured"} for n in sorted({m["tenant_n"] for m in machines})]
 
 
 class StorageUnavailable(RuntimeError):
@@ -3534,18 +3557,25 @@ def main():
             # Guest maxdisk omits secondary disks. Count all volumes, including
             # templates and unused disks, for conservative admission.
             storage = storage_id()
+            definition = storage_definition(storage)
             observed = inventory_read(storage)
             volumes = observed.pop("volumes")
             out = {
                 "node": NODE,
                 "tenant_route": tenant_route(),
                 "storage_id": storage,
+                "storage_type": definition["type"],
                 **observed,
                 "disk_committed_bytes": sum(v["size"] for v in volumes if v.get("content") in ("images", "rootdir")),
-                "snapshot_bytes": snapshot_bytes(storage_definition(storage)["pool"]),
                 "programs": programs_info(),
                 "desired": desired_info(),
             }
+            # Only ZFS says what snapshots alone hold; on a thin pool the
+            # control plane counts each at the size of its disk.
+            if definition["type"] == "zfspool":
+                out["snapshot_bytes"] = snapshot_bytes(definition["pool"])
+            else:
+                out["thin_metadata_fraction"] = thin_metadata_fraction(definition)
         elif op == "vmids_present":
             out = vmids_present(req["vmids"])
         elif op == "guest_memory":
@@ -3553,7 +3583,11 @@ def main():
         elif op == "storage_usage":
             for m in req["machines"]:
                 machine(m)
-            out = zfs_usage(req["machines"], storage_definition(storage_id())["pool"])
+            definition = storage_definition(storage_id())
+            if definition["type"] == "zfspool":
+                out = zfs_usage(req["machines"], definition["pool"])
+            else:
+                out = unmeasured_usage(req["machines"])
         elif op == "status":
             m = req["machine"]
             owned(m)

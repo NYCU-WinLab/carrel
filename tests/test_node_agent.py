@@ -4,6 +4,7 @@ import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -2871,3 +2872,66 @@ def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
         module.create(dict(MACHINE, kind="ct"))
     create = next(c for c in calls if c[:2] == ("pct", "create"))
     assert create[create.index("--pool") + 1] == "carrel-tenants"
+
+
+THIN_CONFIG = """zfspool: tank
+\tpool tank
+\tcontent images,rootdir
+
+lvmthin: local-lvm
+\tthinpool data
+\tvgname pve
+\tcontent rootdir,images
+
+dir: local
+\tpath /var/lib/vz
+\tcontent iso,vztmpl,backup
+"""
+
+
+def test_guest_storage_is_a_zfs_pool_or_a_thin_pool():
+    module = load("node-agent.py")
+    assert module.storage_definition("tank", THIN_CONFIG)["pool"] == "tank"
+    thin = module.storage_definition("local-lvm", THIN_CONFIG)
+    assert (thin["type"], thin["vgname"], thin["thinpool"]) == ("lvmthin", "pve", "data")
+    for storage in ("local", "missing"):
+        with pytest.raises(ValueError, match="ZFS pool or an LVM thin pool"):
+            module.storage_definition(storage, THIN_CONFIG)
+
+
+def test_thin_pool_metadata_comes_from_lvs(monkeypatch):
+    module = load("node-agent.py")
+    calls = []
+
+    def run(*args, **kw):
+        calls.append(list(args))
+        return json.dumps({"report": [{"lv": [{"metadata_percent": "12.50"}]}]})
+
+    monkeypatch.setattr(module, "run", run)
+    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == 0.125
+    assert calls == [["lvs", "--reportformat", "json", "-o", "metadata_percent", "pve/data"]]
+
+
+def test_storage_usage_on_a_thin_pool_is_unmeasured(monkeypatch, tmp_path, capsys):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-lvm")
+    monkeypatch.setattr(
+        module,
+        "storage_entry",
+        lambda storage, text=None: {"type": "lvmthin", "vgname": "pve", "thinpool": "data"},
+    )
+    monkeypatch.setattr(module, "machine", lambda m: str(m["vmid"]))
+    monkeypatch.setattr(module, "zfs_usage", lambda *a: pytest.fail("ran zfs on a thin pool"))
+    machines = [dict(MACHINE), dict(MACHINE, vmid=10101), dict(MACHINE, tenant_n=2, vmid=10200)]
+    monkeypatch.setattr(
+        module.sys,
+        "stdin",
+        io.TextIOWrapper(
+            io.BytesIO((json.dumps({"op": "storage_usage", "machines": machines}) + "\n").encode())
+        ),
+    )
+    module.main()
+    out = json.loads(capsys.readouterr().out)["result"]
+    assert [s["tenant_n"] for s in out] == [1, 2]
+    assert all(s["available"] is False and s["accounting"] == "lvmthin_unmeasured" for s in out)
