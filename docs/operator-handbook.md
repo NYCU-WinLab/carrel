@@ -402,6 +402,7 @@ and deploy, then enrol it again with a new key before adding it back.
 
 A plugin is a service on a unix socket, `<name>.sock`, in the agent's `plugin_dir`
 (`/run/carrel/plugins` by default; #564, #660). The contract is `proto/plugin/v1/plugin.proto`.
+To write one, see [`plugins.md`](plugins.md).
 
 - The agent trusts the directory only when its own user owns it and nobody else can write to it.
   Otherwise it reports one entry named `plugin-dir` with the reason, and runs no plugin.
