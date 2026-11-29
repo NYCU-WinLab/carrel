@@ -26,6 +26,7 @@ func main() {
 	backup := flag.Bool("backup", false, "Create a consistent backup and send it to the backup target")
 	reseal := flag.Bool("reseal-service-values", false, "Seal stored service values again with service_env_key and print how many each key opened")
 	moveBack := flag.Bool("move-snapshots-back", false, "Move the snapshot plugin's records back to core rows, for a rollback to a release before #663; run with carrel stopped")
+	moveFrozenBack := flag.Bool("move-frozen-back", false, "Move the frozen machine records back to core rows, for a rollback to a release before #720; run with carrel stopped")
 	trustHost := flag.String("trust-service-host-key", "", "Accept the new key a service host registered, as host=SHA256:fingerprint (#639)")
 	dryRun := flag.Bool("dry-run", false, "With -reseal-service-values: only count, change nothing")
 	flag.Parse()
@@ -86,6 +87,21 @@ func main() {
 	}
 	platform := carrel.NewPlatform(store, backend, cfg)
 	platform.Telemetry = telemetry
+	if *moveFrozenBack {
+		state, _ := exec.Command("systemctl", "is-active", "carrel").Output()
+		if s := strings.TrimSpace(string(state)); s != "inactive" && s != "failed" {
+			slog.Error("frozen_move_back_refused", "carrel_service", s, "reason", "stop carrel.service first")
+			fatal()
+		}
+		result, err := carrel.MoveFrozenBack(store)
+		if err != nil {
+			slog.Error("frozen_move_back_failed", "error", err)
+			fatal()
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(result)
+		telemetry.Close()
+		return
+	}
 	if *moveBack {
 		// The lock above already keeps a running service out; systemd's
 		// view also catches one that is starting or set to restart.
@@ -152,6 +168,14 @@ func main() {
 		fatal()
 	} else if migrated["moved"] != 0 || migrated["dropped"] != nil {
 		slog.Info("snapshot_migration", "result", migrated)
+	}
+	// Frozen machines are the freeze plugin's records from this release on
+	// (#719, #720).
+	if migrated, err := carrel.MigrateFrozen(store); err != nil {
+		slog.Error("frozen_migration_failed", "error", err)
+		fatal()
+	} else if migrated["moved"] != 0 || migrated["dropped"] != nil {
+		slog.Info("frozen_migration", "result", migrated)
 	}
 	platform.UseAgents()
 	app := carrel.NewApp(platform, nil)

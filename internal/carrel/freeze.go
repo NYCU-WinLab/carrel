@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,13 @@ import (
 var freezeReleasable = []string{"public_ips", "special_ports", "special_domains"}
 
 var backupVolume = regexp.MustCompile(`^[a-z][a-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
+
+// backupStore is the storage a backup volume is on, its prefix: a release
+// before #720 needs it to thaw the machine after a rollback.
+func backupStore(volid any) string {
+	store, _, _ := strings.Cut(str(volid), ":")
+	return store
+}
 
 // forgetMachine removes everything of a machine that hangs off its VMID.
 func (tx *Execution) forgetMachine(n int, m D) {
@@ -347,7 +355,7 @@ func (e *Execution) FinishFreeze(t D) D {
 	}
 	if !boolean(plan["resumed"]) && !committed {
 		backup := obj(plan["backup"])
-		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"]})
+		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"]})
 		e.Transaction(func(tx *Execution) {
 			putFrozen(tx.S, n, frozen)
 			m["state"] = "deleting"
