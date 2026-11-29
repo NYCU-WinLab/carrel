@@ -2704,6 +2704,7 @@ def create_from_iso(m, exists, manifest, saved, marker):
     cloud-init. The disk boots first, so a finished install never loops back
     into the installer."""
     vmid = machine(m)
+    ensure_pool()
     integer(m["cpu"], 1, 64)
     integer(m["memory_mb"], 512, 131072)
     integer(m["disk_gb"], 10, 1000)
@@ -2712,7 +2713,7 @@ def create_from_iso(m, exists, manifest, saved, marker):
     storage = storage_id()
     if not exists:
         args = ["qm", "create", vmid, "--name", m["name"], "--description", marker, "--tags", f"carrel;tenant-{n}",
-                "--cores", m["cpu"], "--memory", m["memory_mb"], "--cpu", "x86-64-v3",
+                "--pool", TENANT_POOL, "--cores", m["cpu"], "--memory", m["memory_mb"], "--cpu", "x86-64-v3",
                 "--net0", f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
                 "--scsihw", "virtio-scsi-single", "--scsi0", f"{storage}:{m['disk_gb']},iothread=1,discard=on,ssd=1",
                 "--ide2", f"{iso},media=cdrom", "--boot", "order=scsi0;ide2", "--ostype", "l26",
@@ -2834,6 +2835,7 @@ def create(m):
     # /etc/pve/qemu-server is this node only; VMIDs are unique across the cluster.
     if not exists and any(path for kind in ("qemu-server", "lxc") for path in PVE_NODES.glob(f"*/{kind}/{vmid}.conf")):
         raise ValueError("VMID exists on another node")
+    ensure_pool()
     saved = json.loads(manifest.read_text()) if manifest.exists() else {}
     if exists:
         try:
@@ -2847,6 +2849,8 @@ def create(m):
         if saved.get("marker") != marker:
             # Older, already handed-over guests are never reconfigured by retry.
             return {"state": "exists", "vmid": vmid, **cloud_init_files(m)}
+        # A half-made guest from an older retry still ends in the pool.
+        pool_add(vmid)
     else:
         saved = {"marker": marker, "complete": False}
         if m["kind"] == "vm" and not m.get("iso_volume") and not m.get("import_volume"):
@@ -2867,8 +2871,8 @@ def create(m):
         # A tenant's cloud image (PLAN 7.8): checked against its checksum,
         # then imported as the boot disk; the rest is an ordinary VM.
         volume = import_volume(m, m["import_volume"], m.get("import_sha256"))
-        run("qm", "create", vmid, "--name", m["name"], "--description", marker, "--scsihw", "virtio-scsi-single",
-            "--scsi0", f"{storage_id()}:0,import-from={volume},iothread=1,discard=on,ssd=1",
+        run("qm", "create", vmid, "--name", m["name"], "--description", marker, "--pool", TENANT_POOL,
+            "--scsihw", "virtio-scsi-single", "--scsi0", f"{storage_id()}:0,import-from={volume},iothread=1,discard=on,ssd=1",
             "--ide2", f"{storage_id()}:cloudinit", "--boot", "order=scsi0", "--serial0", "socket", "--agent", "1",
             "--ostype", "l26", timeout=3600)
         exists = True
@@ -2878,7 +2882,8 @@ def create(m):
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
-            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker, timeout=600)
+            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, timeout=600)
         run(
             "qm",
             "set",
@@ -2920,6 +2925,8 @@ def create(m):
                 ct_template(m["image"]),
                 "--hostname",
                 m["name"],
+                "--pool",
+                TENANT_POOL,
                 "--unprivileged",
                 "1",
                 "--features",
