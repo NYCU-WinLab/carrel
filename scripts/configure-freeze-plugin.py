@@ -13,8 +13,9 @@ plugin checks for in its Probe (plugins/freeze/pve.go), and nothing else:
 Its secret lives in /etc/pve/priv, which the cluster shares and only root can
 read, so every node uses the same token; each node adds its own /nodes ACL.
 The script writes this node's environment file for the plugin, root's and
-mode 0600, and copies the cluster CA where the plugin's dynamic user can read
-it. The token is never printed.
+mode 0600, with the site's name from /etc/carrel/site.json, which every
+backup note carries, and copies the cluster CA where the plugin's dynamic
+user can read it. The token is never printed.
 """
 
 import argparse
@@ -28,6 +29,7 @@ from pathlib import Path
 SECRET = Path("/etc/pve/priv/carrel-freeze.json")
 LOCAL = Path("/etc/pve/local")
 CLUSTER_CA = Path("/etc/pve/pve-root-ca.pem")
+SITE = Path("/etc/carrel/site.json")
 PLUGIN_ENV = Path("/etc/carrel/plugins")
 ENV = PLUGIN_ENV / "freeze.env"
 CA = PLUGIN_ENV / "freeze-ca.pem"
@@ -58,6 +60,18 @@ def node_name():
     name = os.readlink(LOCAL).rstrip("/").rsplit("/", 1)[-1]
     if not NAME.fullmatch(name):
         raise SystemExit("Unexpected PVE node name in /etc/pve/local")
+    return name
+
+
+def site_name():
+    # Every backup note names the site, so another site freezing into the
+    # same datastore is never swept: the site file's own name.
+    try:
+        name = json.loads(SITE.read_text()).get("site")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", name):
+        raise SystemExit(f'{SITE} names no site; set "site" there first')
     return name
 
 
@@ -125,7 +139,7 @@ def main():
     if not args.backup_storage or not args.guest_storage:
         raise SystemExit("--backup-storage and --guest-storage are required")
     backup, guest = storage(args.backup_storage, "backup"), storage(args.guest_storage, "guest")
-    node = node_name()
+    node, site = node_name(), site_name()
     token_exists = any(t["tokenid"] == TOKEN for t in listed("user", "token", "list", "root@pam"))
     if SECRET.exists() and token_exists:
         state = "preserved"
@@ -179,6 +193,7 @@ def main():
                 ("CARREL_PVE_TOKEN", authorization),
                 ("CARREL_BACKUP_STORAGE", backup),
                 ("CARREL_GUEST_STORAGE", guest),
+                ("CARREL_SITE", site),
             )
         ),
         0o600,

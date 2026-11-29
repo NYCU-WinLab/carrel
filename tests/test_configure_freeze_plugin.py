@@ -27,6 +27,8 @@ def node(monkeypatch, tmp_path):
     (pve / "nodes" / "pve").mkdir(parents=True)
     (pve / "local").symlink_to("nodes/pve")
     (pve / "pve-root-ca.pem").write_text("CA\n")
+    (tmp_path / "site.json").write_text('{"site": "b09"}')
+    monkeypatch.setattr(m, "SITE", tmp_path / "site.json")
     monkeypatch.setattr(m, "SECRET", pve / "priv" / "carrel-freeze.json")
     monkeypatch.setattr(m, "LOCAL", pve / "local")
     monkeypatch.setattr(m, "CLUSTER_CA", pve / "pve-root-ca.pem")
@@ -102,6 +104,7 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
     assert 'CARREL_PVE_NODE="pve"' in text
     assert 'CARREL_PVE_TOKEN="PVEAPIToken=root@pam!carrel-freeze=secret-1"' in text
     assert 'CARREL_BACKUP_STORAGE="pbs-qct-7"' in text and 'CARREL_GUEST_STORAGE="rs822rp1"' in text
+    assert 'CARREL_SITE="b09"' in text
     assert f'CARREL_PVE_CA="{tmp / "plugins" / "freeze-ca.pem"}"' in text
     ca = tmp / "plugins" / "freeze-ca.pem"
     assert ca.read_text() == "CA\n" and ca.stat().st_mode & 0o777 == 0o644
@@ -158,3 +161,11 @@ def test_remove_leaves_nothing(node, monkeypatch, capsys):
     run(m, monkeypatch, "--remove")
     assert state["tokens"] == [] and state["roles"] == {} and state["acl"] == []
     assert not m.SECRET.exists() and not m.ENV.exists() and not m.CA.exists()
+
+
+def test_a_site_file_without_a_site_stops_before_the_token(node, monkeypatch):
+    m, state, tmp = node
+    (tmp / "site.json").write_text("{}")
+    with pytest.raises(SystemExit, match="names no site"):
+        run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert state["tokens"] == [] and not m.ENV.exists()
