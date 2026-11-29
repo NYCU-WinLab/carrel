@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/NYCU-WinLab/carrel/compare/v0.20.1...v0.21.0) (2026-11-29)
+
+
+### Features
+
+* add the release drill and its smoke check for staging ([#938](https://github.com/NYCU-WinLab/carrel/issues/938)) ([9c3f625](https://github.com/NYCU-WinLab/carrel/commit/9c3f6259e8e493b499ecd7bcaddb89499c6ee48b)), closes [#769](https://github.com/NYCU-WinLab/carrel/issues/769)
+
 ## [0.20.1](https://github.com/NYCU-WinLab/carrel/compare/v0.20.0...v0.20.1) (2026-11-29)
 
 
