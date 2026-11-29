@@ -159,7 +159,13 @@ func freezeDelta(m D) D {
 }
 
 // thawDelta is the reverse: the normal quota is checked as for a creation.
+//
+// A thaw that was begun holds its compute (thaw_reserved, counted by Usage),
+// so a retry adds nothing but the release of the frozen disk quota.
 func thawDelta(f D) D {
+	if boolean(f["thaw_reserved"]) {
+		return D{"frozen_gb": -num(f["disk_gb"])}
+	}
 	d := machineDelta(f)
 	delete(d, "ips")
 	delete(d, "public_ports")
@@ -470,7 +476,7 @@ func toDicts[T any](rows []T) []D {
 
 // thawRecord is the machine a frozen one becomes on the node.
 func thawRecord(f D, node nodeRef) D {
-	m := node.record(without(f, "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node"))
+	m := node.record(without(f, "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node", "thaw_reserved"))
 	m["state"], m["power_state"], m["ssh_ready"], m["onboot"] = "stopped", "stopped", false, false
 	return m
 }
@@ -511,6 +517,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 	// Written before the restore: from here a node may hold the machine, and
 	// a retry or a delete must look there.
 	f["thaw_node"] = node.Name
+	f["thaw_reserved"] = true
 	putFrozen(e.S, n, f)
 	e.Op["thaw"] = D{"vmid": f["vmid"]}
 	e.P.Operations.Save(e.Op)

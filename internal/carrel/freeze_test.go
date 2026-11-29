@@ -420,6 +420,44 @@ func TestInterruptedThawIsFinishedOnTheSameNode(t *testing.T) {
 	}
 }
 
+// A thaw that was begun holds its compute: another create cannot take it,
+// and the retry does not fail its own quota check.
+func TestBegunThawReservesItsQuotaAcrossRetries(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	// Room for exactly the one machine.
+	p.Store.Exec(`UPDATE tenants SET quota='{"vcpu":2,"memory_mb":32768,"disk_gb":200,"machines":8,"ips":8,"frozen_gb":200}' WHERE n=1`)
+	failed := false
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "thaw" && r["discard"] == nil && !failed {
+			failed = true
+			return nil, errors.New("connection lost during the restore"), true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_thaw", D{"machine": "box"})
+	f := frozenRow(p.Store, 10100)
+	if failure(r)["code"] == nil || f == nil || f["thaw_reserved"] != true {
+		t.Fatalf("a begun thaw must keep a reservation on the frozen row: %s", encoded(r))
+	}
+	used := obj(obj(member(p, "quota_get", D{})["quota"])["used"])
+	if num(used["vcpu"]) != 2 || num(used["machines"]) != 1 {
+		t.Fatalf("the reserved compute is not counted: %s", encoded(used))
+	}
+	other := member(p, "machine_create", D{"name": "other", "cpu": 1, "dry_run": true})
+	if failure(other)["code"] != "quota_exceeded" && obj(other["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("another create took the reserved compute: %s", encoded(other))
+	}
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
+		t.Fatal("the retry did not finish the thaw")
+	}
+	used = obj(obj(member(p, "quota_get", D{})["quota"])["used"])
+	if num(used["vcpu"]) != 2 || num(used["machines"]) != 1 {
+		t.Fatalf("the reservation was not released into the live row: %s", encoded(used))
+	}
+}
+
 // A backup the plugin could not remove after a thaw stays named on the
 // recorded machine, and is removed by a retry.
 func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
