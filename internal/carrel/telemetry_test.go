@@ -342,6 +342,11 @@ func TestCapacityReportNamesEveryNode(t *testing.T) {
 			inv["storage"] = D{"total": 1000 * GiB, "used": 750 * GiB}
 			inv["snapshot_bytes"] = 2 * GiB
 		}
+		// A thin pool with room for data but almost no metadata left (#993).
+		if inv, ok := v.(D); ok && r["op"] == "inventory" && target == "node-03" {
+			inv["storage"] = D{"total": 1000 * GiB, "used": 100 * GiB}
+			inv["thin_metadata_fraction"] = 0.92
+		}
 		return v, err
 	}
 	p.reportCapacity()
@@ -358,6 +363,7 @@ func TestCapacityReportNamesEveryNode(t *testing.T) {
 		"carrel.node.reachable/carrel02":           0,
 		"carrel.node.reachable/carrel03":           1,
 		"carrel.node.storage.utilization/carrel01": 0.75,
+		"carrel.node.storage.utilization/carrel03": 0.92,
 		"carrel.node.snapshot.counted/carrel01":    2 * GiB,
 		"carrel.node.snapshot.declared/carrel01":   40 * GiB,
 		"carrel.node.disk.limit/carrel01":          1500 * GiB,

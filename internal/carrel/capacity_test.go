@@ -73,6 +73,34 @@ func TestThinPoolMetadataWatermark(t *testing.T) {
 	if _, ok := obj(obj(summarize(baseInventory(), nil, nil, time.Now())["physical"])["disk"])["thin_metadata_used"]; ok {
 		t.Error("a ZFS node reports thin metadata")
 	}
+	// A site reports its fullest thin pool's metadata, in any node order.
+	thin := func(metadata float64) D {
+		inventory := baseInventory()
+		inventory["thin_metadata_fraction"] = metadata
+		return summarize(inventory, nil, nil, time.Now())
+	}
+	zfs := summarize(baseInventory(), nil, nil, time.Now())
+	for _, nodes := range [][]D{{thin(0.2), thin(0.92)}, {thin(0.92), thin(0.2)}, {zfs, thin(0.92)}} {
+		if got := obj(obj(combine(nodes)["physical"])["disk"])["thin_metadata_used"]; got != 0.92 {
+			t.Errorf("combined metadata %v", got)
+		}
+	}
+}
+
+// A machine that moves writes its whole disk into the new node's pool, so a
+// node whose pool is past the ceiling refuses it like any other growth.
+func TestMoveIntoAFullPoolIsGrowth(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	m := seedMachine(p, "dev", 10100)
+	limits := D{"limit": 1e9, "committed": 0}
+	full := D{"allocatable": D{"vcpu": limits, "memory_gib": limits, "disk_gib": limits}, "policy": D{"storage_admission_blocked": true}}
+	if attempt(func() { e.admits(full, 0, 0, 0, merge(m, D{"node": "elsewhere"}), false) }) == nil {
+		t.Fatal("a move into a full pool was admitted")
+	}
+	if err := attempt(func() { e.admits(full, 0, 0, 0, m, false) }); err != nil {
+		t.Fatalf("a change that keeps the node and the disk was refused: %v", err)
+	}
 }
 
 // A snapshot is admitted against what the node holds now: other snapshots

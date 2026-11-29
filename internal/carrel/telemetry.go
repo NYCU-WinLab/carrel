@@ -359,7 +359,8 @@ func (p *Platform) reportCapacity() {
 			t.Gauge("carrel.node."+dim.name+".limit", dim.unit, num(a["limit"])*dim.scale, "node", n.Name)
 		}
 		if total := num(disk["total"]); total > 0 {
-			t.Gauge("carrel.node.storage.utilization", "1", num(disk["used"])/total, "node", n.Name)
+			// A thin pool is as full as the fuller of its data and metadata (#993).
+			t.Gauge("carrel.node.storage.utilization", "1", max(num(disk["used"])/total, num(disk["thin_metadata_used"])), "node", n.Name)
 		}
 		t.Gauge("carrel.node.snapshot.counted", "By", num(disk["snapshot_gib"])*GiB, "node", n.Name)
 		t.Gauge("carrel.node.snapshot.declared", "By", num(disk["snapshot_declared_gib"])*GiB, "node", n.Name)

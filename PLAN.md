@@ -1893,7 +1893,7 @@ not export:
 | `carrel.node.vcpu.committed`, `.limit` | admission's vCPU count and ceiling |
 | `carrel.node.memory.committed`, `.limit` | the same for memory, in bytes |
 | `carrel.node.disk.committed`, `.limit` | the same for disk, in bytes |
-| `carrel.node.storage.utilization` | real use of the node's pool, 0 to 1: the watermark of section 5.2 |
+| `carrel.node.storage.utilization` | real use of the node's pool, 0 to 1: the watermark of section 5.2. On a thin pool, the fuller of its data and its metadata |
 | `carrel.node.snapshot.counted`, `.declared` | what admission counts for snapshots, and the sum of their disks' sizes |
 | `carrel.node.memory.utilization` | real use of the node's memory, 0 to 1 |
 | `carrel.node.guest.running`, `.reporting` | the node's running Carrel VMs, and how many of them report their memory through the balloon device |

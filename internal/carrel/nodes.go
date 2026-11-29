@@ -247,6 +247,12 @@ func combine(nodes []D) D {
 	for _, k := range []string{"total", "used", "free", "snapshot_gib", "snapshot_declared_gib"} {
 		disk[k] = sum("physical", "disk", k)
 	}
+	// The fullest thin pool's metadata, like the watermark below.
+	for _, c := range nodes {
+		if v := at(c, "physical", "disk")["thin_metadata_used"]; v != nil && num(v) >= num(disk["thin_metadata_used"]) {
+			disk["thin_metadata_used"] = v
+		}
+	}
 	for _, dim := range []string{"vcpu", "memory_gib", "disk_gib"} {
 		a := at(out, "allocatable", dim)
 		largest := 0.0
@@ -307,6 +313,8 @@ func (e *Execution) admits(c D, cpu, memory, disk float64, proposed D, snapshot 
 	if proposed != nil {
 		old := e.S.Get("machines", str(proposed["vmid"]))
 		growing = growing || num(proposed["disk_gb"]) > num(old["disk_gb"])
+		// A machine that moves writes its whole disk into the new node's pool.
+		growing = growing || (len(old) > 0 && proposed["node"] != nil && str(proposed["node"]) != str(old["node"]))
 	}
 	if growing && boolean(policy["storage_admission_blocked"]) {
 		fail("capacity_exhausted", "Storage usage exceeds admission ceiling")

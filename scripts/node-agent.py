@@ -64,7 +64,7 @@ def storage_entry(storage, text=None):
             if name.strip() == storage:
                 found = {"type": kind.strip()}
         elif found is not None and line.strip():
-            key, _, value = line.strip().partition(" ")
+            key, value = (line.split(None, 1) + [""])[:2]
             found[key] = value.strip()
     return found
 
@@ -86,7 +86,13 @@ def thin_metadata_fraction(definition):
     # before its data is: admission reads both (capacity.go).
     pool = json.loads(run("lvs", "--reportformat", "json", "-o", "metadata_percent",
                           f"{definition['vgname']}/{definition['thinpool']}", timeout=30))
-    return float(pool["report"][0]["lv"][0]["metadata_percent"] or 0) / 100
+    # LVM leaves the field blank when it cannot read the pool's status: an
+    # unknown reading counts as full, so admission stops growth until it returns.
+    try:
+        percent = float(pool["report"][0]["lv"][0]["metadata_percent"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 1.0
+    return percent / 100 if 0 <= percent <= 100 else 1.0
 
 
 def unmeasured_usage(machines):
