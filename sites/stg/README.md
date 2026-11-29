@@ -58,3 +58,29 @@ python3 scripts/skill-bench.py rescue --runs 1 --agents claude --admin-url http:
 ```
 
 For Codex, pass `--agents codex --agent-cmd "codex=sites/stg/bench/agent.sh codex"`.
+
+## Release drill
+
+Every release runs this on staging before it goes to B09 (#769). It tests the upgrade and the
+rollback the handbook describes ("Upgrade and rollback"). `smoke.py` is the check in each step:
+`/healthz` reports the expected version, `node_list` shows every agent connected and no stale
+node, and a small container is created, runs, answers SSH and is deleted.
+
+```sh
+export CARREL_TOKEN_FILE=<file with an access token>  CARREL_SMOKE_KEY=<an SSH public key file>
+S=https://carrel.zhanyongxiang.com
+```
+
+1. Start from the previous release N-1: `deploy-go.py --host root@10.10.11.110 --release vN-1`,
+   then `sites/stg/smoke.py $S N-1 base`. When staging runs a newer database, first stop carrel in
+   CT 100 and put back the newest `carrel.db.schema-<N-1's version>-*` copy. Do not start carrel
+   before the deploy: a newer binary migrates the copy again.
+2. Upgrade: `deploy-go.py --release vN`, then `smoke.py $S N up`.
+3. Write a marker that only the database holds, such as `ssh_key_add` with a throwaway key.
+4. Roll back on carrel-stg01: `python3 /var/lib/carrel/<newest go-upgrade-*>/install-control.py rollback`.
+   - When N migrated the database, the command stops and names `--database`, and N keeps running.
+     Run it again with `--database`.
+   - Then `smoke.py $S N-1 down`. The marker must be gone: that is the loss the release notes state.
+5. Upgrade again to N, and run `smoke.py $S N final`, so staging ends on the newest release.
+
+Record the 4 results on the release's pull request or on #769.
