@@ -6,7 +6,8 @@ plugin checks for in its Probe (plugins/freeze/pve.go), and nothing else:
 - on /vms: VM.Audit, VM.Backup, VM.Allocate and VM.Config.Options, to back a
   machine up, note the backup, remove the machine and restore it;
 - on the backup storage: Datastore.Audit, Datastore.AllocateSpace and
-  Datastore.Allocate, to write, read and remove backups;
+  Datastore.Allocate, to write, read and remove backups, and to read the
+  storage's configuration;
 - on the guest storage, when it differs: Datastore.AllocateSpace, to restore;
 - on /nodes/<this node>: Sys.Audit, to read its tasks;
 - on /sdn/zones/tenants and /sdn/zones/private: SDN.Use, which PVE checks on

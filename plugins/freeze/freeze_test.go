@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,14 +12,61 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NYCU-WinLab/carrel/internal/pluginpb"
 )
 
 const token = "PVEAPIToken=root@pam!carrel-freeze=secret"
 
-// fakePVE answers the version and the token's permissions by path.
+// pbsStore is the backup storage of most tests, as the cluster configures it.
+var pbsStore = map[string]any{"storage": "pbs", "type": "pbs", "content": "backup", "shared": 1}
+
+// fakePVE answers the version and the token's permissions by path, on a
+// node with a PBS storage.
 func fakePVE(privs map[string][]string) http.HandlerFunc {
+	return fakeCluster(privs, []map[string]any{pbsStore}, 1)
+}
+
+// allPrivs are the privileges a freeze to storage needs.
+func allPrivs(storage string) map[string][]string {
+	sdn := []string{"SDN.Use"}
+	return map[string][]string{"/vms": {"VM.Audit", "VM.Backup", "VM.Allocate", "VM.Config.Options"},
+		"/storage/" + storage: {"Datastore.Audit", "Datastore.AllocateSpace", "Datastore.Allocate"},
+		"/storage/tank":       {"Datastore.AllocateSpace"}, "/nodes/pve": {"Sys.Audit"}, "/sdn/zones/tenants": sdn, "/sdn/zones/private": sdn}
+}
+
+// statusLine answers as PVE refuses a request: the reason is in the status line.
+func statusLine(w http.ResponseWriter, status int, reason string) {
+	conn, buf, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		panic(err)
+	}
+	defer conn.Close()
+	body := `{"data":null}`
+	fmt.Fprintf(buf, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status, reason, len(body), body)
+	_ = buf.Flush()
+}
+
+// storeConfig answers GET /storage/{storage} from these storages; nil
+// stores make PVE fail, and a name it does not have is refused as PVE does.
+func storeConfig(w http.ResponseWriter, name string, stores []map[string]any) {
+	if stores == nil {
+		http.Error(w, "storage error", 500)
+		return
+	}
+	for _, st := range stores {
+		if st["storage"] == name {
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": st})
+			return
+		}
+	}
+	statusLine(w, 500, "storage '"+name+"' does not exist")
+}
+
+// fakeCluster is fakePVE with these storages in the cluster and this many
+// nodes. Nil stores make the storage configuration fail.
+func fakeCluster(privs map[string][]string, stores []map[string]any, nodes int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != token {
 			http.Error(w, "authentication failure", http.StatusUnauthorized)
@@ -35,7 +83,38 @@ func fakePVE(privs map[string][]string) http.HandlerFunc {
 				held[p] = 1
 			}
 			reply(map[string]any{path: held})
+		case "/api2/json/nodes":
+			list := []map[string]any{}
+			for i := 0; i < nodes; i++ {
+				list = append(list, map[string]any{"node": fmt.Sprint("pve", i)})
+			}
+			reply(list)
 		default:
+			if name, ok := strings.CutPrefix(r.URL.Path, "/api2/json/nodes/pve/storage/"); ok {
+				// The node lists a storage's backups as that storage says.
+				name = strings.TrimSuffix(name, "/content")
+				for _, st := range stores {
+					if st["storage"] != name {
+						continue
+					}
+					switch st["lists"] {
+					case "late":
+						select {
+						case <-r.Context().Done():
+						case <-time.After(5 * time.Second):
+						}
+					case "never":
+						http.Error(w, "storage error", 500)
+						return
+					}
+				}
+				reply([]map[string]any{})
+				return
+			}
+			if name, ok := strings.CutPrefix(r.URL.Path, "/api2/json/storage/"); ok {
+				storeConfig(w, name, stores)
+				return
+			}
 			http.NotFound(w, r)
 		}
 	}
@@ -190,5 +269,48 @@ func TestProbeWithNoGuestStorageIsUnsupported(t *testing.T) {
 	s = newServer()
 	if p := probe(t, s); p.Supported || !strings.Contains(p.Reason, "CARREL_SITE") {
 		t.Fatalf("probe without a site: %+v", p)
+	}
+}
+
+// Probe says which of the 2 a freeze does here, by the storage's type, and
+// refuses a storage a freeze or a thaw could not use (#992).
+func TestProbeSaysHowAFreezeGoesOn(t *testing.T) {
+	dir := map[string]any{"storage": "local", "type": "dir", "content": "iso,backup,vztmpl", "shared": 0}
+	nfs := map[string]any{"storage": "shared", "type": "nfs", "content": "backup", "shared": 1}
+	for name, c := range map[string]struct {
+		storage   string
+		stores    []map[string]any
+		nodes     int
+		supported bool
+		reason    string
+	}{
+		"pbs":                 {"pbs", []map[string]any{pbsStore}, 4, true, "a freeze waits for the verification of its backup on pbs (pbs)"},
+		"directory, one node": {"local", []map[string]any{dir}, 1, true, "local (dir) verifies no backup: a freeze goes on once the backup task ended well and the backup is on the storage"},
+		"nfs, many nodes":     {"shared", []map[string]any{nfs}, 4, true, "shared (nfs) verifies no backup"},
+		"directory, 2 nodes":  {"local", []map[string]any{dir}, 2, false, "the backup storage local is local to each node and the cluster has 2 nodes"},
+		"not in the cluster":  {"local", []map[string]any{pbsStore}, 1, false, "the backup storage local is not on node pve"},
+		"kept off the node": {"shared", []map[string]any{{"storage": "shared", "type": "nfs", "content": "backup", "shared": 1, "nodes": "pve1,pve2"}}, 3, false,
+			"the backup storage shared is not on node pve"},
+		"on the node by name": {"shared", []map[string]any{{"storage": "shared", "type": "nfs", "content": "backup", "shared": 1, "nodes": "pve1,pve"}}, 3, true,
+			"shared (nfs) verifies no backup"},
+		"lists too late": {"shared", []map[string]any{{"storage": "shared", "type": "nfs", "content": "backup", "shared": 1, "lists": "late"}}, 1, false,
+			"node pve needs more than 200ms to list the backups on shared"},
+		"cannot list": {"shared", []map[string]any{{"storage": "shared", "type": "nfs", "content": "backup", "shared": 1, "lists": "never"}}, 1, false,
+			"node pve cannot list the backups on shared"},
+		"disabled": {"shared", []map[string]any{{"storage": "shared", "type": "nfs", "content": "backup", "shared": 1, "disable": 1}}, 1, false,
+			"the backup storage shared is disabled"},
+		"no backup content": {"local", []map[string]any{{"storage": "local", "type": "dir", "content": "iso,vztmpl", "shared": 0}}, 1, false,
+			"the storage local does not hold backups"},
+		"no type":    {"local", []map[string]any{{"storage": "local", "content": "backup"}}, 1, false, "the backup storage cannot be read: PVE gave the storage no type"},
+		"unreadable": {"local", nil, 1, false, "the backup storage cannot be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func(d time.Duration) { listWait = d }(listWait)
+			listWait = 200 * time.Millisecond
+			p := probe(t, fixtureWith(t, c.storage, fakeCluster(allPrivs(c.storage), c.stores, c.nodes)))
+			if p.Supported != c.supported || !strings.Contains(p.Reason, c.reason) {
+				t.Fatalf("probe: %+v", p)
+			}
+		})
 	}
 }

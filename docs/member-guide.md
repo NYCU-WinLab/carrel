@@ -355,9 +355,9 @@ its previous power state, and waits for readiness if it was running. It is still
 
 ## Freeze a machine you do not need now
 
-`machine_freeze` parks a **stopped** machine: carrel backs it up to the Proxmox Backup Server, checks the
-backup and only then removes the machine from the cluster. A failed or unchecked backup leaves the
-machine as it was. A frozen machine appears in `machine_list` with `state=frozen`; it frees `vcpu`,
+`machine_freeze` parks a **stopped** machine: carrel backs it up to the site's backup storage and only
+then removes the machine from the cluster. On a Proxmox Backup Server it first waits until the server
+has verified the backup. A failed or unverified backup leaves the machine as it was. A frozen machine appears in `machine_list` with `state=frozen`; it frees `vcpu`,
 `memory_mb`, `disk_gb` and `machines`, keeps its name, internal address, domains, ports and peers, and
 charges its configured disk size to `frozen_gb` (default 200 GiB, like `disk_gb`; `quota_request` raises
 it) and its address to `ips`. `machine_thaw` restores it with the same name and address; it needs the
@@ -368,10 +368,14 @@ Freeze is refused while the machine runs, has disk snapshots (delete them first;
 backup) or holds a bound public IP, a fixed public port or a special domain. Release those first; they
 are shared and scarce. The backup is the only copy: freezing is not an off-site backup.
 
-Admins set this up by hand; carrel does not manage PBS. Add the datastore to Proxmox VE as a PBS storage
-(use a namespace of its own for frozen machines) and turn on **Verify New Snapshots** for the datastore:
-a machine is removed only after PBS reports its backup verified, so without it every freeze fails and the
-machine stays. Then install the freeze plugin on every node ("The freeze plugin" in
+Admins set this up by hand; carrel does not manage the backup storage. Any PVE storage that holds
+backups works. With a Proxmox Backup Server, add the datastore to Proxmox VE as a PBS storage (use a
+namespace of its own for frozen machines) and turn on **Verify New Snapshots** for the datastore: a
+machine is removed only after PBS reports its backup verified, so without it every freeze fails and the
+machine stays. A storage of any other type (a directory, NFS) verifies no backup: there the machine is
+removed once the backup task ended well and the backup is on the storage with a size, so nothing has
+read the backup back. On a cluster of more than one node the storage must be shared, since a thaw runs
+on any node. Then install the freeze plugin on every node ("The freeze plugin" in
 [`operator-handbook.md`](operator-handbook.md)); its environment names the storage and the wait for the
 verification. `/etc/carrel/config.json` keeps two settings:
 

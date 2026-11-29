@@ -31,7 +31,7 @@ The service has 5 calls.
 | Call | What it must do |
 |---|---|
 | `Describe` | Name the plugin, its version, the contract revision (`contract: 1`), its operations, quota dimensions and object kinds. Answer from constants: no network, no state. |
-| `Probe` | Say whether this node can run the plugin. Check the API answers and the token holds every privilege the operations need. Put the fix in `reason`, such as the script to run. |
+| `Probe` | Say whether this node can run the plugin. Check the API answers and the token holds every privilege the operations need. Put the fix in `reason`, such as the script to run. A supported plugin may use `reason` to say how it runs on this node; `node_list` shows it. |
 | `StartOperation` | Start the operation once per key. The same key again returns the same operation. |
 | `GetOperation` | Read the operation of a key. `NOT_FOUND` only when the plugin never had the key. |
 | `Cancel` | Stop an operation that is not done. A done one is returned as it is. |

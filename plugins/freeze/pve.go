@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -111,8 +112,9 @@ var sdnZones = []string{"tenants", "private"}
 
 // needed are the privileges the token must hold, by the path they are held on.
 // VM.Config.Options clears a guest's onboot; Sys.Audit on the node lists the
-// starts of a guest by any user, not only the token's own; a thaw restores
-// the disks to the guest storage and the NICs to their networks.
+// starts of a guest by any user, not only the token's own; Datastore.Allocate
+// also reads the backup storage's configuration; a thaw restores the disks to
+// the guest storage and the NICs to their networks.
 func needed(storage, guestStorage, node string) map[string][]string {
 	need := map[string][]string{
 		"/vms":                {"VM.Audit", "VM.Backup", "VM.Allocate", "VM.Config.Options"},
@@ -153,6 +155,68 @@ func (p *pve) missing(ctx context.Context, storage, guestStorage string) ([]stri
 		}
 	}
 	return out, nil
+}
+
+// backupStore is the backup storage as the cluster configures it.
+type backupStore struct {
+	Storage string `json:"storage"`
+	Type    string `json:"type"`
+	Content string `json:"content"`
+	Shared  int    `json:"shared"`
+	Nodes   string `json:"nodes"`
+	Disable int    `json:"disable"`
+}
+
+// verifies reports a storage whose backups get a verification state. Only a
+// Proxmox Backup Server gives one: on any other type a backup never has it,
+// so the type decides, never a backup that lacks the state (#992).
+func (b *backupStore) verifies() bool { return b.Type == "pbs" }
+
+// holdsBackups reports the content type a vzdump needs.
+func (b *backupStore) holdsBackups() bool {
+	return slices.Contains(strings.Split(b.Content, ","), "backup")
+}
+
+// storageOf is the storage as the cluster configures it, or nil when the
+// cluster has none by that name or keeps it off this node. The configuration
+// answers at once. The node's own storage list first checks every storage
+// the node has, and one slow check outlasts the time a plugin has to answer:
+// an NFS server that drops port 111 costs 10 seconds each time (#992).
+func (p *pve) storageOf(ctx context.Context, storage string) (*backupStore, error) {
+	data, err := p.do(ctx, http.MethodGet, "/storage/"+url.PathEscape(storage), nil)
+	if err != nil {
+		var api *apiError
+		if errors.As(err, &api) && api.Status == http.StatusInternalServerError && strings.Contains(api.Message, "does not exist") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var st backupStore
+	if err := json.Unmarshal(data, &st); err != nil {
+		return nil, fmt.Errorf("PVE's storage configuration: %w", err)
+	}
+	if st.Type == "" {
+		return nil, errors.New("PVE gave the storage no type")
+	}
+	if st.Nodes != "" && !slices.Contains(strings.Split(st.Nodes, ","), p.node) {
+		return nil, nil
+	}
+	return &st, nil
+}
+
+// nodeCount is how many nodes the cluster has.
+func (p *pve) nodeCount(ctx context.Context) (int, error) {
+	data, err := p.do(ctx, http.MethodGet, "/nodes", nil)
+	if err != nil {
+		return 0, err
+	}
+	var list []struct {
+		Node string `json:"node"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return 0, fmt.Errorf("PVE's node list: %w", err)
+	}
+	return len(list), nil
 }
 
 // kinds are the API names of the guest kinds.

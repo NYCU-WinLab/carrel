@@ -683,8 +683,9 @@ wrong one (`snapshots/<vmid>-<name>` or `plugin_objects/snapshot/snapshot/<vmid>
 
 #### The freeze plugin
 
-`plugins/freeze` backs a stopped machine up to the backup storage, waits for the backup server to
-verify it, protects it and removes the machine; it also restores a frozen machine and removes
+`plugins/freeze` backs a stopped machine up to the backup storage, waits for a Proxmox Backup Server
+to verify it (a storage of any other type verifies nothing, and the plugin goes on once the backup
+task ended well), protects it and removes the machine; it also restores a frozen machine and removes
 freeze backups (#664, #720). carrel calls it under its own `machine_freeze` and `machine_thaw`: none
 of its operations is listed as a plugin tool. A frozen machine is a record of the plugin's `frozen`
 kind in `plugin_objects` (`freeze/frozen/<vmid>/<vmid>`), which keeps the machine row it froze with.
@@ -698,6 +699,15 @@ kind in `plugin_objects` (`freeze/frozen/<vmid>/<vmid>`), which keeps the machin
   `/etc/carrel/plugins/freeze-ca.pem`, mode 0644.
 - The token needs the privileges that README lists; Probe names any that are missing, and
   `catalog_get` shows the reason under `sites[].features.machine_freeze`.
+- The backup storage may be any PVE storage that holds backups. On a cluster of more than one node
+  it must be shared, or Probe says unsupported. `node_list` shows under the node's `plugins` which
+  of the 2 a freeze does there: wait for the verification, or go on with none.
+- Each node must list the storage's backups within 3 seconds, or Probe says unsupported there. A
+  node that logs `pvestatd: status update time (10.9 seconds)` checks a storage slowly: on NFS, let
+  the node reach TCP port 111 of the server, or have the server reject the port.
+- Upgrade carrel and the plugin together. A plugin from this release answers `verification: none`
+  on a storage that is no Proxmox Backup Server, and an older carrel marks such a frozen machine
+  `backup_unexpected`.
 - `backup_storage` and `freeze_verify_wait` in `config.json` are read and ignored from this release
   on; `freeze_release` and `frozen_total_gb` stay.
 - A thaw runs on the node carrel places the machine on, so every node needs the plugin.

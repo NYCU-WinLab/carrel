@@ -2048,9 +2048,11 @@ configuration, then infra machines, then tenant machines (opt-in, counted agains
 Tenant machines are backed up only to be frozen (issue #190). `machine_freeze` takes a stopped
 machine with no disk snapshots and none of the resources on the site's `freeze_release` list
 (default: bound public IPs, fixed public ports, special domains), runs `vzdump` to the
-PVE storage named by `backup_storage` in the carrel config, waits until PBS reports the backup verified
+site's backup storage, waits until PBS reports the backup verified
 (a missing or pending result keeps the machine), marks the backup protected (after the verification:
-PBS refuses the flag while it verifies a new snapshot), and only then deletes the machine. The copy runs
+PBS refuses the flag while it verifies a new snapshot), and only then deletes the machine. A storage
+that is no PBS verifies no backup: there the freeze goes on once the backup task ended well and the
+backup is on the storage (#992). The copy runs
 outside the writer lock, like a migration: the request is planned under it, the node works without it,
 and the records change under it again after checking that the machine is still stopped. The machine's
 row moves to the `frozen` kind: its VMID, name and internal address stay taken, so the domains,
@@ -2058,7 +2060,7 @@ ports and peers that point at it stay meaningful, and `vcpu`, `memory_mb`, `disk
 are released. `machine_thaw` checks the normal quota like a creation, restores the backup to the
 same VMID on a node chosen as for a creation, which is kept in the frozen row so a retry or a delete
 finds a half-restored machine; the backup goes only after the live row is committed. `machine_delete` on a frozen
-machine removes the backup. Frozen machines keep one copy on PBS: freezing is not an off-site backup.
+machine removes the backup. Frozen machines keep one copy on the backup storage: freezing is not an off-site backup.
 A freeze backup is told apart by its notes, which name the site (`carrel-freeze <site> <operation>`, #202:
 two sites may share a datastore and a VMID), and is reused by a retry only while the node's stamp proves
 the machine has not run or changed since; scheduled backups of the cluster are never read, counted or

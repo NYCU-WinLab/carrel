@@ -37,6 +37,10 @@ type run struct {
 	Note string `json:"note,omitempty"`
 	// VerifyBy is when the wait for the backup's verification ends, in Unix seconds.
 	VerifyBy int64 `json:"verify_by,omitempty"`
+	// Unverified says that the storage gives its backups no verification
+	// state, as the node listed it when the run began. A run saved without
+	// it waits for the verification, as every run did before (#992).
+	Unverified bool `json:"unverified,omitempty"`
 	// Digest and Started prove the machine is what the backup holds: its
 	// config digest and its newest start, taken before the backup was sent.
 	Digest  string `json:"digest,omitempty"`

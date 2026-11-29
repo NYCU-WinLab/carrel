@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Freeze and thaw (issue #190): a stopped machine is backed up to the PVE
-// storage that fronts the Proxmox Backup Server and removed from the cluster.
+// Freeze and thaw (issue #190): a stopped machine is backed up to the site's
+// backup storage and removed from the cluster.
 // Its row moves from "machines" into a frozen record (freeze_records.go), so
 // nothing that walks the live machines sees it, while its VMID, name and
 // internal address stay taken. Only the frozen quota and the address are
@@ -440,7 +440,11 @@ func (e *Execution) PerformFreeze() {
 	backup := obj(r["backup"])
 	// The plugin removed the machine: the record must be written whatever
 	// the result looks like, or the backup would be the only trace of it.
-	if !backupVolume.MatchString(str(backup["volid"])) || num(backup["size"]) <= 0 || backup["verification"] != "ok" || str(backup["note"]) == "" {
+	// The plugin writes "ok" for a backup its storage verified and "none" on
+	// a storage that verifies no backup (#992). Anything else is not a result
+	// of its own.
+	verified := backup["verification"] == "ok" || backup["verification"] == "none"
+	if !backupVolume.MatchString(str(backup["volid"])) || num(backup["size"]) <= 0 || !verified || str(backup["note"]) == "" {
 		slog.Error("freeze_result_unexpected", "vmid", m["vmid"], "result", r)
 		// The result names no backup the record could carry, so the record
 		// keeps the run key: the sweep keeps the backup by it, and an admin

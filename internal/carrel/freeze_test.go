@@ -1210,6 +1210,24 @@ func TestARefreezeKeepsTheBackupAnEarlierRunKept(t *testing.T) {
 	}
 }
 
+// On a storage that verifies no backup the plugin says "none": the record is
+// a whole one, not one marked for an admin (#992).
+func TestAFreezeOnAStorageThatVerifiesNothingIsWhole(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "freeze" {
+			return D{"volid": "local:backup/vzdump-qemu-10100-2026_11_29-00_00_00.vma.zst", "size": 1 << 30, "verification": "none", "note": "carrel-freeze test"}, nil
+		}
+		return inner(r, target)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if f == nil || f["backup_unexpected"] != nil || f["backup_volid"] != "local:backup/vzdump-qemu-10100-2026_11_29-00_00_00.vma.zst" || p.Store.Get("machines", "10100") != nil {
+		t.Fatalf("record %s", encoded(f))
+	}
+}
+
 // A freeze result that names no backup still writes the record, which keeps
 // the run key so the sweep keeps the backup, and is marked for an admin.
 func TestAMalformedFreezeResultKeepsTheRunKey(t *testing.T) {

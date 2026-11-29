@@ -101,7 +101,8 @@ func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
 	switch r["operation"] {
 	case "freeze":
 		b := obj(last)
-		if b["verification"] != "ok" || b["volid"] == nil {
+		// "none" is the plugin's word on a storage that verifies no backup (#992).
+		if (b["verification"] != "ok" && b["verification"] != "none") || b["volid"] == nil {
 			return D{"idempotency_key": key, "state": "failed", "done": true, "error": "the backup was not verified; it was removed"}, nil
 		}
 		result = D{"gone": true, "backup": pick(b, "volid", "size", "note", "verification")}

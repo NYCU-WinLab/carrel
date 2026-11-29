@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -166,14 +167,25 @@ func (s *server) parseDelete(req *pluginpb.StartRequest) (*run, error) {
 	return r, nil
 }
 
+// dumpFile is the file of a backup on a storage that keeps files, such as
+// vzdump-lxc-10100-2026_11_27-00_00_00.tar.zst.
+var dumpFile = regexp.MustCompile(`^vzdump-(?:qemu|lxc)-([0-9]+)-`)
+
 // volidVMID is the VMID in a backup volume, such as 10100 in
-// pbs:backup/vm/10100/2026-11-27T00:00:00Z, or 0.
+// pbs:backup/vm/10100/2026-11-27T00:00:00Z or in
+// local:backup/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst, or 0.
 func volidVMID(volid string) int {
 	parts := strings.Split(strings.SplitN(volid, ":", 2)[1], "/")
-	if len(parts) < 3 {
-		return 0
+	id := ""
+	switch {
+	case len(parts) >= 3:
+		id = parts[2]
+	case len(parts) == 2:
+		if m := dumpFile.FindStringSubmatch(parts[1]); m != nil {
+			id = m[1]
+		}
 	}
-	n, _ := strconv.Atoi(parts[2])
+	n, _ := strconv.Atoi(id)
 	return n
 }
 
@@ -208,6 +220,18 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 		}
 	}
 	if req.Operation == "thaw" {
+		// Only a storage that verifies backups gives one a state to ask for.
+		verifies := true
+		if state != guestWhole && b != nil {
+			st, problem, err := s.backupStore(ctx)
+			if err != nil {
+				return nil, refuse(codes.Unavailable, "read the backup storage: %v", err)
+			}
+			if problem != "" {
+				return nil, refuse(codes.FailedPrecondition, "%s", problem)
+			}
+			verifies = st.verifies()
+		}
 		switch {
 		case state == guestForeign:
 			return nil, refuse(codes.FailedPrecondition, "the VMID %d is in use by another guest; if it is an unlocked cut-off restore of this machine, %s",
@@ -223,7 +247,7 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 			r.Done, r.State, r.Result = true, "succeeded", thawResult(r, nil)
 		case state != guestWhole && b == nil:
 			return nil, refuse(codes.FailedPrecondition, "the backup %s is not on the storage", r.Volid)
-		case state != guestWhole && b.Verification.State != "ok":
+		case state != guestWhole && verifies && b.Verification.State != "ok":
 			return nil, refuse(codes.FailedPrecondition, "the backup %s is not verified", r.Volid)
 		}
 	} else if state == guestForeign || state == guestWhole {

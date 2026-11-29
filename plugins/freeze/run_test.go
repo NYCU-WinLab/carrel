@@ -32,6 +32,12 @@ type node struct {
 	// what the node does
 	dumpExit, destroyExit string // exit status of the task, "OK" unless set
 	verification          string // "ok" unless set
+	storeType             string // "pbs" unless set; any other type lists no verification
+	storeContent          string // "backup" unless set
+	storeFails            bool   // the storage configuration answers 500
+	noStore               bool   // the cluster does not have the storage
+	dumpLeavesNothing     bool   // the backup task ends well and the storage lists no backup
+	startDuringDump       bool   // someone starts and stops the machine while it is backed up
 	loseDumpAnswer        bool   // do the work, answer 504
 	// what happened
 	calls   []string
@@ -121,8 +127,12 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		upid := n.task("vzdump", n.dumpExit)
-		if n.dumpExit == "" || n.dumpExit == "OK" {
+		if (n.dumpExit == "" || n.dumpExit == "OK") && !n.dumpLeavesNothing {
 			n.backups[volid] = &backupEntry{notes: r.Form.Get("notes-template")}
+		}
+		if n.startDuringDump {
+			start := fmt.Sprintf("UPID:pve:%08X:%08X:%08X:qmstart:10100:alice@pve:", len(n.tasks)+1, 1, time.Now().Unix())
+			n.tasks = append(n.tasks, taskEntry{start, "qmstart", "OK", time.Now().Unix() + 1})
 		}
 		if n.loseDumpAnswer {
 			http.Error(w, "gateway timeout", 504)
@@ -143,15 +153,37 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		http.NotFound(w, r)
+	case r.Method == "GET" && path == "/storage/pbs":
+		var stores []map[string]any
+		if !n.storeFails {
+			stores = []map[string]any{}
+			if !n.noStore {
+				typ, content := n.storeType, n.storeContent
+				if typ == "" {
+					typ = "pbs"
+				}
+				if content == "" {
+					content = "backup"
+				}
+				stores = append(stores, map[string]any{"storage": "pbs", "type": typ, "content": content, "shared": 1})
+			}
+		}
+		storeConfig(w, "pbs", stores)
 	case r.Method == "GET" && path == "/nodes/pve/storage/pbs/content":
 		list := []map[string]any{}
 		for id, b := range n.backups {
-			v := n.verification
-			if v == "" {
-				v = "ok"
+			entry := map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected}
+			// Only a Proxmox Backup Server lists a verification state.
+			if n.storeType == "" || n.storeType == "pbs" {
+				v := n.verification
+				if v == "" {
+					v = "ok"
+				}
+				if v != "absent" {
+					entry["verification"] = map[string]any{"state": v}
+				}
 			}
-			list = append(list, map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected,
-				"verification": map[string]any{"state": v}})
+			list = append(list, entry)
 		}
 		reply(list)
 	case r.Method == "PUT" && strings.HasPrefix(path, "/nodes/pve/storage/pbs/content/"):
@@ -440,6 +472,11 @@ func TestFreezeRefusals(t *testing.T) {
 		"no reservation": {edit: func(r *pluginpb.StartRequest) { r.Reservation = "" }, code: codes.InvalidArgument},
 		"other machine":  {edit: func(r *pluginpb.StartRequest) { r.Params = `{"machine":"10101"}` }, code: codes.InvalidArgument},
 		"bad key":        {edit: func(r *pluginpb.StartRequest) { r.IdempotencyKey = "a b" }, code: codes.InvalidArgument},
+		// The storage's type decides whether a backup is waited for: one that
+		// cannot be read is never taken for "verifies nothing".
+		"storage unreadable": {setup: func(n *node) { n.storeFails = true }, code: codes.Unavailable},
+		"storage not there":  {setup: func(n *node) { n.noStore = true }, code: codes.FailedPrecondition},
+		"storage holds none": {setup: func(n *node) { n.storeContent = "iso,vztmpl" }, code: codes.FailedPrecondition},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, n := site(t)
@@ -488,5 +525,78 @@ func TestTheVerifyWaitComesFromTheEnvironment(t *testing.T) {
 	t.Setenv("CARREL_FREEZE_VERIFY_WAIT", "")
 	if s, _ := site(t); s.verifyWait != 1800*time.Second {
 		t.Fatalf("default %v", s.verifyWait)
+	}
+}
+
+// A storage that is no Proxmox Backup Server verifies no backup: the freeze
+// goes on once the backup task ended well and the backup is listed (#992).
+func TestFreezeOnAStorageThatVerifiesNothing(t *testing.T) {
+	for _, typ := range []string{"dir", "nfs"} {
+		t.Run(typ, func(t *testing.T) {
+			s, n := site(t)
+			n.storeType = typ
+			// No wait at all: the old rule aborted here at once.
+			s.verifyWait = 0
+			op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey)
+			res := resultOf(t, op)
+			b, _ := res["backup"].(map[string]any)
+			if op.State != "succeeded" || res["gone"] != true || b["verification"] != "none" || b["volid"] != volid {
+				t.Fatalf("op %+v", op)
+			}
+			if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 {
+				t.Fatalf("node: exists=%v backups=%+v", n.exists, n.backups)
+			}
+			if r, _ := s.runs.load("k1"); r == nil || !r.Unverified {
+				t.Fatalf("run %+v", r)
+			}
+		})
+	}
+}
+
+// The checks that need no verification still hold on such a storage.
+func TestAStorageThatVerifiesNothingKeepsTheOtherChecks(t *testing.T) {
+	// A failed backup task.
+	s, n := site(t)
+	n.storeType, n.dumpExit = "dir", "job errors"
+	if op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey); op.State != "failed" || !n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+		t.Fatalf("failed task: %+v", op)
+	}
+	// A task that ended well with no backup on the storage.
+	s, n = site(t)
+	n.storeType, n.dumpLeavesNothing = "dir", true
+	if op := finish(t, s, start(t, s, freezeReq("k2")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "not on the storage") || !n.exists {
+		t.Fatalf("no backup: %+v", op)
+	}
+	// A machine that ran during the backup.
+	s, n = site(t)
+	n.storeType, n.startDuringDump = "dir", true
+	if op := finish(t, s, start(t, s, freezeReq("k3")).IdempotencyKey); op.State != "failed" || !n.exists || len(n.backups) != 0 {
+		t.Fatalf("started: %+v backups %+v", op, n.backups)
+	}
+}
+
+// On a Proxmox Backup Server nothing changes: a backup with no state is one
+// that is not verified yet, and a run the old plugin saved still waits.
+func TestAPBSBackupWithNoStateStillWaits(t *testing.T) {
+	s, n := site(t)
+	n.verification = "absent"
+	start(t, s, freezeReq("k1"))
+	if op := get(t, s, "k1"); op.Done || op.Message != "verify" || !n.exists {
+		t.Fatalf("op: %+v", op)
+	}
+	r, _ := s.runs.load("k1")
+	if r == nil || r.Unverified {
+		t.Fatalf("run %+v", r)
+	}
+	// The type the cluster gives later does not change a run that began on a PBS.
+	n.mu.Lock()
+	n.storeType = "dir"
+	n.mu.Unlock()
+	if op := get(t, s, "k1"); op.Done || !n.exists {
+		t.Fatalf("the run stopped waiting: %+v", op)
+	}
+	s.now = func() time.Time { return time.Now().Add(s.verifyWait + time.Second) }
+	if op := get(t, s, "k1"); op.State != "failed" || !strings.Contains(op.Error, "not verified in time") || !n.exists {
+		t.Fatalf("op %+v", op)
 	}
 }

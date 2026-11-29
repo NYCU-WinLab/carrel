@@ -6,7 +6,12 @@ Proxmox VE HTTP API. A frozen machine is a record of the `frozen` object kind; i
 
 `freeze` runs: the plugin takes a stop-mode backup of the stopped machine to the backup
 storage (`vzdump`), waits for the backup server to verify it, protects it, then removes the machine
-from the node. A failed, unverified or cancelled backup is removed and the machine stays. If the
+from the node. A failed, unverified or cancelled backup is removed and the machine stays.
+Only a Proxmox Backup Server verifies a backup. The cluster's storage configuration gives the storage's type
+before the backup starts, and the run keeps it: on any other type (a directory, NFS) the plugin does
+not wait, and goes on once the backup task ended well and the backup is on the storage with a size
+(#992). The type decides, never a backup that lacks a verification state: on a Proxmox Backup Server
+such a backup is one that is not verified yet. The result's `backup.verification` is `ok` or `none`. If the
 removal itself fails the backup is kept, since a half removed machine leaves it the only whole copy.
 The PVE task's UPID is stored under the idempotency key in `$STATE_DIRECTORY`, so a restarted plugin
 finds the task again. The core checks the site's release list (public IPs, special ports and
@@ -50,9 +55,17 @@ The plugin reads its own environment, never the control plane config:
 | `CARREL_GUEST_STORAGE` | the site's guest storage (the node agent's `storage`), where a thaw restores the disks |
 | `CARREL_TENANT_POOL` | the PVE pool a thaw restores the machine into; `configure-freeze-plugin.py` creates `carrel-tenants` and writes it. Unset, a restore names no pool. PVE checks `VM.Allocate` on `/vms/<vmid>` or `/pool/<pool>` for it |
 | `CARREL_SITE` | this carrel site's name, the site file's `site` (such as `b09`); every backup note names it |
-| `CARREL_FREEZE_VERIFY_WAIT` | seconds to wait for a backup's verification, 0 to 3600, `1800` unless set |
+| `CARREL_FREEZE_VERIFY_WAIT` | seconds to wait for a backup's verification on a Proxmox Backup Server, 0 to 3600, `1800` unless set |
 
-Probe says unsupported when no backup storage, guest storage or site is set, or when the token lacks `VM.Audit`,
+Probe says unsupported when the node does not have the backup storage, when the storage is disabled
+or does not hold the content type `backup`, or when it is local to each node on a cluster of more
+than one node (a thaw runs on any node, and would not find the backup). It also asks the node to
+list the backups on the storage and says unsupported when that takes more than 3 seconds: a freeze
+reads that list as it goes, inside the 5 seconds a plugin has to answer. PVE checks a storage before
+it lists it, and on NFS that check waits 10 seconds when the node cannot reach port 111 of the
+server. When the plugin is supported, its `reason` says which of the 2 a freeze does here: wait for
+the verification, or go on with none.
+Probe also says unsupported when no backup storage, guest storage or site is set, or when the token lacks `VM.Audit`,
 `VM.Backup`, `VM.Allocate` and `VM.Config.Options` on `/vms`, `Datastore.Audit`,
 `Datastore.AllocateSpace` and `Datastore.Allocate` on the storage, `Datastore.AllocateSpace` on the
 guest storage, `Sys.Audit` on `/nodes/<node>`, or `SDN.Use` on `/sdn/zones/tenants` and
