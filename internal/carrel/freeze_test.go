@@ -278,20 +278,20 @@ func TestRetriedFreezeKeepsItsBackupIdentity(t *testing.T) {
 	saved := pluginPatience
 	pluginPatience = 20 * time.Millisecond
 	t.Cleanup(func() { pluginPatience = saved })
-	ids, failed := []any{}, false
+	ids, blocked := []any{}, true
 	intercept(b, func(r D) (any, error, bool) {
 		if r["op"] != "freeze" {
 			return nil, nil, false
 		}
 		ids = append(ids, r["freeze_id"])
 		*seen = append(*seen, "freeze")
-		if !failed {
-			failed = true
+		if blocked {
 			return nil, errUnreachable, true
 		}
 		return nil, nil, false
 	})
 	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+	blocked = false
 	if failure(r)["code"] != "backend_unavailable" || p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
 		t.Fatalf("the first attempt did not leave the machine: %s", encoded(r))
 	}
@@ -349,7 +349,9 @@ func TestABackupKeptAfterAFailedRemovalIsNamed(t *testing.T) {
 	if failure(r)["code"] != "plugin_failed" || m == nil || obj(m["freeze_backup"])["volid"] != "pbs:backup/vm/10100/kept" {
 		t.Fatalf("the kept backup is not named: %s %s", encoded(r), encoded(m))
 	}
-	assertOK(t, p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true)))
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	assertOK(t, run)
+	awaitState(t, p, opOf(run), "succeeded")
 	if !contains(arr(sweep["keep_volids"]), "pbs:backup/vm/10100/kept") {
 		t.Fatalf("the sweep may remove it: %s", encoded(sweep))
 	}
@@ -427,6 +429,7 @@ func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
 	intercept(b, func(r D) (any, error, bool) {
 		switch r["op"] {
 		case "thaw":
+			*seen = append(*seen, "thaw")
 			return D{"thaw_backup": D{"volid": "pbs:backup/vm/10100/2026-10-26T00:00:00Z", "note": "carrel-freeze test"}}, nil, true
 		case "backup_remove":
 			recorded = append(recorded, p.Store.Get("machines", "10100") != nil && frozenRow(p.Store, 10100) == nil)
@@ -507,15 +510,15 @@ func TestAFreezeStoppedAfterItsRowIsWrittenKeepsTheBackup(t *testing.T) {
 			saved := pluginPatience
 			pluginPatience = 20 * time.Millisecond
 			t.Cleanup(func() { pluginPatience = saved })
-			failed := false
+			blocked := true
 			intercept(b, func(r D) (any, error, bool) {
-				if r["op"] == "freeze" && !failed {
-					failed = true
+				if r["op"] == "freeze" && blocked {
 					return nil, errUnreachable, true
 				}
 				return nil, nil, false
 			})
 			r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+			blocked = false
 			id := opOf(r)
 			if failure(r)["code"] == nil || frozenRow(p.Store, 10100) != nil || p.Store.Get("machines", "10100") == nil {
 				t.Fatalf("setup: %s", encoded(r))
@@ -1086,7 +1089,8 @@ func TestFreezeRemovesTheRecordWhenReconcileFails(t *testing.T) {
 	p, b, _ := freezeSite(t)
 	deleted := false
 	intercept(b, func(r D) (any, error, bool) {
-		if r["op"] == "action" && r["action"] == "delete" {
+		// The plugin removes the machine in its run.
+		if r["op"] == "freeze" {
 			deleted = true
 		}
 		if r["op"] == "reconcile" && deleted {

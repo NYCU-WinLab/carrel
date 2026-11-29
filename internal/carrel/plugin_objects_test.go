@@ -225,7 +225,8 @@ func TestPluginObjectsHoldTheirMachine(t *testing.T) {
 		if r := member(p, "machine_delete", D{"machine": "box", "confirm": "box", "wait_seconds": 5}); failure(r)["code"] != "conflict" {
 			t.Fatalf("frozen delete: %s", encoded(r))
 		}
-		if len(p.Store.Objects(pluginObjectRows)) != 1 {
+		// The copy and the frozen machine's own record.
+		if len(p.Store.Objects(pluginObjectRows)) != 2 {
 			t.Fatal("the frozen delete dropped the record")
 		}
 	})

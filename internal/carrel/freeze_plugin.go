@@ -56,17 +56,35 @@ func (e *Execution) requireFreeze() {
 	}
 }
 
-// freezeKey is the idempotency key of the plan's current plugin run: the
-// operation's id and the run's number. A run known to have failed gives way
-// to the next number, so a retry backs up again rather than reading the
-// failure; one whose fate is unknown keeps its key, so a retry asks after it.
-func freezeKey(op D, plan D) string {
-	if k := str(plan["key"]); k != "" {
+// freezeKey is the idempotency key of the operation's current plugin run,
+// kept under field ("freeze_run" or "thaw_run") beside the plan, which a
+// retry plans anew: the operation's id and the run's number. A run known to
+// have failed gives way to the next number (dropFreezeKey), so a retry backs
+// up again rather than reading the failure; one whose fate is unknown keeps
+// its key, so a retry asks after it.
+func freezeKey(op D, field string) string {
+	run := obj(op[field])
+	if k := str(run["key"]); k != "" {
 		return k
 	}
-	plan["runs"] = integer(plan["runs"]) + 1
-	plan["key"] = fmt.Sprintf("%s-%d", op["id"], integer(plan["runs"]))
-	return str(plan["key"])
+	run["runs"] = integer(run["runs"]) + 1
+	run["key"] = fmt.Sprintf("%s-%d", op["id"], integer(run["runs"]))
+	op[field] = run
+	return str(run["key"])
+}
+
+// pendingFreezeRun says the operation has a run under field whose fate is
+// unknown or which succeeded unrecorded: a retry must ask after it, whatever
+// the node shows now.
+func pendingFreezeRun(op D, field string) bool {
+	return op != nil && str(obj(op[field])["key"]) != ""
+}
+
+// dropFreezeKey forgets the key of a run known to have ended.
+func dropFreezeKey(op D, field string) {
+	run := obj(op[field])
+	delete(run, "key")
+	op[field] = run
 }
 
 // freezeCall runs operation of the freeze plugin on node to its end and

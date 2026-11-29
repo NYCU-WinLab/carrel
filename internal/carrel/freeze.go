@@ -184,11 +184,14 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	}
 	// A freeze that stopped after the backup: the machine row is all that is left to remove.
 	resumed := frozenRow(e.S, m["vmid"]) != nil && (m["state"] == "deleting" || e.freezeCommitted(m["vmid"]))
-	if !resumed {
+	// A retry of a run whose fate is unknown asks the plugin after it: the
+	// machine may already be gone from its node.
+	pending := pendingFreezeRun(e.Op, "freeze_run")
+	if !resumed && !pending {
 		e.freezeChecks(n, m)
 	}
 	delta := freezeDelta(m)
-	if !resumed {
+	if !resumed && !pending {
 		e.Quota(t, delta)
 	}
 	if dry {
@@ -261,7 +264,7 @@ func (e *Execution) SweepBackups() D {
 		if op["tool"] == "machine_freeze" {
 			plan := obj(op["freeze"])
 			keep = append(keep, "carrel-freeze "+str(op["id"]))
-			if k := str(plan["key"]); k != "" {
+			if k := str(obj(op["freeze_run"])["key"]); k != "" {
 				keep = append(keep, "carrel-freeze "+k)
 			}
 			if b := obj(plan["backup"]); b["volid"] != nil {
@@ -293,8 +296,7 @@ func (e *Execution) PerformFreeze() {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
 		e.Op["phase"] = "freezing_machine"
-		key = freezeKey(e.Op, plan)
-		e.Op["freeze"] = plan
+		key = freezeKey(e.Op, "freeze_run")
 		e.P.Operations.Save(e.Op)
 	}()
 	// A run known to have failed left the machine as it was, and the next
@@ -304,8 +306,7 @@ func (e *Execution) PerformFreeze() {
 	ended := func(r D) {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
-		delete(plan, "key")
-		e.Op["freeze"] = plan
+		dropFreezeKey(e.Op, "freeze_run")
 		e.P.Operations.Save(e.Op)
 		if kept := obj(obj(decodeResult(r["error_details"]))["backup_kept"]); kept["volid"] != nil {
 			if row := e.S.Get("machines", str(plan["vmid"])); row != nil {
@@ -485,15 +486,13 @@ func (e *Execution) PerformThaw() {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
 		e.Op["phase"] = "restoring_machine"
-		key = freezeKey(e.Op, plan)
-		e.Op["thaw"] = plan
+		key = freezeKey(e.Op, "thaw_run")
 		e.P.Operations.Save(e.Op)
 	}()
 	ended := func(D) {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
-		delete(plan, "key")
-		e.Op["thaw"] = plan
+		dropFreezeKey(e.Op, "thaw_run")
 		e.P.Operations.Save(e.Op)
 	}
 	r := e.freezeCall(str(f["thaw_node"]), "machine_thaw", key, D{"machine": str(f["vmid"])}, thawFacts(f), frozenRecordID(f["vmid"]), ended)
