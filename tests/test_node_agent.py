@@ -1,5 +1,6 @@
 """node-agent and its helpers, without a live node: PVE reads and commands are replaced."""
 
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -205,6 +206,7 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     )
     calls = []
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    monkeypatch.setattr(module, "ensure_pool", lambda: calls.append(("ensure_pool",)))
     real_write = module.write
     monkeypatch.setattr(
         module,
@@ -218,6 +220,8 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
         assert module.create(machine)["state"] == "running"
         clone = next(c for c in calls if c[:2] == ("qm", "clone"))
         assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "0"
+        assert clone[clone.index("--pool") + 1] == "carrel-tenants"
+        assert calls.index(("ensure_pool",)) < calls.index(clone)
         # qm clone dropped the reconcile's firewall file: it is back before the first start.
         firewall = calls.index(("write", "/etc/pve/firewall/10100.fw"))
         assert calls.index(clone) < firewall < calls.index(("qm", "start", 10100))
@@ -226,7 +230,7 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     else:
         with pytest.raises(ValueError, match="immutable"):
             module.create(machine)
-        assert not [c for c in calls if c[0] != "write"]
+        assert not [c for c in calls if c[0] not in ("write", "ensure_pool")]
 
 
 @pytest.mark.parametrize("disk", ["local-zfs:base-9010-disk-0", "local-lvm:base-9010-disk-0"])
@@ -246,6 +250,7 @@ def test_linked_clone_template_must_live_on_the_configured_storage(monkeypatch, 
     calls = []
     monkeypatch.setattr(module, "first_firewall", lambda m: None)
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
     if disk.startswith("local-zfs:"):
         assert module.create(machine)["state"] == "running"
         assert any(c[:2] == ("qm", "clone") for c in calls)
@@ -1038,6 +1043,7 @@ def test_an_iso_machine_is_created_empty_with_its_tenants_iso(monkeypatch, tmp_p
     monkeypatch.setattr(module, "first_firewall", lambda m: None)
     calls = []
     monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "status: stopped")
+    monkeypatch.setattr(module, "ensure_pool", lambda: calls.append(("ensure_pool",)))
     vol = "shared:iso/carrel-t001-netinst-abababababab.iso"
     vm = dict(
         MACHINE,
@@ -1054,6 +1060,8 @@ def test_an_iso_machine_is_created_empty_with_its_tenants_iso(monkeypatch, tmp_p
     create = next(c for c in calls if c[:2] == ("qm", "create"))
     assert f"{vol},media=cdrom" in create and "order=scsi0;ide2" in create and "ovmf" in create
     assert any(str(a).startswith("local-zfs:1,version=v2.0") for a in create)
+    assert create[create.index("--pool") + 1] == "carrel-tenants"
+    assert calls.index(("ensure_pool",)) < calls.index(create)
     for bad in [
         "shared:iso/carrel-t002-netinst-abababababab.iso",
         "other:iso/carrel-t001-netinst-abababababab.iso",
@@ -2395,6 +2403,8 @@ def test_a_retried_create_keeps_the_user_file_a_reset_wrote(monkeypatch, tmp_pat
     monkeypatch.setattr(module, "owned", lambda m, **kw: {})
     monkeypatch.setattr(module, "write", lambda path, data, mode: Path(path).write_text(data))
     monkeypatch.setattr(module, "run", lambda *a, **k: pytest.fail("a retry must not reconfigure the VM"))
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
     real_exists = Path.exists
     monkeypatch.setattr(
         module.Path,
@@ -2821,3 +2831,43 @@ def test_pool_adopt_second_run_changes_nothing(monkeypatch):
     )
     assert module.pool_adopt() == []
     assert not [c for c in commands if c[:2] == ["pvesh", "set"]]
+
+
+def test_a_retried_create_of_a_half_made_guest_ends_in_the_pool(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    added = []
+    monkeypatch.setattr(module, "pool_add", added.append)
+    marker = module.provision_marker(MACHINE)
+    (tmp_path / "create-10100.json").write_text(json.dumps({"marker": marker, "complete": False}))
+    monkeypatch.setattr(module, "cloud_init_files", lambda m: {})
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kw: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    monkeypatch.setattr(module, "run", lambda *a, **k: "status: running")
+    real_exists = module.Path.exists
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: True if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
+    )
+    assert module.create(dict(MACHINE))["state"] == "running"
+    assert added == [10100]
+
+
+def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "PVE_NODES", tmp_path / "nodes")
+    monkeypatch.setattr(module, "ct_template", lambda image: "local:vztmpl/t")
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    calls = []
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "status: running")
+    with contextlib.suppress(Exception):
+        module.create(dict(MACHINE, kind="ct"))
+    create = next(c for c in calls if c[:2] == ("pct", "create"))
+    assert create[create.index("--pool") + 1] == "carrel-tenants"
