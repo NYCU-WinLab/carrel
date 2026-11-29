@@ -258,7 +258,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			out = append(out, pub)
 		}
 		if tool == "machine_list" {
-			for _, f := range e.S.Objects("frozen", n) {
+			for _, f := range frozenRows(e.S, n) {
 				// Seen as a machine too while a freeze is being finished.
 				if find(ms, func(m D) bool { return m["vmid"] == f["vmid"] }) == nil {
 					out = append(out, e.PublicFrozen(f))
@@ -429,7 +429,7 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			// A thaw whose backup could not be removed: the machine is going, so is its backup.
 			if backup := obj(m["thaw_backup"]); len(backup) > 0 {
 				if problem := attempt(func() {
-					e.Call(D{"op": "backup_remove", "machine": m, "volid": backup["volid"], "note": backup["note"]})
+					e.freezeAdmin(e.P.nodeOf(m).Name, "frozen_delete", D{"volid": backup["volid"], "note": backup["note"]})
 				}); problem != nil {
 					slog.Warn("thaw_backup_not_removed", "vmid", m["vmid"], "volid", backup["volid"])
 				}
@@ -503,8 +503,8 @@ func parseExpiry(v string) time.Time {
 func (e *Execution) capabilities() D {
 	c := clone(obj(Contract["capabilities"]))
 	c["custom_image_import"] = e.P.Config.Fetch
-	// Freezing needs the PVE storage of the backup server (issue #190).
-	c["machine_freeze"] = e.P.Config.BackupStorage != ""
+	// Freezing needs a node that runs the freeze plugin (#190, #720).
+	c["machine_freeze"] = e.P.freezeProblem() == ""
 	// Public addresses per machine (issue #91): how many the pool has free.
 	c["public_ips"] = D{"offered": len(e.publicPool()) > 0, "free": len(e.freePublicIPs())}
 	// Routed IPv6 per machine (issue #142): machine_create ipv6=true. Shown

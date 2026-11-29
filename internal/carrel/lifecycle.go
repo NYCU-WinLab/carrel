@@ -18,7 +18,7 @@ func machineIdentity(m D) []any { return []any{m["allocation_id"], m["created_at
 func (e *Execution) freeSlot(t D) int {
 	n := integer(t["n"])
 	used := map[int]bool{}
-	for _, m := range append(e.S.Objects("machines", n), e.S.Objects("frozen", n)...) {
+	for _, m := range append(e.S.Objects("machines", n), frozenRows(e.S, n)...) {
 		used[integer(m["vmid"])] = true
 	}
 	for _, g := range e.goneRecords(n) {
@@ -514,7 +514,7 @@ func (e *Execution) removeMachineRecord(n int, m D) {
 // does not answer, or a freeze that still holds the record, is left alone.
 func (e *Execution) SweepDeletedMachines() []D {
 	stuck := filter(e.S.Objects("machines"), func(m D) bool {
-		return m["state"] == "deleting" && e.S.Get("frozen", str(m["vmid"])) == nil
+		return m["state"] == "deleting" && frozenRow(e.S, m["vmid"]) == nil
 	})
 	if len(stuck) == 0 {
 		return nil

@@ -42,6 +42,9 @@ type run struct {
 	Digest  string `json:"digest,omitempty"`
 	Started int64  `json:"started,omitempty"`
 	Volid   string `json:"volid,omitempty"`
+	// Kept: the removal failed after the backup, which is kept as the only
+	// whole copy; the failure names it in error_details.
+	Kept bool `json:"kept,omitempty"`
 	Size    int64  `json:"size,omitempty"`
 	// Discard says that a delete found a cut-off restore to remove first.
 	Discard bool `json:"discard,omitempty"`

@@ -151,7 +151,7 @@ func (e *Execution) BuildGatewaySync(state D) gatewaySync {
 		}()
 		// The frozen machines and the services' routers are for this
 		// configuration only: the nodes get the state as it was.
-		view := D{"frozen": e.S.Objects("frozen"), pluginObjectRows: e.S.Objects(pluginObjectRows), "service_routes": e.serviceRoutes()}
+		view := D{"frozen": frozenRows(e.S), pluginObjectRows: e.S.Objects(pluginObjectRows), "service_routes": e.serviceRoutes()}
 		for k, v := range state {
 			view[k] = v
 		}

@@ -1,0 +1,165 @@
+package carrel
+
+import (
+	"fmt"
+	"slices"
+	"time"
+)
+
+// The freeze plugin does the work on the node (#720): the backup, its
+// verification and the removal of the machine, the restore, and the removal
+// of backups. carrel checks the request, keeps the records and moves the
+// machine row; it calls the plugin through the agent as a plugin tool's
+// operation does, but under its own tools machine_freeze and machine_thaw.
+
+// freezeNode is the node that runs a freeze plugin operation: prefer when it
+// reports the plugin, else the first undrained node that does, else "".
+func (e *Execution) freezeNode(prefer string) string {
+	if prefer != "" {
+		if _, ok := e.P.pluginInfo(prefer, frozenPlugin); ok {
+			return prefer
+		}
+	}
+	for _, n := range e.P.Nodes() {
+		if _, ok := e.P.pluginInfo(n.Name, frozenPlugin); ok && !e.drained(n.Name) {
+			return n.Name
+		}
+	}
+	return ""
+}
+
+// freezeProblem says why this site cannot freeze machines now, or "": no
+// node reports the freeze plugin as supported. The reason is the first
+// node's own, from its Probe.
+func (p *Platform) freezeProblem() string {
+	reason := "No node reports the freeze plugin"
+	for _, n := range p.Nodes() {
+		for _, pl := range p.Hub.Plugins(n.Name, time.Now()) {
+			if pl.Name != frozenPlugin {
+				continue
+			}
+			if pl.Supported {
+				return ""
+			}
+			if pl.Reason != "" && reason == "No node reports the freeze plugin" {
+				reason = fmt.Sprintf("The freeze plugin on node %s cannot run: %s", n.Name, pl.Reason)
+			}
+		}
+	}
+	return reason
+}
+
+// requireFreeze fails a freeze or a thaw on a site that cannot run one.
+func (e *Execution) requireFreeze() {
+	if problem := e.P.freezeProblem(); problem != "" {
+		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": problem})
+	}
+}
+
+// freezeKey is the idempotency key of the plan's current plugin run: the
+// operation's id and the run's number. A run known to have failed gives way
+// to the next number, so a retry backs up again rather than reading the
+// failure; one whose fate is unknown keeps its key, so a retry asks after it.
+func freezeKey(op D, plan D) string {
+	if k := str(plan["key"]); k != "" {
+		return k
+	}
+	plan["runs"] = integer(plan["runs"]) + 1
+	plan["key"] = fmt.Sprintf("%s-%d", op["id"], integer(plan["runs"]))
+	return str(plan["key"])
+}
+
+// freezeCall runs operation of the freeze plugin on node to its end and
+// returns its result. A failed run fails the call with the plugin's code; it
+// first gives ended the plugin's answer (nil for a refused start), which lets
+// the caller drop the run's key. A run the
+// plugin cannot be asked about for pluginPatience fails backend_unavailable
+// and keeps its key.
+func (e *Execution) freezeCall(node, operation, key string, params, machine D, reservation string, ended func(D)) D {
+	op, ok := e.P.pluginOperation(node, frozenPlugin, operation)
+	pl, _ := e.P.pluginInfo(node, frozenPlugin)
+	if !ok {
+		fail("backend_unavailable", fmt.Sprintf("Node %s does not report the freeze plugin with operation %s", node, operation),
+			D{"recovery": "retry_infrastructure"})
+	}
+	job := D{"op": "plugin", "plugin": frozenPlugin, "operation": operation, "idempotency_key": key}
+	target := e.P.nodeTarget(node)
+	var unreachable time.Time
+	ask := func(call string) D {
+		for {
+			r := merge(job, D{"call": call})
+			if call == "start" {
+				r["params"], r["operation_spec"] = params, PluginOperationSpec(pl, op)
+				if machine != nil {
+					r["machine"] = machine
+				}
+				if reservation != "" {
+					r["reservation"] = reservation
+				}
+			}
+			v, err := e.P.Backend.Call(e.Ctx, r, target)
+			if e.Ctx.Err() != nil {
+				panic(e.Ctx.Err())
+			}
+			if err == nil {
+				return obj(v)
+			}
+			code := str(obj(failureResult(err)["error"])["backend_code"])
+			switch {
+			case call == "start" && slices.Contains([]string{"invalid", "conflict", "plugin_refused"}, code):
+				// Refused before it ran: nothing was done under the key.
+				ended(nil)
+				pluginRefusal(code, frozenPlugin, node)
+			case call == "get" && code == "not_found":
+				fail("plugin_failed", "The freeze plugin has no record of the operation", D{"recovery": "retry"})
+			}
+			if unreachable.IsZero() {
+				unreachable = time.Now()
+			} else if time.Since(unreachable) > pluginPatience {
+				fail("backend_unavailable", fmt.Sprintf("The freeze plugin on node %s did not answer", node), D{"recovery": "retry_infrastructure"})
+			}
+			if !sleep(e.Ctx, pluginPoll) {
+				panic(e.Ctx.Err())
+			}
+		}
+	}
+	r := ask("start")
+	for !boolean(r["done"]) {
+		if e.Op != nil && (r["message"] != e.Op["message"] || r["progress"] != e.Op["progress"]) {
+			e.P.writer.Lock()
+			e.Op["progress"], e.Op["message"] = r["progress"], r["message"]
+			e.P.Operations.Save(e.Op)
+			e.P.writer.Unlock()
+		}
+		if !sleep(e.Ctx, pluginPoll) {
+			panic(e.Ctx.Err())
+		}
+		r = ask("get")
+	}
+	if r["state"] != "succeeded" {
+		ended(r)
+		if r["state"] == "cancelled" {
+			fail("cancelled", "The freeze plugin cancelled the operation", D{"recovery": "retry"})
+		}
+		pluginFailure(frozenPlugin, r)
+	}
+	return obj(decodeResult(r["result"]))
+}
+
+// decodeResult reads a plugin result, a JSON object or its text.
+func decodeResult(v any) any {
+	if s, ok := v.(string); ok {
+		return decode(s)
+	}
+	return v
+}
+
+// freezeAdmin runs an admin operation of the freeze plugin, which names no
+// machine, on the node prefer or another that reports the plugin.
+func (e *Execution) freezeAdmin(prefer, operation string, params D) D {
+	node := e.freezeNode(prefer)
+	if node == "" {
+		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": e.P.freezeProblem()})
+	}
+	return e.freezeCall(node, operation, operation+"-"+randomID(), params, nil, "", func(D) {})
+}

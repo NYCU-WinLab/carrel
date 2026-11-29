@@ -120,7 +120,9 @@ func (p *Platform) pluginRegistry() (map[string]*pluginTool, map[string]string) 
 	now := time.Now()
 	for _, n := range p.Config.Nodes {
 		for _, pl := range p.Hub.Plugins(n.Name, now) {
-			if !pl.Supported {
+			// carrel runs the freeze plugin under its own machine_freeze and
+			// machine_thaw (#720): none of its operations is a tool.
+			if !pl.Supported || pl.Name == frozenPlugin {
 				continue
 			}
 			for _, op := range pl.Operations {

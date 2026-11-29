@@ -333,6 +333,11 @@ func (s *server) answer(ctx context.Context, r *run) *pluginpb.Operation {
 	}
 	if r.Done {
 		op.State, op.Done, op.Error, op.ErrorCode, op.Message, op.Result = r.State, true, r.Error, r.ErrorCode, "", "{}"
+		if r.Kept {
+			// carrel keeps the backup named, so its sweep never removes it.
+			details, _ := json.Marshal(map[string]any{"backup_kept": map[string]any{"volid": r.Volid, "note": r.Note}})
+			op.ErrorDetails = string(details)
+		}
 		if r.Result != "" {
 			op.Result = r.Result
 		} else if r.State == "succeeded" {
@@ -526,6 +531,7 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 	}
 	if exists {
 		s.fail(r, "the machine was not removed ("+exit+"); the backup "+r.Volid+" is kept")
+		r.Kept = true
 		return false
 	}
 	r.Done, r.State = true, "succeeded"

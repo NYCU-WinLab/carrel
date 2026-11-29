@@ -76,6 +76,9 @@ type pluginObject struct {
 	TenantN   int    `json:"tenant_n,omitempty"`
 	IP        string `json:"ip,omitempty"`
 	Resources D      `json:"resources,omitempty"`
+	// Machine is a frozen machine's row, kept by the core (freeze_records.go):
+	// never shown, sent to the freeze plugin and made a machine again on a thaw.
+	Machine D `json:"machine,omitempty"`
 }
 
 // goneRecords are the records of tenant n that stand for a machine that has
@@ -83,7 +86,8 @@ type pluginObject struct {
 func (e *Execution) goneRecords(n int) []pluginObject {
 	out := []pluginObject{}
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows, n) {
-		if o.Gone {
+		// A frozen machine is read from its row, as before #720.
+		if o.Gone && !isFrozenRecord(o) {
 			out = append(out, o)
 		}
 	}

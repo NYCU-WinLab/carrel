@@ -279,7 +279,7 @@ func (e *Execution) recordedUsernames(t D) []string {
 	for _, k := range rowsOf[sshKey](e.S, "keys", n) {
 		add(k.By)
 	}
-	for _, m := range append(e.S.Objects("machines", n), e.S.Objects("frozen", n)...) {
+	for _, m := range append(e.S.Objects("machines", n), frozenRows(e.S, n)...) {
 		if str(m["ssh_user_ca"]) == "" || boolean(m["ca_backfilled"]) || (str(m["ca_sync"]) != "" && !boolean(m["ca_created"])) {
 			continue
 		}

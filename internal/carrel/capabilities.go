@@ -10,17 +10,14 @@ type feature struct {
 	check func(p *Platform) string
 }
 
-// features are decided from the configuration alone, so catalog_get and
-// the gate never call a node.
+// features are decided from the configuration and the plugins the nodes
+// last reported, so catalog_get and the gate never call a node.
 var features = []feature{
 	// Guest storage must be a ZFS pool (node-agent.py), so every site has it.
 	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform) string { return "" }},
-	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform) string {
-		if p.Config.BackupStorage == "" {
-			return "The site has no backup storage (backup_storage) to freeze machines to"
-		}
-		return ""
-	}},
+	// Freezing runs in the freeze plugin (#720): its Probe says why a node
+	// cannot, such as no backup storage or a token that lacks a privilege.
+	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform) string { return p.freezeProblem() }},
 	// node_undrain stays open: it undoes a drain made when there were more nodes.
 	{"machine_migrate", []string{"machine_migrate", "node_drain"}, func(p *Platform) string {
 		if len(p.Config.Nodes) < 2 {

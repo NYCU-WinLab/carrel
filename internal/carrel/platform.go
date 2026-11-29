@@ -367,7 +367,7 @@ func (e *Execution) Usage(t D) D {
 		used[dim] = len(e.S.Objects(kind, n))
 	}
 	// A frozen machine keeps its address and charges its disk to its own quota.
-	for _, f := range e.S.Objects("frozen", n) {
+	for _, f := range frozenRows(e.S, n) {
 		used["ips"] = num(used["ips"]) + 1
 		used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])
 	}

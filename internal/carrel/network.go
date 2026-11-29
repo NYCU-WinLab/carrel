@@ -417,7 +417,7 @@ func nextNIC(nics []D) int {
 
 func (e *Execution) Reconcile() D {
 	state := e.S.Desired()
-	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), e.S.Objects("frozen"))
+	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S))
 	for _, d := range domains {
 		if d["state"] == "configuring" {
 			d["state"] = "ready"
