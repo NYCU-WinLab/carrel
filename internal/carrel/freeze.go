@@ -644,30 +644,68 @@ func (e *Execution) PerformThaw() {
 	if f == nil {
 		fail("not_found", "The frozen machine was deleted while thawing")
 	}
-	var key string
-	sent := pendingFreezeRun(e.Op, "thaw_run")
-	func() {
-		e.P.writer.Lock()
-		defer e.P.writer.Unlock()
-		e.Op["phase"] = "restoring_machine"
-		key = freezeKey(e.Op, "thaw_run")
-		e.P.Operations.Save(e.Op)
-	}()
-	ended := func(r D) {
-		if r == nil && sent {
-			return
+	// A start the plugin refuses before it ran restored nothing: the thaw may
+	// be placed again, skipping the nodes that refused it (#1015).
+	refusedBy := []string{}
+	var r D
+	for {
+		var key string
+		sent := pendingFreezeRun(e.Op, "thaw_run")
+		func() {
+			e.P.writer.Lock()
+			defer e.P.writer.Unlock()
+			e.Op["phase"] = "restoring_machine"
+			key = freezeKey(e.Op, "thaw_run")
+			e.P.Operations.Save(e.Op)
+		}()
+		refused := false
+		ended := func(r D) {
+			if r == nil && sent {
+				return
+			}
+			refused = r == nil
+			e.P.writer.Lock()
+			defer e.P.writer.Unlock()
+			dropFreezeKey(e.Op, "thaw_run")
+			e.P.Operations.Save(e.Op)
 		}
-		e.P.writer.Lock()
-		defer e.P.writer.Unlock()
-		dropFreezeKey(e.Op, "thaw_run")
-		e.P.Operations.Save(e.Op)
+		node := str(f["thaw_node"])
+		err := attempt(func() {
+			r = e.freezeCall(node, "thaw", key, D{"machine": str(f["vmid"])}, thawFacts(f), frozenRecordID(f["vmid"]), ended)
+		})
+		if err == nil {
+			break
+		}
+		if !refused {
+			panic(err)
+		}
+		refusedBy = append(refusedBy, node)
+		if !e.placeThawAgain(f, refusedBy) {
+			panic(err)
+		}
 	}
-	r := e.freezeCall(str(f["thaw_node"]), "thaw", key, D{"machine": str(f["vmid"])}, thawFacts(f), frozenRecordID(f["vmid"]), ended)
 	e.P.writer.Lock()
 	defer e.P.writer.Unlock()
 	plan["result"] = r
 	e.Op["thaw"] = plan
 	e.P.Operations.Save(e.Op)
+}
+
+// placeThawAgain moves the begun thaw of f to a node that has not refused it
+// and reports whether there is one. A refused start restored nothing, so the
+// frozen row may name another node; when none is left it stays as it is.
+func (e *Execution) placeThawAgain(f D, refusedBy []string) bool {
+	e.P.writer.Lock()
+	defer e.P.writer.Unlock()
+	var node nodeRef
+	if attempt(func() {
+		node, _ = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(), refusedBy...)...)
+	}) != nil {
+		return false
+	}
+	f["thaw_node"] = node.Name
+	putFrozen(e.S, integer(e.Op["tenant_n"]), f)
+	return true
 }
 
 // FinishThaw records the restored machine. A backup the plugin could not

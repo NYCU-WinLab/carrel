@@ -1321,3 +1321,38 @@ func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
 		t.Fatalf("the thaw was placed on %v", m)
 	}
 }
+
+// A thaw start the plugin refuses on one node is placed again on another
+// (#1015): the first node ties on memory and wins, but refuses the start.
+func TestRefusedThawStartIsPlacedOnAnotherNode(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	inner := b.call
+	started := []string{}
+	var mu sync.Mutex
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" && target == "carrel02" {
+			v, err := inner(r, target)
+			return merge(obj(v), D{"node": "carrel02"}), err
+		}
+		return inner(r, target)
+	}
+	shimRefuses = func(r D, target string) bool {
+		if r["operation"] != "thaw" {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		started = append(started, target)
+		return target == "carrel02"
+	}
+	t.Cleanup(func() { shimRefuses = nil })
+	p.Config.Nodes = []NodeConfig{{Name: "carrel02", Target: "carrel02"}, p.Config.Nodes[0]}
+	p.Hub.Hello("carrel02", "s", AgentProtocol, "test", []PluginInfo{freezePluginInfo()})
+	p.Hub.Heartbeat("carrel02", "s", uint64(time.Now().UnixNano()), nil)
+	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
+	m := p.Store.Get("machines", "10100")
+	if m == nil || m["node"] != "carrel01" || len(started) != 2 || started[0] != "carrel02" || started[1] != "carrel-node" {
+		t.Fatalf("the thaw ended on %v, starts %v", m, started)
+	}
+}
