@@ -465,7 +465,7 @@ func (o *Operations) handleError(e *Execution, err any) {
 	}
 	op["state"] = "failed"
 	op["phase"] = "failed"
-	op["error"] = failureResult(err)["error"]
+	op["error"] = o.p.failureResult(err)["error"]
 	if op["plugin"] != nil {
 		if problem := attemptLogged("plugin_object_settle", func() { e.settlePluginObject(false) }); problem != nil {
 			op["error"] = merge(obj(op["error"]), D{"plugin_object": "not_settled"})

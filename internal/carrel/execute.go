@@ -13,7 +13,7 @@ func (p *Platform) Execute(ctx context.Context, tool string, a, w D) (result D) 
 	defer func() {
 		if r := recover(); r != nil {
 			logPanic("execute", r, "tool", tool)
-			result = failureResult(r)
+			result = p.failureResult(r)
 			_ = attempt(func() { e.S.Log(str(w["sub"]), nil, tool, a, str(obj(result["error"])["code"])) })
 		}
 	}()
