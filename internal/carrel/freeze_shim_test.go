@@ -83,6 +83,11 @@ var shimRunning bool
 // that refuses it before it ran (an older plugin on that node).
 var shimRefuses func(r D, target string) bool
 
+// shimPassUnverified lets the shim pass a succeeded freeze whose backup is not
+// verified through to the core, as a plugin could report one, so the core's own
+// check of backup.verification is tested.
+var shimPassUnverified bool
+
 // freezeShim answers a freeze plugin job with what handle answers its
 // legacy actions: done at once, failed on the first error.
 func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
@@ -109,7 +114,7 @@ func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
 	case "freeze":
 		b := obj(last)
 		// "none" is the plugin's word on a storage that verifies no backup (#992).
-		if (b["verification"] != "ok" && b["verification"] != "none") || b["volid"] == nil {
+		if !shimPassUnverified && ((b["verification"] != "ok" && b["verification"] != "none") || b["volid"] == nil) {
 			return D{"idempotency_key": key, "state": "failed", "done": true, "error": "the backup was not verified; it was removed"}, nil
 		}
 		result = D{"gone": true, "backup": pick(b, "volid", "size", "note", "verification")}

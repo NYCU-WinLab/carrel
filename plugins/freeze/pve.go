@@ -361,7 +361,10 @@ func (p *pve) start(ctx context.Context, r *run) (string, error) {
 			"vmid": {fmt.Sprint(r.VMID)}, "storage": {r.Storage}, "mode": {"stop"}, "notes-template": {r.Note},
 			// Protected by the task that writes it: a prune never sees the
 			// backup without its protection, on a storage that keeps files too.
-			"protected": {"1"}})
+			"protected": {"1"},
+			// vzdump prunes by default (remove=1) on a storage with
+			// prune-backups; a freeze must leave the machine's other backups.
+			"remove": {"0"}})
 	case "destroy", "discard":
 		data, err = p.do(ctx, http.MethodDelete, p.guest(r.Kind, r.VMID)+"?"+url.Values{"purge": {"1"}}.Encode(), nil)
 	case "restore":

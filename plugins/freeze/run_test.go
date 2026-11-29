@@ -147,7 +147,7 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(list)
 	case r.Method == "POST" && path == "/nodes/pve/vzdump":
-		if r.Form.Get("mode") != "stop" || r.Form.Get("storage") != "pbs" || r.Form.Get("vmid") != "10100" {
+		if r.Form.Get("mode") != "stop" || r.Form.Get("storage") != "pbs" || r.Form.Get("vmid") != "10100" || r.Form.Get("remove") != "0" {
 			http.Error(w, "bad request", 400)
 			return
 		}

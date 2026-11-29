@@ -1228,6 +1228,26 @@ func TestAFreezeOnAStorageThatVerifiesNothingIsWhole(t *testing.T) {
 	}
 }
 
+// A succeeded freeze whose backup is not verified still writes the record, and
+// marks it for an admin: the core checks backup.verification itself.
+func TestAnUnverifiedFreezeResultIsMarkedUnexpected(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	shimPassUnverified = true
+	t.Cleanup(func() { shimPassUnverified = false })
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "freeze" {
+			return D{"volid": "local:backup/vzdump-qemu-10100-2026_11_29-00_00_00.vma.zst", "size": 1 << 30, "verification": "pending", "note": "carrel-freeze test"}, nil
+		}
+		return inner(r, target)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if f == nil || f["backup_unexpected"] != true || len(arr(f["freeze_runs"])) == 0 {
+		t.Fatalf("record %s", encoded(f))
+	}
+}
+
 // A freeze result that names no backup still writes the record, which keeps
 // the run key so the sweep keeps the backup, and is marked for an admin.
 func TestAMalformedFreezeResultKeepsTheRunKey(t *testing.T) {
