@@ -7,7 +7,7 @@ import "fmt"
 type feature struct {
 	name  string
 	tools []string
-	check func(p *Platform) string
+	check func(p *Platform, s site) string
 }
 
 // features are decided from the configuration and the plugins the nodes
@@ -15,27 +15,27 @@ type feature struct {
 var features = []feature{
 	// Guest storage is a ZFS pool or an LVM thin pool (node-agent.py), and
 	// both take snapshots, so every site has it.
-	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform) string { return "" }},
+	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform, site) string { return "" }},
 	// Freezing runs in the freeze plugin (#720): its Probe says why a node
 	// cannot, such as no backup storage or a token that lacks a privilege.
-	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform) string { return p.freezeProblem() }},
+	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform, s site) string { return p.freezeProblem(s) }},
 	// node_undrain stays open: it undoes a drain made when there were more nodes.
-	{"machine_migrate", []string{"machine_migrate", "node_drain"}, func(p *Platform) string {
-		if len(p.home().Nodes) < 2 {
+	{"machine_migrate", []string{"machine_migrate", "node_drain"}, func(p *Platform, s site) string {
+		if len(s.Nodes) < 2 {
 			return "The site has one node, so there is nowhere to move a machine"
 		}
 		return ""
 	}},
-	{"image_import", []string{"image_import", "iso_import"}, func(p *Platform) string {
-		if !p.home().Fetch {
+	{"image_import", []string{"image_import", "iso_import"}, func(p *Platform, s site) string {
+		if !s.Fetch {
 			return "The site has no image fetcher (fetch)"
 		}
 		return ""
 	}},
 	// Every published name is served by the HTTPS gateway, a name in an
 	// added zone too. Listing and removing stay open.
-	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform) string {
-		if p.home().NoGateway {
+	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform, s site) string {
+		if s.NoGateway {
 			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
 		}
 		return ""
@@ -43,14 +43,14 @@ var features = []feature{
 	// No tool is closed by this one: a name in a zone an admin added
 	// (zone_add) needs no site zone, and a name that does fails where it
 	// is refused where it is planned (requireSiteNames).
-	{"site_names", []string{}, func(p *Platform) string {
+	{"site_names", []string{}, func(p *Platform, s site) string {
 		if p.Config.dnsOff() {
 			return noDNSProvider
 		}
 		return ""
 	}},
-	{"services", []string{"service_deploy"}, func(p *Platform) string {
-		if len(p.home().ServiceHosts) == 0 {
+	{"services", []string{"service_deploy"}, func(p *Platform, s site) string {
+		if len(s.ServiceHosts) == 0 {
 			return "The site has no service host (service_hosts)"
 		}
 		return ""
@@ -63,15 +63,19 @@ const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare
 // sites is what catalog_get shows: each site and, for every feature, whether
 // it has it and why not.
 func (p *Platform) sites() []D {
-	out := D{}
-	for _, f := range features {
-		if reason := f.check(p); reason != "" {
-			out[f.name] = D{"available": false, "reason": reason, "tools": f.tools}
-		} else {
-			out[f.name] = D{"available": true, "tools": f.tools}
+	list := []D{}
+	for _, s := range p.Sites() {
+		out := D{}
+		for _, f := range features {
+			if reason := f.check(p, s); reason != "" {
+				out[f.name] = D{"available": false, "reason": reason, "tools": f.tools}
+			} else {
+				out[f.name] = D{"available": true, "tools": f.tools}
+			}
 		}
+		list = append(list, D{"name": s.Name, "features": out, "plugins": p.pluginCatalog(s)})
 	}
-	return []D{{"name": p.home().Name, "features": out, "plugins": p.pluginCatalog()}}
+	return list
 }
 
 // siteChoices are the features a site lacks because its operator chose so,
@@ -102,7 +106,7 @@ func (p *Platform) requireNamed(name string) {
 }
 
 func (p *Platform) require(f feature) {
-	reason := f.check(p)
+	reason := f.check(p, p.home())
 	if reason == "" {
 		return
 	}

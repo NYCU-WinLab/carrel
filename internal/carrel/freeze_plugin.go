@@ -31,9 +31,9 @@ func (e *Execution) freezeNode(prefer string) string {
 // freezeProblem says why this site cannot freeze machines now, or "": no
 // node reports the freeze plugin as supported. The reason is the first
 // node's own, from its Probe.
-func (p *Platform) freezeProblem() string {
+func (p *Platform) freezeProblem(s site) string {
 	reason := "No node reports the freeze plugin"
-	for _, n := range p.Nodes() {
+	for _, n := range s.Nodes {
 		for _, pl := range p.Hub.Plugins(n.Name, time.Now()) {
 			if pl.Name != frozenPlugin {
 				continue
@@ -59,7 +59,7 @@ var processStart = time.Now()
 // operation has a run already sent. It waits pluginWaitForNode at most. A run
 // already sent then fails backend_unavailable, which a retry resumes.
 func (e *Execution) awaitFreezePlugin(tool string) {
-	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.freezeProblem() == "" {
+	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.freezeProblem(e.P.home()) == "" {
 		return
 	}
 	pending := pendingFreezeRun(e.Op, "freeze_run") || pendingFreezeRun(e.Op, "thaw_run")
@@ -76,7 +76,7 @@ func (e *Execution) awaitFreezePlugin(tool string) {
 		panic(Waiting{"waiting_for_plugin", now() + pluginRecheck})
 	}
 	if pending {
-		fail("backend_unavailable", "No node reports the freeze plugin", D{"recovery": "retry_infrastructure", "reason": e.P.freezeProblem()})
+		fail("backend_unavailable", "No node reports the freeze plugin", D{"recovery": "retry_infrastructure", "reason": e.P.freezeProblem(e.P.home())})
 	}
 }
 
@@ -92,7 +92,7 @@ func (p *Platform) anyAgentConnected() bool {
 
 // requireFreeze fails a freeze or a thaw on a site that cannot run one.
 func (e *Execution) requireFreeze() {
-	if problem := e.P.freezeProblem(); problem != "" {
+	if problem := e.P.freezeProblem(e.P.home()); problem != "" {
 		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": problem})
 	}
 }
@@ -250,7 +250,7 @@ func (e *Execution) heldCall() *Execution {
 func (e *Execution) freezeAdmin(prefer, operation string, params D) D {
 	node := e.freezeNode(prefer)
 	if node == "" {
-		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": e.P.freezeProblem()})
+		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": e.P.freezeProblem(e.P.home())})
 	}
 	return e.heldCall().freezeCall(node, operation, operation+"-"+randomID(), params, nil, "", func(D) {})
 }

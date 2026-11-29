@@ -159,6 +159,24 @@ type Config struct {
 
 	VMEnvironment D `json:"vm_environment,omitempty"`
 	NetBox        D `json:"netbox,omitempty"`
+
+	// Sites lists the sites by name, in place of the flat site keys (site,
+	// public_address, nodes, fetch, no_gateway, service_hosts, ipv6_prefix),
+	// PLAN 8.4 (#1036). A config lists 1 until each site has its own
+	// desired state and exit node.
+	Sites []SiteConfig `json:"sites,omitempty"`
+}
+
+// SiteConfig is one site of a config that lists them: one Proxmox cluster,
+// its nodes and what it has.
+type SiteConfig struct {
+	Name          string              `json:"name"`
+	PublicAddress string              `json:"public_address"`
+	Nodes         []NodeConfig        `json:"nodes"`
+	Fetch         bool                `json:"fetch,omitempty"`
+	NoGateway     bool                `json:"no_gateway,omitempty"`
+	ServiceHosts  []ServiceHostConfig `json:"service_hosts,omitempty"`
+	IPv6Prefix    string              `json:"ipv6_prefix,omitempty"`
 }
 
 // NodeConfig names a node and the SSH target that reaches it.
@@ -270,6 +288,21 @@ func (c Config) HasDNSProvider() bool { return !c.dnsOff() }
 var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
 func (c Config) Validate() error {
+	if len(c.Sites) > 0 {
+		if c.Site != "" || c.PublicAddress != "" || len(c.Nodes) > 0 || c.Fetch || c.NoGateway || len(c.ServiceHosts) > 0 || c.IPv6Prefix != "" {
+			return errors.New("sites replaces site, public_address, nodes, fetch, no_gateway, service_hosts and ipv6_prefix: set one or the other")
+		}
+		// Each site needs its own desired state and exit node before a
+		// control plane can run 2 (#1036).
+		if len(c.Sites) > 1 {
+			return errors.New("sites lists 1 site until sites have their own desired state")
+		}
+		s := c.Sites[0]
+		if s.Name == "" {
+			return errors.New("each site needs a name")
+		}
+		c.Sites, c.Site, c.PublicAddress, c.Nodes, c.Fetch, c.NoGateway, c.ServiceHosts, c.IPv6Prefix = nil, s.Name, s.PublicAddress, s.Nodes, s.Fetch, s.NoGateway, s.ServiceHosts, s.IPv6Prefix
+	}
 	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {
 		return errors.New("public_address must be an IPv4 address")
 	}

@@ -512,7 +512,7 @@ func (e *Execution) capabilities() D {
 	c := clone(obj(Contract["capabilities"]))
 	c["custom_image_import"] = e.P.home().Fetch
 	// Freezing needs a node that runs the freeze plugin (#190, #720).
-	c["machine_freeze"] = e.P.freezeProblem() == ""
+	c["machine_freeze"] = e.P.freezeProblem(e.P.home()) == ""
 	// Public addresses per machine (issue #91): how many the pool has free.
 	c["public_ips"] = D{"offered": len(e.publicPool()) > 0, "free": len(e.freePublicIPs())}
 	// Routed IPv6 per machine (issue #142): machine_create ipv6=true. Shown

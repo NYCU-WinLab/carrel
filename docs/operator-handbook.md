@@ -128,6 +128,10 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    name: a site that changes it finds its existing records foreign until their comments are
    changed to the new tag at the DNS provider. B09 has no `site`; setting it to `b09` changes
    nothing.
+   A config may instead list its site under `sites`, one entry with `name`, `public_address`,
+   `nodes`, `fetch`, `no_gateway`, `service_hosts` and `ipv6_prefix`, in place of the flat keys
+   of the same names (`site` becomes `name`). Use one form or the other. A config lists 1 site
+   until each site has its own desired state and exit node (#1036).
    The DNS provider is optional. A site that sets neither `cloudflare_zone` nor
    `cloudflare_token` runs without one: members register, machines, networks and public ports
    work, and `catalog_get` shows the feature `site_names` as unavailable. Names under `domain`

@@ -183,15 +183,24 @@ func (p *Platform) pluginOperation(node, plugin, operation string) (PluginOperat
 
 // pluginCatalog is what catalog_get shows of plugins: the tools, and the
 // reported operations left out with the reason.
-func (p *Platform) pluginCatalog() D {
+func (p *Platform) pluginCatalog(s site) D {
 	tools, left := p.pluginRegistry()
 	list := []D{}
 	for _, t := range tools {
+		nodes := []string{}
+		for _, n := range t.Nodes {
+			if s.has(n) {
+				nodes = append(nodes, n)
+			}
+		}
+		if len(nodes) == 0 {
+			continue
+		}
 		access := "admin"
 		if t.Member {
 			access = "member"
 		}
-		entry := D{"tool": t.Name, "plugin": t.Plugin, "operation": t.Operation, "access": access, "read_only": t.ReadOnly, "nodes": t.Nodes}
+		entry := D{"tool": t.Name, "plugin": t.Plugin, "operation": t.Operation, "access": access, "read_only": t.ReadOnly, "nodes": nodes}
 		if t.ObjectKind != "" {
 			entry["object"] = D{"kind": t.ObjectKind, "effect": t.ObjectEffect}
 		}
