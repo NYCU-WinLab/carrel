@@ -268,6 +268,18 @@ func (r *run) fail(code, message string) {
 	}
 }
 
+// failNothing fails the run and tells carrel the guest was not changed, so
+// carrel can drop the record it holds for the tag. The flag joins the
+// details the code already carries.
+func (r *run) failNothing(code, message string) {
+	r.fail(code, message)
+	if r.ErrorDetails == "" {
+		r.ErrorDetails = `{"made_nothing":true}`
+	} else {
+		r.ErrorDetails = `{"made_nothing":true,"recovery":"revise_request"}`
+	}
+}
+
 func (r *run) operation() *pluginpb.Operation {
 	op := &pluginpb.Operation{IdempotencyKey: r.Key, State: "running", Message: "waiting for PVE"}
 	if !r.Done {
@@ -363,7 +375,7 @@ func (s *Server) StartOperation(ctx context.Context, req *pluginpb.StartRequest)
 		return nil, refuse(codes.FailedPrecondition, "machine %d already has the tag %s", vmid, p.Name)
 	case op.Name == opRemove && !hasTag(tags, p.Name):
 		// The tag is gone from PVE: not_found lets carrel drop its record.
-		r.fail("not_found", fmt.Sprintf("machine %d has no tag %s", vmid, p.Name))
+		r.failNothing("not_found", fmt.Sprintf("machine %d has no tag %s", vmid, p.Name))
 		if req.GetDryRun() {
 			return r.operation(), nil
 		}
@@ -431,7 +443,13 @@ func (s *Server) apply(ctx context.Context, r *run, cfg guestConfig) (*pluginpb.
 		// No answer, and the guest does not show the change yet.
 		return nil, refuse(codes.Unavailable, "PVE did not answer the change: %v", err)
 	}
-	r.fail(refusalCode(pe), "PVE refused the change: "+pe.Message)
+	// A refused add left the tag absent, so carrel may drop its record. A
+	// refused remove left the tag on the guest: its record must stay.
+	if r.Operation == opAdd {
+		r.failNothing(refusalCode(pe), "PVE refused the change: "+pe.Message)
+	} else {
+		r.fail(refusalCode(pe), "PVE refused the change: "+pe.Message)
+	}
 	return s.finish(r)
 }
 

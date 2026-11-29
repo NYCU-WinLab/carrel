@@ -420,9 +420,9 @@ func TestARequestPVERefusesFailsTheOperation(t *testing.T) {
 		code   string
 		detail string
 	}{
-		{"permission", pveError{403, "Permission check failed (/vms/101, VM.Config.Options)"}, "", ""},
-		{"invalid", pveError{400, "Parameter verification failed. tags: invalid format"}, "invalid", `{"recovery":"revise_request"}`},
-		{"gone", pveError{404, "no such guest"}, "not_found", ""},
+		{"permission", pveError{403, "Permission check failed (/vms/101, VM.Config.Options)"}, "", `{"made_nothing":true}`},
+		{"invalid", pveError{400, "Parameter verification failed. tags: invalid format"}, "invalid", `{"made_nothing":true,"recovery":"revise_request"}`},
+		{"gone", pveError{404, "no such guest"}, "not_found", `{"made_nothing":true}`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -438,6 +438,35 @@ func TestARequestPVERefusesFailsTheOperation(t *testing.T) {
 			h.restart()
 			if again := h.must(start("k1", "add", "db", 101)); again.String() != op.String() {
 				t.Fatalf("answer changed: %v, then %v", op, again)
+			}
+		})
+	}
+}
+
+// A remove PVE refuses leaves the tag on the guest, so it never says
+// made_nothing: carrel must keep the record of a tag that still exists.
+func TestARefusedRemoveKeepsTheRecord(t *testing.T) {
+	cases := []struct {
+		name   string
+		refuse pveError
+		code   string
+		detail string
+	}{
+		{"conflict", pveError{500, "config file has been modified by another process (digest mismatch)"}, "conflict", ""},
+		{"permission", pveError{403, "Permission check failed (/vms/101, VM.Config.Options)"}, "", ""},
+		{"invalid", pveError{400, "Parameter verification failed. tags: invalid format"}, "invalid", `{"recovery":"revise_request"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.fake.guests[101].tags = "web;db"
+			h.fake.putRefuse = &c.refuse
+			op := h.must(start("k1", "remove", "db", 101))
+			if op.State != "failed" || !op.Done || op.ErrorCode != c.code || op.ErrorDetails != c.detail || strings.Contains(op.ErrorDetails, "made_nothing") {
+				t.Fatalf("operation: %+v", op)
+			}
+			if h.guestTags(101) != "web;db" {
+				t.Fatalf("guest tags %q", h.guestTags(101))
 			}
 		})
 	}
@@ -618,7 +647,7 @@ func TestRemove(t *testing.T) {
 func TestRemoveOfAnAbsentTagIsNotFound(t *testing.T) {
 	h := newHarness(t)
 	op := h.must(start("k1", "remove", "db", 101))
-	if op.State != "failed" || op.ErrorCode != "not_found" || !op.Done || op.Error == "" {
+	if op.State != "failed" || op.ErrorCode != "not_found" || !op.Done || op.Error == "" || op.ErrorDetails != `{"made_nothing":true}` {
 		t.Fatalf("operation: %+v", op)
 	}
 	if _, puts := h.calls(); puts != 0 || h.runs() != 1 {

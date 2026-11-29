@@ -530,6 +530,44 @@ func TestInterruptedThawIsFinishedOnTheSameNode(t *testing.T) {
 	}
 }
 
+// A thaw that was begun holds its compute: another create cannot take it,
+// and the retry does not fail its own quota check.
+func TestBegunThawReservesItsQuotaAcrossRetries(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	// Room for exactly the one machine.
+	p.Store.Exec(`UPDATE tenants SET quota='{"vcpu":2,"memory_mb":32768,"disk_gb":200,"machines":8,"ips":8,"frozen_gb":200}' WHERE n=1`)
+	failed := false
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "thaw" && r["discard"] == nil && !failed {
+			failed = true
+			return nil, errors.New("connection lost during the restore"), true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_thaw", D{"machine": "box"})
+	f := frozenRow(p.Store, 10100)
+	if failure(r)["code"] == nil || f == nil || f["thaw_reserved"] != true {
+		t.Fatalf("a begun thaw must keep a reservation on the frozen row: %s", encoded(r))
+	}
+	used := obj(obj(member(p, "quota_get", D{})["quota"])["used"])
+	if num(used["vcpu"]) != 2 || num(used["machines"]) != 1 {
+		t.Fatalf("the reserved compute is not counted: %s", encoded(used))
+	}
+	other := member(p, "machine_create", D{"name": "other", "cpu": 1, "dry_run": true})
+	if failure(other)["code"] != "quota_exceeded" && obj(other["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("another create took the reserved compute: %s", encoded(other))
+	}
+	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
+	if p.Store.Get("machines", "10100") == nil || frozenRow(p.Store, 10100) != nil {
+		t.Fatal("the retry did not finish the thaw")
+	}
+	used = obj(obj(member(p, "quota_get", D{})["quota"])["used"])
+	if num(used["vcpu"]) != 2 || num(used["machines"]) != 1 {
+		t.Fatalf("the reservation was not released into the live row: %s", encoded(used))
+	}
+}
+
 // A backup the plugin could not remove after a thaw stays named on the
 // recorded machine, and is removed by a retry.
 func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
@@ -556,6 +594,10 @@ func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
 	}
 	if listed := dicts(member(p, "machine_list", D{})["machines"]); len(listed) != 1 || listed[0]["state"] != "stopped" || listed[0]["thaw_backup"] != nil {
 		t.Fatal(encoded(listed))
+	}
+	kept := obj(p.Store.Get("machines", "10100")["thaw_backup"])
+	if kept["volid"] != "pbs:backup/vm/10100/2026-10-26T00:00:00Z" || kept["note"] != "carrel-freeze test" || frozenRow(p.Store, 10100) != nil {
+		t.Fatalf("a failed removal must leave thaw_backup on the live row and no frozen row: %v", kept)
 	}
 	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
 	if frozenOps(*seen, "thaw") != 1 || len(recorded) != 2 || !recorded[0] || !recorded[1] || p.Store.Get("machines", "10100")["thaw_backup"] != nil {
@@ -1278,6 +1320,37 @@ func TestARefreezeKeepsTheBackupAnEarlierRunKept(t *testing.T) {
 	}
 }
 
+// A freeze result that names no backup still writes the record, which keeps
+// the run key so the sweep keeps the backup, and is marked for an admin.
+func TestAMalformedFreezeResultKeepsTheRunKey(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "freeze" {
+			return D{"volid": "pbs:backup/vm/10100/x", "size": 1 << 30, "verification": "ok"}, nil
+		}
+		return inner(r, target)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if f == nil || f["backup_unexpected"] != true || len(arr(f["freeze_runs"])) == 0 {
+		t.Fatalf("record %s", encoded(f))
+	}
+	var sweep D
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			sweep = r
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	awaitState(t, p, opOf(run), "succeeded")
+	if !contains(arr(sweep["keep_keys"]), str(arr(f["freeze_runs"])[0])) {
+		t.Fatalf("keep_keys %v", sweep["keep_keys"])
+	}
+}
+
 // Just after a start no node has reported the freeze plugin yet: a freeze
 // waits for one rather than fail as unsupported, which no retry resumes.
 func TestAFreezeWaitsForTheAgentsAfterAStart(t *testing.T) {
@@ -1295,4 +1368,48 @@ func TestAFreezeWaitsForTheAgentsAfterAStart(t *testing.T) {
 	awaitState(t, p, opOf(r), "waiting_for_plugin")
 	reportFreeze(p)
 	awaitStateWithin(t, p, opOf(r), "succeeded", 10*time.Second)
+}
+
+// A thaw that restored and recorded the machine but left its frozen row: a
+// delete drops the stale row, keeps the machine and its backup, and says so.
+func TestDeletingAStaleFrozenRowKeepsTheThawedMachine(t *testing.T) {
+	p, _, seen := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	f["thaw_node"] = "pve1"
+	putFrozen(p.Store, 1, f)
+	live := thawRecord(f, nodeRef{Name: "pve1"})
+	live["thaw_backup"] = D{"volid": f["backup_volid"], "note": f["backup_note"]}
+	p.Store.Put("machines", 10100, 1, live)
+	before := frozenOps(*seen, "backup_remove")
+	r := member(p, "machine_delete", D{"machine": "box", "confirm": "box"})
+	assertOK(t, r)
+	m := p.Store.Get("machines", "10100")
+	if frozenRow(p.Store, 10100) != nil || m == nil || m["thaw_backup"] == nil || frozenOps(*seen, "backup_remove") != before {
+		t.Fatalf("the delete touched the thawed machine: %s", encoded(r))
+	}
+	if !strings.Contains(string(encoded(r)), "machine_delete") {
+		t.Fatalf("no hint: %s", encoded(r))
+	}
+}
+
+// A thaw is placed only on a node that reports the freeze plugin (#952): the
+// first node here ties on memory and would win, but does not report it.
+func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		v, err := inner(r, target)
+		if r["op"] == "inventory" && target == "carrel02" {
+			v = merge(obj(v), D{"node": "carrel02"})
+		}
+		return v, err
+	}
+	p.Config.Nodes = []NodeConfig{{Name: "carrel02", Target: "carrel02"}, p.Config.Nodes[0]}
+	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
+	m := p.Store.Get("machines", "10100")
+	if m == nil || m["node"] != "carrel01" {
+		t.Fatalf("the thaw was placed on %v", m)
+	}
 }
