@@ -30,8 +30,11 @@ type storageUsage struct {
 	OperationID           string  `json:"operation_id,omitempty"`
 	RetainedSnapshotBytes int64   `json:"retained_snapshot_bytes"`
 	SampledAt             float64 `json:"sampled_at"`
-	TenantN               int     `json:"tenant_n"`
-	UniqueTotalBytes      int64   `json:"unique_total_bytes"`
+	// Sites holds the same sample per site (#1037); the other fields add
+	// every site, as before sites had names.
+	Sites            map[string]storageUsage `json:"sites,omitempty"`
+	TenantN          int                     `json:"tenant_n"`
+	UniqueTotalBytes int64                   `json:"unique_total_bytes"`
 }
 
 // guestReport is what the guest reporter last sent. A missing report reads

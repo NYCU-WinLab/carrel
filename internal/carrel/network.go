@@ -559,21 +559,32 @@ func (e *Execution) Reconcile() D {
 }
 
 // RefreshStorage asks each node about the machines it holds and adds a
-// tenant's samples across nodes.
+// tenant's samples across nodes: in all, and per site under "sites"
+// (#1037), which per-site quota reads.
 func (e *Execution) RefreshStorage() {
 	_ = attempt(func() {
-		totals := map[int]D{}
+		totals, sites := map[int]D{}, map[int]D{}
+		add := func(old, sample D) D {
+			if len(old) == 0 {
+				return clone(sample)
+			}
+			out := clone(sample)
+			for _, k := range []string{"retained_snapshot_bytes", "unique_total_bytes"} {
+				out[k] = num(old[k]) + num(sample[k])
+			}
+			out["available"] = boolean(old["available"]) && boolean(sample["available"])
+			return out
+		}
 		for _, n := range e.P.Nodes() {
+			name := e.P.siteOf(n.Name).Name
 			machines := filter(e.S.Objects("machines"), func(m D) bool { return e.P.nodeOf(m).Name == n.Name })
 			for _, sample := range dicts(e.Call(D{"op": "storage_usage", "machines": machines}, n.Target)) {
 				t := integer(sample["tenant_n"])
-				if old := totals[t]; old != nil {
-					for _, k := range []string{"retained_snapshot_bytes", "unique_total_bytes"} {
-						sample[k] = num(old[k]) + num(sample[k])
-					}
-					sample["available"] = boolean(old["available"]) && boolean(sample["available"])
+				totals[t] = add(totals[t], sample)
+				if sites[t] == nil {
+					sites[t] = D{}
 				}
-				totals[t] = sample
+				sites[t][name] = add(obj(sites[t][name]), sample)
 			}
 		}
 		// Dated by this clock, not a node's: the snapshot quota trusts a
@@ -581,6 +592,10 @@ func (e *Execution) RefreshStorage() {
 		at := now()
 		for t, sample := range totals {
 			sample["sampled_at"] = at
+			for _, s := range sites[t] {
+				obj(s)["sampled_at"] = at
+			}
+			sample["sites"] = sites[t]
 			e.Put("storage_usage", t, t, sample)
 		}
 	})

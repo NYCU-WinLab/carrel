@@ -51,7 +51,7 @@ func frozenRow(s *Store, vmid any) D {
 func frozenRecord(n int, f D) pluginObject {
 	return pluginObject{ID: frozenRecordID(f["vmid"]), Plugin: frozenPlugin, Kind: frozenKind, Name: str(f["name"]),
 		VMID: integer(f["vmid"]), State: "ready", OperationID: str(f["frozen_by"]), Gone: true, TenantN: n, IP: str(f["ip"]),
-		Machine: clone(f)}
+		Machine: clone(f), Site: str(f["site"])}
 }
 
 // putFrozen writes frozen machine f of tenant n.

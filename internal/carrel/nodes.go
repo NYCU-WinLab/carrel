@@ -141,7 +141,8 @@ func (e *Execution) nodeLoad(node nodeRef, proposed D) ([]D, []diskHold) {
 	// A plugin object that holds disk space counts as a snapshot does.
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
 		m := e.S.Get("machines", str(o.VMID))
-		if o.DiskGB > 0 && (m == nil && node == e.P.home().first() || m != nil && on(m)) {
+		// One whose machine left is held on the first node of its own site.
+		if o.DiskGB > 0 && (m == nil && node == e.objectSite(o).first() || m != nil && on(m)) {
 			holds = append(holds, diskHold{DiskGB: o.DiskGB, State: o.State, VMID: o.VMID, Name: o.Name})
 		}
 	}

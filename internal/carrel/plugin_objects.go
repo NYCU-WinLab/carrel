@@ -80,6 +80,9 @@ type pluginObject struct {
 	// Machine is a frozen machine's row, kept by the core (freeze_records.go):
 	// never shown, sent to the freeze plugin and made a machine again on a thaw.
 	Machine D `json:"machine,omitempty"`
+	// Site is the site of the machine the record was made for (#1037). A
+	// record from before it has none and reads as the first site.
+	Site string `json:"site,omitempty"`
 }
 
 // goneRecords are the records of tenant n that stand for a machine that has
@@ -439,7 +442,7 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 			e.S.SitePut(pluginQuotaRows, q.Name, D{"name": q.Name, "default_limit": q.DefaultLimit, "unit": q.Unit, "measured": q.Measured, "plugin": pl.Name})
 		}
 		rec := pluginObject{ID: id, Plugin: pl.Name, Kind: op.ObjectKind, Name: str(a[op.ObjectParam]), VMID: integer(m["vmid"]),
-			State: "creating", Holds: k.Holds, Gone: k.Gone, Run: str(plug["key"]), Spec: PluginOperationSpec(pl, op)}
+			State: "creating", Holds: k.Holds, Gone: k.Gone, Run: str(plug["key"]), Spec: PluginOperationSpec(pl, op), Site: e.P.siteOf(str(m["node"])).Name}
 		if k.Gone {
 			// Only a gone record names its tenant: the gateway reads it
 			// without the row's tenant key. Other records stay as they were.

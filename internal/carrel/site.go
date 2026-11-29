@@ -71,3 +71,23 @@ func (s site) has(node string) bool {
 	}
 	return false
 }
+
+// siteNamed is the site with this name; an empty or unknown name is the
+// first site, as every record from before sites had names.
+func (p *Platform) siteNamed(name string) site {
+	for _, s := range p.Sites() {
+		if s.Name == name {
+			return s
+		}
+	}
+	return p.home()
+}
+
+// objectSite is the site a plugin record belongs to: its machine's while
+// the machine is here, else the site recorded with it (#1037).
+func (e *Execution) objectSite(o pluginObject) site {
+	if m := e.S.Get("machines", str(o.VMID)); m != nil {
+		return e.P.siteOf(str(m["node"]))
+	}
+	return e.P.siteNamed(o.Site)
+}

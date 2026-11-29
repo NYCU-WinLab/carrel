@@ -479,7 +479,7 @@ func (e *Execution) FinishFreeze(t D) D {
 		// A backup an earlier run kept stays named in the record
 		// (freeze_backup): it may hold a disk the new backup lacks. The run
 		// keys go, as the record names this run's backup.
-		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"]})
+		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"], "site": e.P.siteOf(str(m["node"])).Name})
 		if boolean(plan["unexpected"]) {
 			frozen["backup_unexpected"] = true
 			frozen["freeze_runs"] = m["freeze_runs"]
@@ -554,7 +554,7 @@ func toDicts[T any](rows []T) []D {
 
 // thawRecord is the machine a frozen one becomes on the node.
 func thawRecord(f D, node nodeRef) D {
-	m := node.record(without(f, "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node", "thaw_reserved"))
+	m := node.record(without(f, "site", "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node", "thaw_reserved"))
 	m["state"], m["power_state"], m["ssh_ready"], m["onboot"] = "stopped", "stopped", false, false
 	return m
 }

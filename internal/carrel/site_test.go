@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"context"
 	"reflect"
 	"testing"
 )
@@ -71,5 +72,76 @@ func TestCatalogNamesEachSite(t *testing.T) {
 	}
 	if len(p.nodeConfigs()) != 3 || len(p.Nodes()) != 3 {
 		t.Error("every node of every site")
+	}
+}
+
+// twoSites splits the node fixture's 3 nodes into 2 sites: carrel01 and
+// carrel02 are b09, carrel03 is gpu.
+func twoSites(p *Platform) {
+	nodes := p.Config.Nodes
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{
+		{Name: "b09", PublicAddress: "140.113.60.184", Nodes: nodes[:2]},
+		{Name: "gpu", PublicAddress: "140.113.1.1", Nodes: nodes[2:]},
+	}
+}
+
+// A tenant's storage sample adds every node, and also each site on its own,
+// which per-site quota reads (#1037).
+func TestStorageSampleIsKeptPerSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	for i, node := range []string{"carrel01", "carrel02", "carrel03"} {
+		p.Store.Put("machines", 10100+i, 1, D{"vmid": 10100 + i, "tenant_n": 1, "name": "m", "node": node})
+	}
+	p.execution(context.Background()).RefreshStorage()
+	u, ok := rowOf[storageUsage](p.Store, "storage_usage", "1")
+	if !ok || u.UniqueTotalBytes != 30 || u.Sites["b09"].UniqueTotalBytes != 20 || u.Sites["gpu"].UniqueTotalBytes != 10 {
+		t.Fatalf("%+v", u)
+	}
+	if !u.Sites["gpu"].Available || u.Sites["gpu"].SampledAt != u.SampledAt {
+		t.Fatalf("%+v", u.Sites["gpu"])
+	}
+}
+
+// A plugin record belongs to its machine's site, or to the site recorded
+// with it once the machine has left; a record from before sites had names
+// is the first site's. Its disk hold stays on its own site.
+func TestLedgerRecordsBelongToTheirSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	p.Store.Put("machines", 10100, 1, D{"vmid": 10100, "tenant_n": 1, "name": "m", "node": "carrel03"})
+	for _, c := range []struct {
+		o    pluginObject
+		want string
+	}{
+		{pluginObject{VMID: 10100}, "gpu"},
+		{pluginObject{VMID: 10199, Site: "gpu"}, "gpu"},
+		{pluginObject{VMID: 10199}, "b09"},
+	} {
+		if got := e.objectSite(c.o).Name; got != c.want {
+			t.Errorf("%+v: %s", c.o, got)
+		}
+	}
+	held := pluginObject{ID: "x/y/10199/s", Plugin: "x", Kind: "y", Name: "s", VMID: 10199, State: "ready", DiskGB: 7, Site: "gpu"}
+	p.Store.Put(pluginObjectRows, held.ID, 1, decode(string(encoded(held))))
+	for node, want := range map[string]int{"carrel01": 0, "carrel03": 1} {
+		_, holds := e.nodeLoad(nodeRef{node, map[string]string{"carrel01": "node-01", "carrel03": "node-03"}[node]}, nil)
+		if len(holds) != want {
+			t.Errorf("%s holds %d", node, len(holds))
+		}
+	}
+}
+
+// A slot is free only when no machine of the tenant has it on any site, so
+// a VMID never stands for 2 machines (#1037, gap C3).
+func TestSlotsAreFreeAcrossEverySite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	p.Store.Put("machines", 10100, 1, D{"vmid": 10100, "tenant_n": 1, "name": "a", "node": "carrel01"})
+	p.Store.Put("machines", 10101, 1, D{"vmid": 10101, "tenant_n": 1, "name": "b", "node": "carrel03"})
+	if slot := p.execution(context.Background()).freeSlot(p.Store.TenantN(1)); slot != 2 {
+		t.Fatal(slot)
 	}
 }
