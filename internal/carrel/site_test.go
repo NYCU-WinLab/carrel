@@ -339,6 +339,14 @@ func TestASavedSiteThatIsGoneIsRefused(t *testing.T) {
 	if got := p.frozenSite(D{"node": "carrel03"}).Name; got != "gpu" {
 		t.Fatalf("a row without a site should follow its node, got %s", got)
 	}
+	r = failureResult(recoverValue(func() { p.frozenSite(D{"node": "carrel99"}) }))
+	if str(obj(r["error"])["code"]) != "conflict" {
+		t.Fatalf("a row whose node is gone should be refused with two sites, got %v", r)
+	}
+	r = failureResult(recoverValue(func() { p.frozenSite(D{}) }))
+	if str(obj(r["error"])["code"]) != "conflict" {
+		t.Fatalf("a row with no site or node should be refused with two sites, got %v", r)
+	}
 }
 
 // recoverValue runs f and returns what it panicked with.
