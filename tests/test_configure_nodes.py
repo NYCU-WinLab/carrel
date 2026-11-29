@@ -1410,7 +1410,9 @@ def test_the_node_key_stays_while_a_node_uses_ssh(monkeypatch, tmp_path):
 def test_a_deploy_retires_the_node_key_after_the_agents_and_a_rollback_does_not():
     source = (ROOT / "scripts/install-control.py").read_text()
     deploy = source.index("    agents(stage)\n")
-    assert source.index('"--retire-node-key"') > deploy
+    assert source.rindex('"--retire-node-key"') > deploy
+    # Only undo() of a failed deploy retires one early, for a key that run made (#934).
+    assert source.index('"--retire-node-key"') < source.index("def host(")
     assert (
         "--retire-node-key" not in source[source.index("def agents(") : source.index("def previous_stage(")]
     )
