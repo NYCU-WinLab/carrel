@@ -194,6 +194,9 @@ func TestSiteNamesPausedAfterProviderRemoved(t *testing.T) {
 	if err := attempt(func() { e.MaintainDomains(); e.MaintainGrants() }); err != nil || hits.Load() != 0 {
 		t.Fatalf("error %v, %d provider calls", err, hits.Load())
 	}
+	if !strings.Contains(logs.String(), "site_names_paused") {
+		t.Fatalf("no warning for the paused names:\n%s", logs.String())
+	}
 	if strings.Contains(logs.String(), "maintenance_failed") {
 		t.Fatalf("maintenance failed on a paused name:\n%s", logs.String())
 	}
@@ -214,6 +217,10 @@ func TestSiteNamesPausedAfterProviderRemoved(t *testing.T) {
 	}
 	if err := attempt(func() { e.releaseGrant(grant, "test"); e.releaseGrant(srv, "test") }); err != nil || len(e.grants(1)) != 0 || hits.Load() != 0 {
 		t.Fatalf("release: %v, grants %d, %d provider calls", err, len(e.grants(1)), hits.Load())
+	}
+	// Another missing feature may be a fault and still reaches the alerts.
+	if other := attempt(func() { p.requireFeature("node_drain") }); failureLevel(other) != slog.LevelError {
+		t.Fatalf("feature refusal: %v", other)
 	}
 	refusal := attempt(func() { e.issueCertificate("alice", "*.alice.winlab.tw") })
 	if obj(failureResult(refusal)["error"])["feature"] != "site_names" || failureLevel(refusal) != slog.LevelInfo {

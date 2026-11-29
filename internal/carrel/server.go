@@ -437,6 +437,18 @@ func (e *Execution) MaintainDomains() {
 	defer e.P.domainRun.Unlock()
 	for _, t := range e.S.Tenants() {
 		n := integer(t["n"])
+		// Names kept from a provider that is gone: nobody renews their
+		// certificates, and the gateway refuses a configuration with an
+		// expired one. The operator hears of it on every pass.
+		paused := 0
+		for _, d := range e.domains(n) {
+			if e.siteNamePaused(d) {
+				paused++
+			}
+		}
+		if paused > 0 {
+			slog.Warn("site_names_paused", "type", "maintenance", "tenant", n, "domains", paused)
+		}
 		err := attempt(func() {
 			for _, original := range e.domains(n) {
 				if (original.State != "queued" && original.State != "configuring") || original.ReadyAt > now() {

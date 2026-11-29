@@ -120,10 +120,13 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    serves its control plane over HTTPS is open (issue #994). Setting only one of the two keys is
    a mistake: registration stays paused, as before. Decide before the first tenant registers:
    with no provider the slug of a new tenant is not checked against the records of the zone, so
-   turning a provider on later can meet a slug that an existing record already uses. Turning
-   one off on a site that has names under `domain` leaves those names as they are: carrel stops
-   renewing their certificates and moving their records, and adds no new one. A member can
-   still remove them.
+   turning a provider on later can meet a slug that an existing record already uses. Do not
+   turn a provider off on a site that has names under `domain`: remove those names first.
+   Carrel keeps such names as they are, stops renewing their certificates and moving their
+   records, adds no new one, and logs `site_names_paused` on every maintenance pass. A member
+   can still remove them, and carrel then leaves their DNS records for the operator. Once a
+   kept certificate expires the gateway refuses every later configuration, as it does for any
+   expired certificate (issue #1000).
 5. Workstation, with binaries built on the sandbox:
 
 ```sh
