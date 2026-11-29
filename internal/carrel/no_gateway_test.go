@@ -252,6 +252,20 @@ func TestNoGatewayGrantsNothingAndPublishesNothing(t *testing.T) {
 	}
 	assertOK(t, app.Call(ctx, "request_reject", D{"id": id}, admin))
 
+	// A record carrel wrote is removed once the site has no gateway (#1006).
+	dns.records[grant.Name] = []D{{"id": "mine", "type": "A", "name": grant.Name, "content": "192.0.2.7", "comment": grant.owner()}}
+	if err := attempt(func() { e.MaintainGrants() }); err != nil {
+		t.Fatal(err)
+	}
+	dns.mu.Lock()
+	left := len(dns.records[grant.Name])
+	dns.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("the grant's own record stayed with no gateway: %v", dns.log)
+	}
+	dns.records[grant.Name] = []D{foreign}
+	writes()
+
 	// With a gateway the same pass adopts the record: the guard is what held it.
 	p.Config.NoGateway = false
 	if err := attempt(func() { e.MaintainGrants() }); err != nil {

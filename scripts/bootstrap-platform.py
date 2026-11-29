@@ -187,7 +187,11 @@ def peer_agent(config, node):
 
 def has_caddy(vmid):
     """Whether the CT holds the Caddy that gateway-sync.py looks for."""
-    return subprocess.run(["pct", "exec", str(vmid), "--", "test", "-e", "/usr/local/bin/caddy"], check=False).returncode == 0
+    code = subprocess.run(["pct", "exec", str(vmid), "--", "test", "-e", "/usr/local/bin/caddy"], check=False).returncode
+    if code not in (0, 1):
+        # test exits 1 for a missing file; anything else means the command did not run.
+        raise SystemExit(f"Could not check CT {vmid} for Caddy: pct exec exited {code}")
+    return code == 0
 
 
 def caddy(vmid):
@@ -211,6 +215,9 @@ def caddy(vmid):
     run("pct", "exec", str(vmid), "--", "systemctl", "daemon-reload")
     # The Debian package already started its older Caddy, which rejects a
     # reload from the pinned binary's config: start the pinned one now.
+    # Enabled too: an operator who ran `systemctl disable --now caddy` to
+    # drop the gateway gets it back across a reboot (#1006).
+    run("pct", "exec", str(vmid), "--", "systemctl", "enable", "caddy")
     run("pct", "exec", str(vmid), "--", "systemctl", "restart", "caddy")
     run("pct", "exec", str(vmid), "--", "/usr/local/bin/caddy", "version")
 

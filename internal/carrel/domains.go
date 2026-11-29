@@ -106,6 +106,9 @@ func (e *Execution) CertificateDir() string {
 	return e.P.Config.CertificateDir
 }
 func (e *Execution) EnsureCertificate(t D) D {
+	// The backstop comes first, so no path reaches a record or a queue on a
+	// site with no gateway (#1006).
+	e.P.requireNamed("domains")
 	// One issuance at a time, apart from the infrastructure writer, so DNS
 	// propagation cannot block power jobs.
 	e.P.certificates.Lock()

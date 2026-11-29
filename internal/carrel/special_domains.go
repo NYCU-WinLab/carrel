@@ -492,9 +492,11 @@ func (e *Execution) MaintainGrants() {
 				return
 			}
 			// With no gateway an address record would point at nothing
-			// that serves the name (#991). An SRV record names a public
-			// port, and with no live domain its pass only removes.
+			// that serves the name (#991), so one carrel wrote is removed
+			// (#1006). An SRV record names a public port, and with no live
+			// domain its pass only removes.
 			if e.P.Config.NoGateway && g.Kind != "srv" {
+				e.GrantRecord(g, true)
 				return
 			}
 			if _, _, held := e.livePair(g.lineage()); held || g.Kind == "srv" || g.Kind == "delegated" {

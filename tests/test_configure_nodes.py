@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tarfile
+import types
 from pathlib import Path
 
 import pytest
@@ -206,6 +207,20 @@ def test_the_pinned_caddy_replaces_the_running_package_caddy(monkeypatch, tmp_pa
     steps = [a[4:] for a in calls if a[:2] == ("pct", "exec")]
     assert ("mv", "-f", "/usr/local/bin/caddy.carrel-next", "/usr/local/bin/caddy") in steps
     assert steps.index(("systemctl", "daemon-reload")) < steps.index(("systemctl", "restart", "caddy"))
+    # Issue #1006: a unit the operator disabled comes back across a reboot.
+    assert steps.index(("systemctl", "enable", "caddy")) < steps.index(("systemctl", "restart", "caddy"))
+
+
+def test_has_caddy_tells_a_missing_file_from_a_command_that_did_not_run(monkeypatch):
+    module = load("bootstrap-platform.py")
+    for code, want in ((0, True), (1, False)):
+        monkeypatch.setattr(
+            module.subprocess, "run", lambda *a, _c=code, **k: types.SimpleNamespace(returncode=_c)
+        )
+        assert module.has_caddy(101) is want
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=255))
+    with pytest.raises(SystemExit, match="pct exec exited 255"):
+        module.has_caddy(101)
 
 
 def test_infra_cts_keep_mtu_1450_and_reruns_repair_existing_ones(monkeypatch, tmp_path):

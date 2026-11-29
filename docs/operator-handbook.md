@@ -138,12 +138,24 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    previews fail with `unsupported` (feature `domains`). The 2 files must agree:
    `gateway-sync.py` takes the hosts alone only where it finds no Caddy, and refuses it where
    Caddy is installed, so a mismatch shows as a failed gateway sync. Carrel does not start
-   with `no_gateway` while published names remain: remove them with `domain_remove` first. A
-   site that had a gateway
-   also removes Caddy from CT 101 by hand, with `pct exec 101 -- systemctl disable --now caddy`
-   and `pct exec 101 -- rm /usr/local/bin/caddy`: `bootstrap-platform.py` stops and says so
-   where it still finds it. Grants stay until they lapse, but carrel approves no domain request
-   and publishes no address record for them. With no gateway nothing serves the control
+   with `no_gateway` while published names remain: remove them with `domain_remove` first.
+   Converting a site that has a gateway to none, in order:
+   1. Remove every published name with `domain_remove`.
+   2. Set `"no_gateway": true` in the site file and in `config.json`.
+   3. On the node, run `pct exec 101 -- systemctl disable --now caddy` and
+      `pct exec 101 -- rm /usr/local/bin/caddy`. `bootstrap-platform.py` stops and says so
+      where it still finds Caddy.
+   4. Run `bootstrap-platform.py`, then restart carrel. The next grant maintenance pass
+      removes the address record of each grant that carrel wrote; carrel approves no domain
+      request and publishes no new record. A record carrel did not write stays.
+
+   Converting a site with no gateway to one, in order:
+   1. Remove `no_gateway` from the site file and from `config.json`.
+   2. Run `bootstrap-platform.py`. It installs the pinned Caddy in CT 101 and enables the
+      unit, so HTTPS comes back after a reboot of the CT.
+   3. Restart carrel. The next reconcile starts serving names, and grant maintenance
+      publishes the address records again.
+
    plane's own name either, so such a site is reached through another site's control plane or
    on the infra network.
 5. Workstation, with binaries built on the sandbox:
