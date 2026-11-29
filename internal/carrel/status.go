@@ -18,7 +18,7 @@ import (
 // the default budget: every member gets one, and every project group gets
 // another of its own on top of its members' budgets.
 func (e *Execution) PublicStatus() D {
-	c := e.Capacity(nil, true)
+	c := e.Capacity(nil, true, e.P.home())
 	physical := obj(c["physical"])
 	cpu, memory, disk := obj(physical["cpu"]), obj(physical["memory"]), obj(physical["disk"])
 	tenants := []D{}

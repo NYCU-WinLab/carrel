@@ -142,8 +142,17 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 	}
 	return D{"checked_at": at.UTC().Format(time.RFC3339Nano), "scope": scope(inventory), "units": D{"memory": "GiB", "disk": "GiB", "cpu_utilization": "fraction"}, "physical": D{"cpu": D{"logical_cpus": info["cpus"], "cores": cores, "utilization": status["cpu"]}, "memory": D{"total": totalMem / GiB, "used": usedMem, "free": freeMem}, "disk": physicalDisk}, "allocatable": D{"vcpu": D{"limit": cpuLimit, "committed": cpu, "remaining": max(0, cpuLimit-cpu)}, "memory_gib": D{"limit": memLimit / GiB, "committed": memory / GiB, "remaining": max(0, memLimit-memory) / GiB}, "disk_gib": D{"limit": diskLimit / GiB, "committed": disk / GiB, "remaining": diskRemaining}}, "policy": D{"cpu_overcommit": 4, "memory_reserve_gib": 8, "memory_fraction": 0.9, "disk_overcommit": 1.5, "disk_usage_warning": diskWarning, "disk_usage_ceiling": diskCeiling, "disk_usage_critical": diskCritical, "storage_watermark": level, "snapshot_accounting": accounting, "snapshot_headroom_gib": max(0, headroom) / GiB, "storage_admission_blocked": blocked, "disk_accounting": "all_guest_storage_volumes", "cpu_memory_accounting": "running unmanaged guests plus all allocated Carrel machines (including stopped)", "tenant_quotas_apply_separately": true, "stopped_machines_retain_capacity": true, "cpu_is_shared": true, "quota_is_a_ceiling_not_a_capacity_reservation": true, "reserves_capacity": false}, "gpu": D{"allocation_supported": false, "inventory": "unknown"}}
 }
-func (e *Execution) Capacity(proposed D, cached bool) D {
-	nodes, unavailable := e.nodeCapacities(proposed, cached)
+
+// Capacity sums the given sites, or every site when none is given.
+func (e *Execution) Capacity(proposed D, cached bool, sites ...site) D {
+	if len(sites) == 0 {
+		sites = e.P.Sites()
+	}
+	nodes, unavailable := []D{}, 0
+	for _, s := range sites {
+		n, u := e.nodeCapacities(s, proposed, cached)
+		nodes, unavailable = append(nodes, n...), unavailable+u
+	}
 	c := combine(nodes)
 	if unavailable > 0 {
 		c = merge(c, D{"unavailable_nodes": unavailable})
@@ -151,9 +160,12 @@ func (e *Execution) Capacity(proposed D, cached bool) D {
 	return c
 }
 
-// Admission checks one node: the node of the machine that grows. New machines
-// get their node from Place first.
-func (e *Execution) Admission(node nodeRef, cpu, memory, disk float64, proposed D, snapshot bool) D {
+// Admission checks one node of a site: the node of the machine that grows. New
+// machines get their node from Place first.
+func (e *Execution) Admission(s site, node nodeRef, cpu, memory, disk float64, proposed D, snapshot bool) D {
+	if !s.has(node.Name) {
+		fail("backend_unavailable", "The machine's node is not in its site", D{"recovery": "retry_infrastructure"})
+	}
 	admission, _ := e.admitOn(node, cpu, memory, disk, proposed, snapshot)
 	return admission
 }

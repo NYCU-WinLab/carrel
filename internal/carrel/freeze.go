@@ -479,7 +479,7 @@ func (e *Execution) FinishFreeze(t D) D {
 		// A backup an earlier run kept stays named in the record
 		// (freeze_backup): it may hold a disk the new backup lacks. The run
 		// keys go, as the record names this run's backup.
-		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"], "site": e.P.siteOf(str(m["node"])).Name})
+		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"], "site": e.P.siteOf(m).Name})
 		if boolean(plan["unexpected"]) {
 			frozen["backup_unexpected"] = true
 			frozen["freeze_runs"] = m["freeze_runs"]
@@ -604,7 +604,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		node = ref
 	} else {
-		node, admission = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw()...)
+		node, admission = e.Place(e.P.home(), num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw()...)
 	}
 	if dry {
 		return D{"machine": D{"name": f["name"], "state": "thaw_planned"}, "dry_run": true, "quota_after": after, "admission": admission}
@@ -699,7 +699,7 @@ func (e *Execution) placeThawAgain(f D, refusedBy []string) bool {
 	defer e.P.writer.Unlock()
 	var node nodeRef
 	if attempt(func() {
-		node, _ = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(), refusedBy...)...)
+		node, _ = e.Place(e.P.home(), num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(), refusedBy...)...)
 	}) != nil {
 		return false
 	}

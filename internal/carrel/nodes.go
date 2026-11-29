@@ -183,8 +183,8 @@ func (e *Execution) inventories(nodes []nodeRef, cached bool) ([]any, []time.Tim
 	return inventories, times, failures
 }
 
-func (e *Execution) nodeCapacities(proposed D, cached bool) ([]D, int) {
-	nodes := e.P.Nodes()
+func (e *Execution) nodeCapacities(s site, proposed D, cached bool) ([]D, int) {
+	nodes := s.refs()
 	if len(nodes) == 1 {
 		return []D{e.nodeCapacity(nodes[0], proposed, cached)}, 0
 	}
@@ -328,12 +328,13 @@ func (e *Execution) admits(c D, cpu, memory, disk float64, proposed D, snapshot 
 	return D{"accepted": true, "checked_at": c["checked_at"], "reserved": false}
 }
 
-// Place picks the node for new machines: among the nodes that admit the whole
+// Place picks the node for new machines of a site: among the site's nodes,
+// among the nodes that admit the whole
 // request, the one with the most memory left after it. Nothing is reserved;
 // apply places again inside its own admission check.
-func (e *Execution) Place(cpu, memory, disk float64, skip ...string) (nodeRef, D) {
+func (e *Execution) Place(s site, cpu, memory, disk float64, skip ...string) (nodeRef, D) {
 	nodes := []nodeRef{}
-	for _, n := range e.P.Nodes() {
+	for _, n := range s.refs() {
 		if !e.drained(n.Name) && !contains(skip, n.Name) {
 			nodes = append(nodes, n)
 		}
@@ -341,7 +342,7 @@ func (e *Execution) Place(cpu, memory, disk float64, skip ...string) (nodeRef, D
 	if len(nodes) == 0 {
 		fail("capacity_exhausted", "No node accepts new machines", D{"recovery": "retry_infrastructure"})
 	}
-	if len(nodes) == 1 && len(e.P.Nodes()) == 1 {
+	if len(nodes) == 1 && len(s.Nodes) == 1 {
 		admission, _ := e.admitOn(nodes[0], cpu, memory, disk, nil, false)
 		return nodes[0], admission
 	}

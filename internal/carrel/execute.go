@@ -95,7 +95,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	case "catalog_get":
 		return D{"service": merge(D{"name": "carrel"}, Build()), "images": Contract["images"], "vm_environment": e.P.Config.VMEnvironment, "sizes": Contract["sizes"], "units": Units, "capabilities": e.capabilities(), "sites": e.P.sites(), "machine_kinds": D{"vm": "Supports packages, runcmd, health_checks and nested virtualization; use for Docker, Mininet and databases.", "ct": "Lightweight container; packages, runcmd, health_checks and nested virtualization are unsupported. Configure applications over SSH after creation."}}, nil
 	case "capacity_get":
-		return D{"capacity": e.Capacity(nil, true)}, nil
+		return D{"capacity": e.Capacity(nil, true, e.P.home())}, nil
 	case "skills_list":
 		return e.skillsList(), nil
 	case "skill_get":
@@ -280,7 +280,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		}
 		m := e.MachineSpec(t, a, dry)
 		after := e.Quota(t, machineDelta(m))
-		node, admission := e.Place(num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
+		node, admission := e.Place(e.P.home(), num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
 		m = node.record(m)
 		if dry {
 			planned := plannedMachine(m)
@@ -410,7 +410,7 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 		e.Quota(t, delta)
 		for _, v := range delta {
 			if num(v) > 0 {
-				e.Admission(e.P.nodeOf(m), 0, 0, 0, merge(m, spec), false)
+				e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, 0, merge(m, spec), false)
 				break
 			}
 		}

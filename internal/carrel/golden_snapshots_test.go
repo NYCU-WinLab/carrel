@@ -291,7 +291,7 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 	snap(10999, 1, "orphan", 77)
 	e := p.execution(context.Background())
 	record := func(step string) {
-		caps, unavailable := e.nodeCapacities(nil, false)
+		caps, unavailable := e.nodeCapacities(p.home(), nil, false)
 		for i, c := range caps {
 			lines = append(lines, fmt.Sprintf("%s node%d %s", step, i, normalize(encoded(c))))
 		}
@@ -300,7 +300,7 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 		for _, req := range [][3]float64{{1, 1024, 10}, {1, 1024, 300}, {1, 1024, 1500}} {
 			var node nodeRef
 			var adm D
-			if f := attempt(func() { node, adm = e.Place(req[0], req[1], req[2]) }); f != nil {
+			if f := attempt(func() { node, adm = e.Place(p.home(), req[0], req[1], req[2]) }); f != nil {
 				lines = append(lines, fmt.Sprintf("%s place %v failure %s", step, req, normalize(encoded(failureResult(f)))))
 				continue
 			}
@@ -312,7 +312,7 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 					continue
 				}
 				for _, gb := range []float64{10, 500} {
-					f := attempt(func() { e.Admission(n, 0, 0, gb, nil, true) })
+					f := attempt(func() { e.Admission(p.home(), n, 0, 0, gb, nil, true) })
 					lines = append(lines, fmt.Sprintf("%s snapshot-admission %s %v %s", step, name, gb, normalize(encoded(failureResult(f)))))
 				}
 			}

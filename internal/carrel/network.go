@@ -576,7 +576,7 @@ func (e *Execution) RefreshStorage() {
 			return out
 		}
 		for _, n := range e.P.Nodes() {
-			name := e.P.siteOf(n.Name).Name
+			name := e.P.siteOfNode(n.Name).Name
 			machines := filter(e.S.Objects("machines"), func(m D) bool { return e.P.nodeOf(m).Name == n.Name })
 			for _, sample := range dicts(e.Call(D{"op": "storage_usage", "machines": machines}, n.Target)) {
 				t := integer(sample["tenant_n"])

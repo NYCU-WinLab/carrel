@@ -395,7 +395,7 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			}
 		}
 		if k.Disk {
-			e.Admission(e.P.nodeOf(m), 0, 0, num(m["disk_gb"]), nil, true)
+			e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, num(m["disk_gb"]), nil, true)
 		}
 		return id, nil, charge
 	case "delete":
@@ -442,7 +442,7 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 			e.S.SitePut(pluginQuotaRows, q.Name, D{"name": q.Name, "default_limit": q.DefaultLimit, "unit": q.Unit, "measured": q.Measured, "plugin": pl.Name})
 		}
 		rec := pluginObject{ID: id, Plugin: pl.Name, Kind: op.ObjectKind, Name: str(a[op.ObjectParam]), VMID: integer(m["vmid"]),
-			State: "creating", Holds: k.Holds, Gone: k.Gone, Run: str(plug["key"]), Spec: PluginOperationSpec(pl, op), Site: e.P.siteOf(str(m["node"])).Name}
+			State: "creating", Holds: k.Holds, Gone: k.Gone, Run: str(plug["key"]), Spec: PluginOperationSpec(pl, op), Site: e.P.siteOf(m).Name}
 		if k.Gone {
 			// Only a gone record names its tenant: the gateway reads it
 			// without the row's tenant key. Other records stay as they were.

@@ -125,7 +125,7 @@ func (e *Execution) MachineImport(a, w D) D {
 func (e *Execution) importPlace(cpu, memory, disk float64) (nodeRef, D) {
 	name := e.P.Config.ImportTargetNode
 	if name == "" {
-		return e.Place(cpu, memory, disk)
+		return e.Place(e.P.home(), cpu, memory, disk)
 	}
 	node, ok := e.nodeNamed(name)
 	if !ok {

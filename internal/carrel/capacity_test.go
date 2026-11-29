@@ -136,7 +136,7 @@ func TestSnapshotAdmissionUsesHeldBytes(t *testing.T) {
 	e := p.execution(context.Background())
 	node := p.Nodes()[0]
 	admit := func(gb float64) any {
-		return attempt(func() { e.Admission(node, 0, 0, gb, nil, true) })
+		return attempt(func() { e.Admission(p.home(), node, 0, 0, gb, nil, true) })
 	}
 	// Declared: 0.8 * 1500 - 10 - 900 leaves 290 GiB.
 	if admit(290) != nil || admit(300) == nil {
@@ -191,7 +191,7 @@ func TestSnapshotAdmissionCountsSnapshotsBeingTaken(t *testing.T) {
 	e := p.execution(context.Background())
 	node := p.Nodes()[0]
 	admit := func(gb float64) any {
-		return attempt(func() { e.Admission(node, 0, 0, gb, nil, true) })
+		return attempt(func() { e.Admission(p.home(), node, 0, 0, gb, nil, true) })
 	}
 	if admit(1000) != nil {
 		t.Fatal("headroom before")

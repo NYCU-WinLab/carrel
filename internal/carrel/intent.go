@@ -189,7 +189,7 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 	admission := D{"accepted": true, "reserved": false, "reason": "no_compute_or_storage_growth"}
 	if len(machines) > 0 {
 		// A deployment's new machines share one node, so their connections stay local.
-		e.placement, admission = e.Place(num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
+		e.placement, admission = e.Place(e.P.home(), num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
 	}
 	planned, requirements := []D{}, accessRequirements
 	for _, m := range machines {

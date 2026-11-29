@@ -67,7 +67,7 @@ func TestCatalogNamesEachSite(t *testing.T) {
 	if feature(sites[0], "image_import") || !feature(sites[1], "image_import") {
 		t.Error("image import follows each site's fetcher")
 	}
-	if p.siteOf("gpu01").Name != "gpu" || p.siteOf("carrel02").Name != "b09" || p.siteOf("unknown").Name != "b09" {
+	if p.siteOfNode("gpu01").Name != "gpu" || p.siteOfNode("carrel02").Name != "b09" || p.siteOfNode("unknown").Name != "b09" {
 		t.Error("siteOf")
 	}
 	if len(p.nodeConfigs()) != 3 || len(p.Nodes()) != 3 {

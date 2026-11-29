@@ -3,6 +3,7 @@ package carrel
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,21 +73,21 @@ func TestValidateNodes(t *testing.T) {
 func TestPlacementPicksTheNodeWithTheMostMemoryThatAdmits(t *testing.T) {
 	p, b, _ := nodeFixture(t)
 	e := p.execution(context.Background())
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel02" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 	// carrel02 cannot hold 128 vCPU (32 CPUs x 4); neither can the others.
-	if err := attempt(func() { e.Place(129, 1024, 10) }); err == nil || obj(failureResult(err)["error"])["code"] != "capacity_exhausted" {
+	if err := attempt(func() { e.Place(p.home(), 129, 1024, 10) }); err == nil || obj(failureResult(err)["error"])["code"] != "capacity_exhausted" {
 		t.Fatalf("expected capacity_exhausted: %v", err)
 	}
 	// Memory admission is (192 - 8) * 0.9 = 165.6 GiB per node. A stopped
 	// 150 GiB machine still holds its memory on carrel02, so carrel03 wins.
 	p.Store.Put("machines", 10199, 1, D{"vmid": 10199, "tenant_n": 1, "name": "big", "node": "carrel02", "cpu": 1, "memory_mb": 150 * 1024, "disk_gb": 10})
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel03" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel03" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 	// 110 GiB fits on no node: 100 + 110 and 60 + 110 exceed 165.6, carrel02 is full.
-	if err := attempt(func() { e.Place(1, 110*1024, 10) }); err == nil {
+	if err := attempt(func() { e.Place(p.home(), 1, 110*1024, 10) }); err == nil {
 		t.Fatal("placed a machine no node admits")
 	}
 	_ = b
@@ -172,7 +173,7 @@ func TestUnknownNodeRecordsAndUnreachableNodesDoNotStopObservations(t *testing.T
 	p, b, _ := nodeFixture(t)
 	p.Store.Put("machines", 10150, 1, D{"vmid": 10150, "tenant_n": 1, "name": "gone", "node": "carrel09", "cpu": 1, "memory_mb": 1024, "disk_gb": 10})
 	e := p.execution(context.Background())
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel02" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 	if err := attempt(func() { p.nodeOf(D{"node": "carrel09"}) }); err == nil {
@@ -193,7 +194,7 @@ func TestUnknownNodeRecordsAndUnreachableNodesDoNotStopObservations(t *testing.T
 	if err := attempt(func() { e.Capacity(nil, false) }); err == nil {
 		t.Fatal("a fresh read skipped an unreachable node")
 	}
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel02" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 }
@@ -366,7 +367,7 @@ func TestPlacementReadsEveryNodeAtOnceAndSkipsADownNode(t *testing.T) {
 		}
 		return inner(r, target)
 	}
-	node, admission := p.execution(context.Background()).Place(1, 1024, 10)
+	node, admission := p.execution(context.Background()).Place(p.home(), 1, 1024, 10)
 	if most < 2 || node.Name == "carrel02" || !boolean(admission["accepted"]) {
 		t.Fatalf("most in flight %d, placed on %s", most, node.Name)
 	}
@@ -390,11 +391,11 @@ func TestPlacementSkipsANodeThatCannotRouteTenantTraffic(t *testing.T) {
 		return v, err
 	}
 	// node-02 has the most memory left, but its guests could not get out.
-	if node, _ := p.execution(context.Background()).Place(1, 1024, 10); node.Name == "carrel02" {
+	if node, _ := p.execution(context.Background()).Place(p.home(), 1, 1024, 10); node.Name == "carrel02" {
 		t.Fatal("placed a machine on a node without a tenant route")
 	}
 	route["node-01"], route["node-03"] = false, false
-	if attempt(func() { p.execution(context.Background()).Place(1, 1024, 10) }) == nil {
+	if attempt(func() { p.execution(context.Background()).Place(p.home(), 1, 1024, 10) }) == nil {
 		t.Fatal("placed a machine although no node routes tenant traffic")
 	}
 }
@@ -565,5 +566,32 @@ func TestABadGatewayPairStillReconcilesTheOtherNodes(t *testing.T) {
 	}
 	if gateway != 0 {
 		t.Fatal("a config that failed to build reached the gateway")
+	}
+}
+
+// Placement only looks at the nodes of the site it is given, even when
+// another site has more memory free.
+func TestPlacementStaysInItsSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	sites := p.Sites()
+	// carrel02 has the most memory free, but it belongs to the first site.
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
+		t.Fatalf("first site placed on %s", node.Name)
+	}
+	if node, _ := e.Place(sites[1], 1, 1024, 10); node.Name != "carrel03" {
+		t.Fatalf("second site placed on %s", node.Name)
+	}
+	// A request the second site's only node cannot hold does not spill over.
+	if err := attempt(func() { e.Place(sites[1], 129, 1024, 10) }); err == nil {
+		t.Fatal("placed outside the site")
+	}
+	// Capacity counts only the sites it is given.
+	if c := e.Capacity(nil, false, sites[1]); c["node_count"] != nil || !strings.HasPrefix(str(c["scope"]), "carrel03;") {
+		t.Fatalf("second site capacity %v", c["scope"])
+	}
+	if n := num(e.Capacity(nil, false)["node_count"]); n != 3 {
+		t.Fatalf("node_count %v", n)
 	}
 }

@@ -36,9 +36,12 @@ func (p *Platform) Sites() []site {
 // yet, until placement takes one (#1038).
 func (p *Platform) home() site { return p.Sites()[0] }
 
-// siteOf is the site a node belongs to; a node no site lists belongs to the
-// first, as every node did before sites had names.
-func (p *Platform) siteOf(node string) site {
+// siteOf is the site of a machine record, through its node.
+func (p *Platform) siteOf(m D) site { return p.siteOfNode(str(m["node"])) }
+
+// siteOfNode is the site a node belongs to; a node no site lists belongs to
+// the first, as every node did before sites had names.
+func (p *Platform) siteOfNode(node string) site {
 	for _, s := range p.Sites() {
 		if s.has(node) {
 			return s
@@ -62,6 +65,15 @@ func (s site) first() nodeRef {
 	return nodeRef{s.Nodes[0].Name, s.Nodes[0].Target}
 }
 
+// refs is the site's nodes as node references.
+func (s site) refs() []nodeRef {
+	out := []nodeRef{}
+	for _, n := range s.Nodes {
+		out = append(out, nodeRef{n.Name, n.Target})
+	}
+	return out
+}
+
 // has is whether a node is one of the site's.
 func (s site) has(node string) bool {
 	for _, n := range s.Nodes {
@@ -72,22 +84,26 @@ func (s site) has(node string) bool {
 	return false
 }
 
-// siteNamed is the site with this name; an empty or unknown name is the
-// first site, as every record from before sites had names.
-func (p *Platform) siteNamed(name string) site {
+// siteNamed is the site with this name, and whether there is one.
+func (p *Platform) siteNamed(name string) (site, bool) {
 	for _, s := range p.Sites() {
 		if s.Name == name {
-			return s
+			return s, true
 		}
 	}
-	return p.home()
+	return site{}, false
 }
 
 // objectSite is the site a plugin record belongs to: its machine's while
 // the machine is here, else the site recorded with it (#1037).
 func (e *Execution) objectSite(o pluginObject) site {
 	if m := e.S.Get("machines", str(o.VMID)); m != nil {
-		return e.P.siteOf(str(m["node"]))
+		return e.P.siteOf(m)
 	}
-	return e.P.siteNamed(o.Site)
+	// An empty or unknown name is the first site, as every record from before
+	// sites had names.
+	if s, ok := e.P.siteNamed(o.Site); ok {
+		return s
+	}
+	return e.P.home()
 }
