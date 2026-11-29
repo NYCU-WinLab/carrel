@@ -68,7 +68,11 @@ def storage(value, what):
 
 
 def acls(node, backup, guest):
-    out = {"/vms": "CarrelFreezeVM", f"/storage/{backup}": "CarrelFreezeBackup", f"/nodes/{node}": "CarrelFreezeNode"}
+    out = {
+        "/vms": "CarrelFreezeVM",
+        f"/storage/{backup}": "CarrelFreezeBackup",
+        f"/nodes/{node}": "CarrelFreezeNode",
+    }
     if guest != backup:
         out[f"/storage/{guest}"] = "CarrelFreezeGuest"
     return out
@@ -101,10 +105,16 @@ def remove():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--backup-storage", help="the PVE storage that keeps the backups, such as a PBS store")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--backup-storage", help="the PVE storage that keeps the backups, such as a PBS store"
+    )
     parser.add_argument("--guest-storage", help="the PVE storage a thawed machine's disks go to")
-    parser.add_argument("--remove", action="store_true", help="remove the token, its roles and this node's files")
+    parser.add_argument(
+        "--remove", action="store_true", help="remove the token, its roles and this node's files"
+    )
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("Run on a PVE node as root")
@@ -123,9 +133,26 @@ def main():
         # A token without its file has a secret nobody can read again: replace it.
         if token_exists:
             pveum("user", "token", "remove", "root@pam", TOKEN)
-        token = json.loads(pveum("user", "token", "add", "root@pam", TOKEN, "--privsep", "1", "--expire", "0",
-                                 "--output-format", "json"))
-        write(SECRET, json.dumps({"token_id": TOKEN_ID, "authorization": f"PVEAPIToken={TOKEN_ID}={token['value']}"}), 0o600)
+        token = json.loads(
+            pveum(
+                "user",
+                "token",
+                "add",
+                "root@pam",
+                TOKEN,
+                "--privsep",
+                "1",
+                "--expire",
+                "0",
+                "--output-format",
+                "json",
+            )
+        )
+        write(
+            SECRET,
+            json.dumps({"token_id": TOKEN_ID, "authorization": f"PVEAPIToken={TOKEN_ID}={token['value']}"}),
+            0o600,
+        )
         state = "created"
     have = {r["roleid"] for r in listed("role", "list")}
     for role, privs in ROLES.items():
@@ -141,10 +168,21 @@ def main():
         pveum("acl", "modify", path, "--tokens", TOKEN_ID, "--roles", role)
     authorization = json.loads(SECRET.read_text())["authorization"]
     PLUGIN_ENV.mkdir(mode=0o755, parents=True, exist_ok=True)
-    write(ENV, "".join(f'{k}="{v}"\n' for k, v in (
-        ("CARREL_PVE_URL", "https://localhost:8006"), ("CARREL_PVE_NODE", node),
-        ("CARREL_PVE_CA", str(CA)), ("CARREL_PVE_TOKEN", authorization),
-        ("CARREL_BACKUP_STORAGE", backup), ("CARREL_GUEST_STORAGE", guest))), 0o600)
+    write(
+        ENV,
+        "".join(
+            f'{k}="{v}"\n'
+            for k, v in (
+                ("CARREL_PVE_URL", "https://localhost:8006"),
+                ("CARREL_PVE_NODE", node),
+                ("CARREL_PVE_CA", str(CA)),
+                ("CARREL_PVE_TOKEN", authorization),
+                ("CARREL_BACKUP_STORAGE", backup),
+                ("CARREL_GUEST_STORAGE", guest),
+            )
+        ),
+        0o600,
+    )
     pending = CA.with_name(CA.name + ".tmp")
     shutil.copyfile(CLUSTER_CA, pending)
     os.chmod(pending, 0o644)

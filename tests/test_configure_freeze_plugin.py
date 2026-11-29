@@ -11,7 +11,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def load():
-    spec = importlib.util.spec_from_file_location("configure_freeze_plugin", ROOT / "scripts" / "configure-freeze-plugin.py")
+    spec = importlib.util.spec_from_file_location(
+        "configure_freeze_plugin", ROOT / "scripts" / "configure-freeze-plugin.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -55,7 +57,9 @@ def node(monkeypatch, tmp_path):
             if entry not in state["acl"]:
                 state["acl"].append(entry)
         if args[:2] == ("acl", "delete"):
-            state["acl"] = [a for a in state["acl"] if (a["path"], a["ugid"], a["roleid"]) != (args[2], args[4], args[6])]
+            state["acl"] = [
+                a for a in state["acl"] if (a["path"], a["ugid"], a["roleid"]) != (args[2], args[4], args[6])
+            ]
         if args[:2] == ("acl", "list"):
             return json.dumps(state["acl"])
         return ""
@@ -106,12 +110,18 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
 def test_one_storage_for_both_needs_one_storage_acl(node, monkeypatch, capsys):
     m, state, _ = node
     run(m, monkeypatch, "--backup-storage", "local", "--guest-storage", "local")
-    assert paths(state) == {"/vms": "CarrelFreezeVM", "/storage/local": "CarrelFreezeBackup", "/nodes/pve": "CarrelFreezeNode"}
+    assert paths(state) == {
+        "/vms": "CarrelFreezeVM",
+        "/storage/local": "CarrelFreezeBackup",
+        "/nodes/pve": "CarrelFreezeNode",
+    }
 
 
 def test_a_new_storage_drops_the_old_storage_acl_but_not_another_nodes(node, monkeypatch, capsys):
     m, state, _ = node
-    state["acl"].append({"path": "/nodes/carrel02", "ugid": "root@pam!carrel-freeze", "roleid": "CarrelFreezeNode"})
+    state["acl"].append(
+        {"path": "/nodes/carrel02", "ugid": "root@pam!carrel-freeze", "roleid": "CarrelFreezeNode"}
+    )
     run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
     run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
     assert "/storage/pbs-old" not in paths(state)
@@ -132,7 +142,9 @@ def test_a_second_run_keeps_the_token_and_one_without_its_secret_replaces_it(nod
     assert "secret-2" in (tmp / "plugins" / "freeze.env").read_text()
 
 
-@pytest.mark.parametrize("args", [[], ["--backup-storage", "pbs"], ["--backup-storage", "a b", "--guest-storage", "x"]])
+@pytest.mark.parametrize(
+    "args", [[], ["--backup-storage", "pbs"], ["--backup-storage", "a b", "--guest-storage", "x"]]
+)
 def test_storage_names_are_required_and_checked(node, monkeypatch, args):
     m, state, _ = node
     with pytest.raises(SystemExit):
