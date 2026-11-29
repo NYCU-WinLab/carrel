@@ -487,6 +487,11 @@ func (e *Execution) FinishFreeze(t D) D {
 			tx.Put("machines", m["vmid"], n, m)
 		})
 	}
+	if boolean(plan["resumed"]) || committed {
+		// Nothing above wrote the record, so drop a reservation an earlier
+		// attempt of this operation left.
+		e.Transaction(func(tx *Execution) { tx.releaseFrozen(str(e.Op["id"])) })
+	}
 	e.P.invalidateInventory()
 	// As for a delete: the VM is gone, so a reconcile that fails (a node or
 	// the gateway not answering) must not leave the record in "deleting",

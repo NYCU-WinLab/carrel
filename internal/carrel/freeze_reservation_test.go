@@ -162,3 +162,22 @@ func TestFreezeFailureWithoutPendingRunReleases(t *testing.T) {
 		}
 	}
 }
+
+// FinishFreeze of an operation whose record is already written (committed)
+// drops a reservation that an earlier attempt left, machine row still present.
+func TestFinishFreezeCommittedReleasesLeftoverReservation(t *testing.T) {
+	p, _, _ := freezeSite(t)
+	m := p.Store.Get("machines", "10100")
+	op := D{"id": "op-done", "tool": "machine_freeze", "state": "running", "tenant_n": 1, "freeze": D{"vmid": m["vmid"], "freeze_id": "op-done"}}
+	p.Store.Put("operations", "op-done", 1, op)
+	e := &Execution{P: p, S: p.Store, Ctx: context.Background(), Op: op}
+	putFrozen(p.Store, 1, merge(m, D{"state": "frozen", "frozen_by": "op-done"}))
+	e.reserveFrozen("op-done", 1, m)
+	e.FinishFreeze(p.Store.TenantN(1))
+	if p.Store.Get(freezeReservations, "op-done") != nil {
+		t.Fatal("the reservation outlived a committed freeze")
+	}
+	if got := num(e.Usage(p.Store.TenantN(1))["frozen_gb"]); got != num(m["disk_gb"]) {
+		t.Fatalf("frozen_gb %v, want charged once (%v)", got, m["disk_gb"])
+	}
+}
