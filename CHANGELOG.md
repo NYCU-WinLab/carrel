@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.1](https://github.com/NYCU-WinLab/carrel/compare/v0.20.0...v0.20.1) (2026-11-29)
+
+
+### Bug fixes
+
+* retire a node key a failed deploy made ([#936](https://github.com/NYCU-WinLab/carrel/issues/936)) ([9ba6934](https://github.com/NYCU-WinLab/carrel/commit/9ba6934df7ff6a96958d733afa13364e3ecefe1a))
+
 ## [0.20.0](https://github.com/NYCU-WinLab/carrel/compare/v0.19.0...v0.20.0) (2026-11-29)
 
 
