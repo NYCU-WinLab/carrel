@@ -259,3 +259,13 @@ def test_a_site_file_without_a_site_stops_before_the_token(node, monkeypatch):
     with pytest.raises(SystemExit, match="names no site"):
         run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
     assert state["tokens"] == [] and not m.ENV.exists()
+
+
+def test_a_broken_nodes_file_stops_before_any_acl_changes(node, monkeypatch, capsys):
+    m, state, _ = node
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    before = list(state["acl"])
+    m.NODES.write_text("{broken")
+    with pytest.raises(SystemExit, match="does not parse"):
+        run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert state["acl"] == before

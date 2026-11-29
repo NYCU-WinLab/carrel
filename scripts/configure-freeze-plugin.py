@@ -117,11 +117,16 @@ def acls(node, backup, guest):
 
 
 def nodes_file():
+    if not NODES.exists():
+        return {}
+    # A file that does not parse would drop every other node's ACLs: stop instead.
     try:
         nodes = json.loads(NODES.read_text())
     except (OSError, ValueError):
-        return {}
-    return nodes if isinstance(nodes, dict) else {}
+        nodes = None
+    if not isinstance(nodes, dict):
+        raise SystemExit(f"{NODES} does not parse; fix or remove it, then run this on every node")
+    return nodes
 
 
 def needed(nodes):
