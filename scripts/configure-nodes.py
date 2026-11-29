@@ -967,7 +967,9 @@ def retire_node_key():
     # 1. The service key alone, through a copy of ssh_config without the node key.
     probe = "/etc/carrel/ssh_config.retire"
     current = ct("cat", "/etc/carrel/ssh_config")
-    without = "\n".join(x for x in current.splitlines() if x.strip() != f"IdentityFile {NODE_KEY}") + "\n"
+    # Any spelling ssh accepts: `IdentityFile x`, `identityfile=x`, quoted.
+    offers = re.compile(rf'^\s*identityfile\s*(=\s*|\s)\s*"?{re.escape(NODE_KEY)}"?\s*$', re.IGNORECASE)
+    without = "\n".join(x for x in current.splitlines() if not offers.match(x)) + "\n"
     ct("sh", "-c", f"umask 022 && cat > {probe}", input=without)
     try:
         failed = answers(probe)
@@ -975,13 +977,20 @@ def retire_node_key():
         ct("rm", "-f", probe)
     if failed:
         raise SystemExit(f"{failed} did not answer with the service key alone; the node key is kept")
-    # 2. The gateway and the jump host drop their node-key lines, and still answer.
-    drop_key("101", GATEWAY_SYNC, key)
-    if site.get("ssh_jump"):
-        drop_key("102", JUMP_SYNC, key)
+    # 2. The gateway and the jump host drop their node-key lines, and still
+    # answer; if one does not, both get their lines back.
+    containers = [("101", GATEWAY_SYNC), *([("102", JUMP_SYNC)] if site.get("ssh_jump") else [])]
+    before = {c: run("pct", "exec", c, "--", "sh", "-c", "cat /root/.ssh/authorized_keys 2>/dev/null || true")
+              for c, _ in containers}
+    for c, script in containers:
+        drop_key(c, script, key)
     failed = answers("/etc/carrel/ssh_config")
     if failed:
-        raise SystemExit(f"{failed} did not answer after its node-key line went; deploy again")
+        for c, text in before.items():
+            run("pct", "exec", c, "--", "sh", "-c",
+                "umask 077 && cat > /root/.ssh/authorized_keys.carrel-next"
+                " && mv /root/.ssh/authorized_keys.carrel-next /root/.ssh/authorized_keys", input=text)
+        raise SystemExit(f"{failed} did not answer after its node-key line went; the node key is kept")
     # 3. The node-agent line in the cluster-wide authorized_keys.
     if AUTHORIZED.exists():
         replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text(), None, key), 0o600)

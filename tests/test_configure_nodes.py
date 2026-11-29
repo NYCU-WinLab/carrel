@@ -1414,3 +1414,24 @@ def test_a_deploy_retires_the_node_key_after_the_agents_and_a_rollback_does_not(
     assert (
         "--retire-node-key" not in source[source.index("def agents(") : source.index("def previous_stage(")]
     )
+
+
+def test_the_probe_drops_every_spelling_of_the_node_key(monkeypatch, tmp_path):
+    module, state, _ = retire_fakes(monkeypatch, tmp_path, ALL_AGENT)
+    state["ssh_config"] = SSH_CONFIG.replace(
+        "  IdentityFile /etc/carrel/node_key\n",
+        '  identityfile="/etc/carrel/node_key"\n  IdentityFile=/etc/carrel/node_key\n',
+    )
+    assert module.retire_node_key() == {"node_key": "removed"}
+    assert "node_key" not in state["probe"]
+
+
+def test_a_failed_check_after_the_drop_puts_the_lines_back(monkeypatch, tmp_path):
+    module, state, _ = retire_fakes(monkeypatch, tmp_path, ALL_AGENT, answers=[True, True, False])
+    before = (state["101"], state["102"])
+    with pytest.raises(
+        SystemExit, match="carrel-gateway did not answer after its node-key line went; the node key is kept"
+    ):
+        module.retire_node_key()
+    assert (state["101"], state["102"]) == before
+    assert state["key"] and KEY in module.AUTHORIZED.read_text()

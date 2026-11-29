@@ -285,7 +285,8 @@ To move another node to the agent, after the first exit node runs it:
    and fails loudly without it.
 3. Check it as above, on that node.
 
-To go back to SSH, remove the node from `agent_nodes` and deploy again: the node's entry loses
+To go back to SSH, remove the node from `agent_nodes`, and from `agent_identity.certificate_nodes`
+if it is there, in the same edit, and deploy again: the node's entry loses
 its transport, `config.json` loses the listener keys, and the agent stops after the health
 check. The CA, the token and the certificate files stay, so moving back needs no new ones.
 
