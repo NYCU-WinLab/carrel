@@ -14,6 +14,34 @@ import (
 
 var DefaultQuota = D{"vcpu": 16, "memory_mb": 32768, "disk_gb": 200, "machines": 8, "ips": 8, "public_ports": 10, "domains": 10, "networks": 4, "frozen_gb": 200, "images_gb": 20, "services": 20, "service_gb": 20}
 
+// SiteQuotaKind is the objects kind of per-site quota overrides (#1041): one
+// row per tenant and site, holding only the dimensions that are overridden.
+// A kind an older binary does not know is never read by it.
+const SiteQuotaKind = "site_quota"
+
+// SiteQuotaDimensions can be overridden for one site. The snapshot plugin's
+// dimensions count per site too.
+var SiteQuotaDimensions = map[string]bool{"vcpu": true, "memory_mb": true, "disk_gb": true, "frozen_gb": true, "snapshots": true, "snapshot_gb": true}
+
+// TenantQuotaDimensions count once per tenant, over all sites.
+var TenantQuotaDimensions = map[string]bool{"machines": true, "ips": true, "networks": true, "services": true, "service_gb": true, "domains": true, "public_ports": true, "images_gb": true}
+
+func siteQuotaID(n int, site string) string { return str(n) + "/" + site }
+
+// siteLimits is the tenant's quota merged with the override row of the site.
+// A per-tenant key in the row is ignored; a site with no row gets the tenant
+// limits unchanged.
+func (e *Execution) siteLimits(t D, site string) D {
+	limits := merge(obj(t["quota"]))
+	row := e.S.Get(SiteQuotaKind, siteQuotaID(integer(t["n"]), site))
+	for k, v := range row {
+		if SiteQuotaDimensions[k] {
+			limits[k] = v
+		}
+	}
+	return limits
+}
+
 type sqlAccess interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
