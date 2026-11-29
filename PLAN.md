@@ -2062,7 +2062,7 @@ two sites may share a datastore and a VMID), and is reused by a retry only while
 the machine has not run or changed since; scheduled backups of the cluster are never read, counted or
 removed. Before a new backup the node asks the backup server whether the datastore verifies new
 snapshots and refuses at once if it does not. The site may cap frozen disk space across all
-tenants with `frozen_total_gb`. Admin `reconcile_run` sweeps freeze backups that no frozen row,
+tenants with `frozen_total_gb`. The freeze reserves the machine's disk against the tenant's `frozen_gb` and that cap under the writer lock when it is planned, so two freezes that race for room that fits one cannot both go; `FinishFreeze` turns the reservation into the charge, and a failure with no run pending releases it. Admin `reconcile_run` sweeps freeze backups that no frozen row,
 thawed machine or running freeze names: it lists this site's and removes those older than 7 days.
 Scheduled backups of running machines stay out of scope.
 
