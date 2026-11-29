@@ -88,7 +88,9 @@ carrel then counts it in the tenant's quota and in the core actions it blocks.
 - A dry run carries the id the record would get, but no record exists for it. Never read it as
   an object that exists (#680).
 - carrel drops a record only on proof the object does not exist: a refused first start of the
-  run that made it, or a delete that fails with `not_found`. Any other failure keeps it charged.
+  run that made it, a delete that fails with `not_found`, or a failed `create` or `delete` that
+  answers `error_details` with `{"made_nothing": true}` (see Errors). Any other failure keeps it
+  charged.
 
 ### Errors
 
@@ -104,6 +106,10 @@ A refused start is a gRPC status. A failed operation is `state: failed` with `er
   your `error`. Any other failure reaches the caller as `plugin_failed`.
 - `error_details` is a JSON object whose keys carrel adds to the error, such as
   `{"recovery": "revise_request"}`.
+- A failed `create` or `delete` that answers `error_details` with `{"made_nothing": true}` proves
+  the plugin changed nothing, so carrel drops the record. Send it only after you checked that
+  nothing was made. Plugins that never send it (snapshot, freeze) keep today's behaviour: the
+  record stays charged.
 - `result` is a JSON object. carrel never takes its own keys (`ok`, `error`, `operation`,
   `state` and the like) from it.
 

@@ -447,6 +447,10 @@ func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
 	if listed := dicts(member(p, "machine_list", D{})["machines"]); len(listed) != 1 || listed[0]["state"] != "stopped" || listed[0]["thaw_backup"] != nil {
 		t.Fatal(encoded(listed))
 	}
+	kept := obj(p.Store.Get("machines", "10100")["thaw_backup"])
+	if kept["volid"] != "pbs:backup/vm/10100/2026-10-26T00:00:00Z" || kept["note"] != "carrel-freeze test" || frozenRow(p.Store, 10100) != nil {
+		t.Fatalf("a failed removal must leave thaw_backup on the live row and no frozen row: %v", kept)
+	}
 	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
 	if frozenOps(*seen, "thaw") != 1 || len(recorded) != 2 || !recorded[0] || !recorded[1] || p.Store.Get("machines", "10100")["thaw_backup"] != nil {
 		t.Fatalf("recorded %v, %v", recorded, *seen)
@@ -1185,4 +1189,25 @@ func TestAFreezeWaitsForTheAgentsAfterAStart(t *testing.T) {
 	awaitState(t, p, opOf(r), "waiting_for_plugin")
 	reportFreeze(p)
 	awaitStateWithin(t, p, opOf(r), "succeeded", 10*time.Second)
+}
+
+// A thaw is placed only on a node that reports the freeze plugin (#952): the
+// first node here ties on memory and would win, but does not report it.
+func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		v, err := inner(r, target)
+		if r["op"] == "inventory" && target == "carrel02" {
+			v = merge(obj(v), D{"node": "carrel02"})
+		}
+		return v, err
+	}
+	p.Config.Nodes = []NodeConfig{{Name: "carrel02", Target: "carrel02"}, p.Config.Nodes[0]}
+	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
+	m := p.Store.Get("machines", "10100")
+	if m == nil || m["node"] != "carrel01" {
+		t.Fatalf("the thaw was placed on %v", m)
+	}
 }
