@@ -447,7 +447,7 @@ func (e *Execution) MaintainDomains() {
 						return (original.OperationID != "" && o["id"] == original.OperationID) || (o["tool"] == "domain_add" && len(arr(o["domain_target"])) > 0 && arr(o["domain_target"])[0] == original.ID)
 					}) != nil
 				}
-				if active() || t["status"] != "active" {
+				if active() || t["status"] != "active" || e.siteNamePaused(original) {
 					continue
 				}
 				var cert D
@@ -472,6 +472,10 @@ func (e *Execution) MaintainDomains() {
 					e.Put("domains", d.ID, n, d)
 					e.DomainAction("domain_add", d.again(), t)
 				}()
+			}
+			// The tenant's wildcard certificate and record are site names.
+			if e.P.Config.dnsOff() {
+				return
 			}
 			e.RenewCertificate(t)
 			func() {

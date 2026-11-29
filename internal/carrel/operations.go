@@ -503,7 +503,7 @@ func failureLevel(err any) slog.Level {
 		return slog.LevelError
 	}
 	switch str(failure["code"]) {
-	case "invalid", "not_found", "forbidden", "quota_exceeded", "conflict":
+	case "invalid", "not_found", "forbidden", "quota_exceeded", "conflict", "unsupported":
 		return slog.LevelInfo
 	case "capacity_exhausted", "guest_not_ready":
 		return slog.LevelWarn

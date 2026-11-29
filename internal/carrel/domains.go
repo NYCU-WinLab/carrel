@@ -228,6 +228,10 @@ func (e *Execution) domainName(a, t D, vmid int, vip vipRecord, service string) 
 	}
 	name = strings.ToLower(strings.TrimSuffix(str(a["name"]), "."))
 	g := e.grantCovering(n, name)
+	// A grant in the site's zone outlives a provider that was turned off.
+	if g.zone() == specialZone {
+		e.requireSiteNames()
+	}
 	if g.Kind == "delegated" && service != "" {
 		fail("invalid", "A delegated name asks its target before a certificate; publish a service under sub or an exact or wildcard grant", D{"recovery": "revise_request"})
 	}
@@ -348,7 +352,8 @@ func (e *Execution) domainRemove(a, t D) D {
 				last = false
 			}
 		}
-		if last {
+		// With no DNS provider the record is not carrel's to remove.
+		if last && !e.P.Config.dnsOff() {
 			e.DomainRecord(t, true)
 		}
 		e.S.Remove("domains", record.ID)

@@ -54,6 +54,20 @@ func (e *Execution) requireSiteNames() {
 	}
 }
 
+// siteNamePaused reports a domain under the site's own domain on a site that
+// has lost its DNS provider. Maintenance leaves it as it is, so the names of
+// zones with their own token are still served (#990).
+func (e *Execution) siteNamePaused(d domainRecord) bool {
+	if !e.P.Config.dnsOff() {
+		return false
+	}
+	if d.Grant == "" {
+		return true
+	}
+	g, ok := rowOf[domainGrant](e.S, "domain_grants", d.Grant)
+	return ok && g.zone() == specialZone
+}
+
 func (e *Execution) zones() []zoneRecord {
 	out := []zoneRecord{}
 	for _, d := range e.S.SiteRows("zone") {

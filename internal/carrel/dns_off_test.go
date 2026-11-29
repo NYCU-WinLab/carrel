@@ -7,6 +7,7 @@ package carrel
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,6 +45,10 @@ func TestRegistrationWithoutDNSProvider(t *testing.T) {
 	}
 	if first("newbie") == nil {
 		t.Fatal("a first call did not register a tenant")
+	}
+	// The labels the platform keeps are still refused.
+	if first("www") != nil {
+		t.Fatal("a reserved label became a tenant")
 	}
 	// Half a provider is a mistake, not a choice: registration stays paused.
 	p.Config.CloudflareZone = "test"
@@ -112,17 +117,17 @@ func TestSiteNamesRefusedWithoutDNSProvider(t *testing.T) {
 	}
 	// The site has no zone of its own to list, and the catalog says why.
 	if zones := dicts(app.Call(ctx, "zone_list", D{}, admin)["zones"]); len(zones) != 0 {
-		t.Fatal(encoded(zones))
+		t.Fatalf("%s", encoded(zones))
 	}
 	feature := func() D {
 		return obj(obj(dicts(app.Call(ctx, "catalog_get", D{}, alice)["sites"])[0]["features"])["site_names"])
 	}
 	if f := feature(); f["available"] != false || !strings.Contains(str(f["reason"]), "cloudflare_zone") {
-		t.Fatal(encoded(f))
+		t.Fatalf("%s", encoded(f))
 	}
 	p.Config.CloudflareZone, p.Config.CloudflareToken = "test", "test"
 	if f := feature(); f["available"] != true {
-		t.Fatal(encoded(f))
+		t.Fatalf("%s", encoded(f))
 	}
 }
 
@@ -135,7 +140,7 @@ func TestAddedZoneWithoutDNSProvider(t *testing.T) {
 	ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
 	assertOK(t, app.Call(ctx, "zone_add", D{"name": "lab.example", "token": "zone-token-0123456789abcdef"}, admin))
 	if zones := dicts(app.Call(ctx, "zone_list", D{}, admin)["zones"]); len(zones) != 1 || zones[0]["name"] != "lab.example" {
-		t.Fatal(encoded(zones))
+		t.Fatalf("%s", encoded(zones))
 	}
 	assertOK(t, app.Call(ctx, "domain_request", D{"name": "video.lab.example", "reason": "a talk"}, alice))
 	assertCode(t, app.Call(ctx, "domain_request", D{"name": "video.winlab.tw", "reason": "a talk"}, alice), "unsupported")
@@ -157,7 +162,66 @@ func TestPreviewRefusedWithoutDNSProvider(t *testing.T) {
 	if code != 409 || obj(out["error"])["feature"] != "site_names" {
 		t.Fatalf("preview: %d %s", code, encoded(out))
 	}
+	assertCode(t, a.Call(ctx, "service_link", D{"service": "hook", "repo": "alice/hook", "previews": true}, alice), "unsupported")
+	assertOK(t, a.Call(ctx, "service_link", D{"service": "hook", "repo": "alice/hook"}, alice))
 	if p.Store.Get("services", serviceID(1, "pr-7-hook")) != nil || len(p.Store.Objects("domains", 1)) != 0 {
 		t.Fatal("a refused preview left a service or a domain")
+	}
+}
+
+// A site that had a provider and lost it: its names under the site's domain
+// are left alone, a new one under an old grant is refused, and maintenance
+// still reaches no provider.
+func TestSiteNamesPausedAfterProviderRemoved(t *testing.T) {
+	p, hits := dnsOffFixture(t)
+	seedMachine(p, "web", 1001)
+	ctx := context.Background()
+	grant := domainGrant{ID: "g1", Kind: "exact", Name: "video.winlab.tw", RequestID: "r1", TenantN: 1, GrantedAt: 1}
+	p.Store.Put("domain_grants", grant.ID, 1, grant.D())
+	// An SRV grant keeps a record with no certificate to wait for.
+	srv := domainGrant{ID: "g2", Kind: "srv", Name: "_minecraft._tcp.game.winlab.tw", RequestID: "r2", TenantN: 1, GrantedAt: 1}
+	p.Store.Put("domain_grants", srv.ID, 1, srv.D())
+	logs := captureLog(t)
+	for _, d := range []domainRecord{
+		{ID: "d1", TenantN: 1, VMID: 1001, Sub: "app", Slug: "alice", Name: "app.alice.winlab.tw", TargetPort: 8080, State: "queued"},
+		{ID: "d2", TenantN: 1, VMID: 1001, Grant: grant.ID, Slug: "alice", Name: grant.Name, TargetPort: 8080, State: "queued"},
+	} {
+		p.Store.Put("domains", d.ID, 1, d.D())
+	}
+	p.Store.Put("certificates", "1", 1, D{"id": "1", "tenant_n": 1, "slug": "alice"})
+	before := encoded(p.Store.Objects("domains", 1))
+	e := p.execution(ctx)
+	if err := attempt(func() { e.MaintainDomains(); e.MaintainGrants() }); err != nil || hits.Load() != 0 {
+		t.Fatalf("error %v, %d provider calls", err, hits.Load())
+	}
+	if strings.Contains(logs.String(), "maintenance_failed") {
+		t.Fatalf("maintenance failed on a paused name:\n%s", logs.String())
+	}
+	if after := encoded(p.Store.Objects("domains", 1)); string(after) != string(before) {
+		t.Fatalf("maintenance changed a paused domain: %s", after)
+	}
+	if _, ok := rowOf[domainGrant](p.Store, "domain_grants", grant.ID); !ok {
+		t.Fatal("the grant was released")
+	}
+	// A name can still be removed and a grant given back; a certificate
+	// for a paused name is refused before the authority hears of it.
+	app := NewApp(p, nil)
+	runQueue(p)
+	assertOK(t, app.Call(ctx, "domain_remove", D{"name": grant.Name}, person("alice", false)))
+	assertOK(t, app.Call(ctx, "domain_remove", D{"name": "app.alice.winlab.tw"}, person("alice", false)))
+	if left := p.Store.Objects("domains", 1); len(left) != 0 {
+		t.Fatalf("%s", encoded(left))
+	}
+	if err := attempt(func() { e.releaseGrant(grant, "test"); e.releaseGrant(srv, "test") }); err != nil || len(e.grants(1)) != 0 || hits.Load() != 0 {
+		t.Fatalf("release: %v, grants %d, %d provider calls", err, len(e.grants(1)), hits.Load())
+	}
+	refusal := attempt(func() { e.issueCertificate("alice", "*.alice.winlab.tw") })
+	if obj(failureResult(refusal)["error"])["feature"] != "site_names" || failureLevel(refusal) != slog.LevelInfo {
+		t.Fatalf("issue: %v", refusal)
+	}
+	p.Store.Put("domain_grants", grant.ID, 1, grant.D())
+	r := app.Call(ctx, "domain_add", D{"machine": "web", "name": grant.Name, "target_port": 8080, "dry_run": true}, person("alice", false))
+	if failure := obj(r["error"]); failure["code"] != "unsupported" || failure["feature"] != "site_names" {
+		t.Fatalf("%s", encoded(r))
 	}
 }

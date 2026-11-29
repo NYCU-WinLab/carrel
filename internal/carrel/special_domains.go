@@ -376,6 +376,11 @@ func (e *Execution) grantCertificateHeld(g domainGrant) bool {
 // certificate, or removes the record carrel wrote. Address records someone
 // else wrote are replaced only for a grant approved with adopt.
 func (e *Execution) GrantRecord(g domainGrant, remove bool) {
+	// With no DNS provider a record in the site's zone is not carrel's to
+	// remove, and a grant can still be given back.
+	if remove && g.zone() == specialZone && e.P.Config.dnsOff() {
+		return
+	}
 	if g.Kind == "srv" {
 		e.srvRecord(g, remove)
 		return
@@ -454,6 +459,11 @@ func (e *Execution) grantDomains(g domainGrant) []domainRecord {
 // grantUnusedDays. It runs without the writer, like MaintainDomains.
 func (e *Execution) MaintainGrants() {
 	for _, original := range e.grants() {
+		// A grant in the site's zone waits while the site has no DNS
+		// provider: its certificate and record cannot be kept (#990).
+		if original.zone() == specialZone && e.P.Config.dnsOff() {
+			continue
+		}
 		err := attempt(func() {
 			live := e.grantDomains(original)
 			if len(live) > 0 {

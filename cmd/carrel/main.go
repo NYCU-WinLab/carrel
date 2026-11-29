@@ -216,6 +216,10 @@ func main() {
 		}()
 	}
 	slog.Info("carrel_started", "build", carrel.Build())
+	if !cfg.HasDNSProvider() {
+		// A config that lost both keys by mistake starts the same way.
+		slog.Warn("dns_provider_off", "effect", "names under the site's domain are refused, registration reads no zone, the origin certificate is not renewed")
+	}
 	if err = server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		slog.Error("http_server_failed", "error", err)
 		stop()

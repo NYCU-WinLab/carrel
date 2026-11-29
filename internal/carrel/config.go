@@ -257,6 +257,9 @@ func (c Config) dnsOff() bool {
 	return c.CloudflareZone == "" && c.CloudflareToken == ""
 }
 
+// HasDNSProvider is false on a site that runs with no DNS provider.
+func (c Config) HasDNSProvider() bool { return !c.dnsOff() }
+
 // Validate is what main checks before anything opens (ValidateNodes before #189).
 func (c Config) Validate() error {
 	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {

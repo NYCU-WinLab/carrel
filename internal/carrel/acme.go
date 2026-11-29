@@ -37,6 +37,11 @@ const acmeOwner = "carrel:acme"
 func (e *Execution) issueCertificate(name, domain string) {
 	ctx, cancel := context.WithTimeout(e.Ctx, 300*time.Second)
 	defer cancel()
+	// The backstop on a site with no DNS provider, before the certificate
+	// authority hears of the name.
+	if e.P.Config.dnsOff() {
+		e.zoneFor(domain)
+	}
 	issue := e.P.issue
 	if issue == nil {
 		issue = e.obtainCertificate
