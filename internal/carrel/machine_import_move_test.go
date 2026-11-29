@@ -370,7 +370,37 @@ func TestMachineImportPinsTargetNode(t *testing.T) {
 		t.Errorf("drained node: %v", r)
 	}
 	p.Config.ImportTargetNode = "carrel09"
-	if r := plan(107); obj(r["error"])["code"] != "invalid" {
+	if r := plan(107); obj(r["error"])["code"] != "not_found" {
+		t.Errorf("unknown node: %v", r)
+	}
+}
+
+// With two sites, a target node on the second site places the guest there,
+// and a node no site owns is not_found.
+func TestMachineImportPlacesOnSiteOfTargetNode(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	p.Config.SourceDir = t.TempDir()
+	srv, fp, _ := importFake(t)
+	admin := person("root", true)
+	if r := p.Execute(context.Background(), "source_add", sourceArgs(srv, fp), admin); r["ok"] != true {
+		t.Fatalf("source_add: %v", r)
+	}
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{
+		{Name: "b09", PublicAddress: "140.113.60.184", Nodes: []NodeConfig{{Name: "carrel01", Target: "node-01"}}},
+		{Name: "gpu", PublicAddress: "140.113.1.1", Nodes: []NodeConfig{{Name: "carrel02", Target: "node-02"}}},
+	}
+	plan := func() D {
+		return p.Execute(context.Background(), "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 107, "dry_run": true}, admin)
+	}
+	p.Config.ImportTargetNode = "carrel02"
+	r := plan()
+	node := str(obj(obj(r["plan"])["target"])["node"])
+	if node != "carrel02" || p.siteOfNode(node).Name != "gpu" {
+		t.Errorf("second site: %v", r)
+	}
+	p.Config.ImportTargetNode = "carrel09"
+	if r := plan(); obj(r["error"])["code"] != "not_found" {
 		t.Errorf("unknown node: %v", r)
 	}
 }

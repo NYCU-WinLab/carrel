@@ -127,9 +127,18 @@ func (e *Execution) importPlace(cpu, memory, disk float64) (nodeRef, D) {
 	if name == "" {
 		return e.Place(e.P.home(), cpu, memory, disk)
 	}
-	node, ok := e.nodeNamed(name)
-	if !ok {
-		fail("invalid", "import_target_node is not a configured node", D{"recovery": "contact_administrator"})
+	// The node name is unique across sites, so the site that owns it is the
+	// site the guest lands on; no site owns an unknown name.
+	var node nodeRef
+	found := false
+	for _, s := range e.P.Sites() {
+		if s.has(name) {
+			node, found = e.nodeNamed(name)
+			break
+		}
+	}
+	if !found {
+		fail("not_found", "import_target_node is not a configured node", D{"recovery": "contact_administrator"})
 	}
 	if e.drained(name) {
 		fail("conflict", "The import target node is drained", D{"recovery": "resolve_prerequisite", "node": name})
