@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
@@ -173,11 +174,32 @@ func (e *Execution) DomainAction(tool string, a, t D) D {
 
 func (e *Execution) domainList(t D) D {
 	n := integer(t["n"])
-	r := D{"domains": e.PublicGrants("domains", n)}
+	domains := e.PublicGrants("domains", n)
+	for _, d := range domains {
+		// A name whose certificate has expired is left out of the gateway.
+		lineage := str(t["slug"])
+		if g := str(d["grant"]); g != "" {
+			lineage = domainGrant{ID: g}.lineage()
+		}
+		if e.lineageExpired(lineage) {
+			d["certificate"] = "expired"
+		}
+	}
+	r := D{"domains": domains}
 	if grants := e.publicGrants(n); len(grants) > 0 {
 		r["special_domains"] = grants
 	}
 	return r
+}
+
+// lineageExpired reports whether the live certificate of a lineage has expired.
+func (e *Execution) lineageExpired(lineage string) bool {
+	crt, _, ok := e.livePair(lineage)
+	if !ok {
+		return false
+	}
+	b, err := os.ReadFile(crt)
+	return err == nil && pairExpired(string(b))
 }
 
 // domainResult is the answer of domain_add and domain_remove: the domain and

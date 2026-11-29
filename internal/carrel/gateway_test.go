@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func gatewayState(t *testing.T) (D, D) {
@@ -191,5 +192,33 @@ func TestGatewayRoutesAServiceToItsHostsRouter(t *testing.T) {
 	}
 	if strings.Contains(tenant, "t4-other") {
 		t.Fatal("another tenant's service is reachable")
+	}
+}
+
+func TestAnExpiredCertificateLeavesOnlyItsOwnNameOut(t *testing.T) {
+	state, origin := gatewayState(t)
+	oldCrt, oldKey := testPairUntil(t, time.Now().Add(-time.Hour), "*.old.winlab.tw")
+	state["tenants"] = []any{D{"n": 3, "slug": "zyx1121"}, D{"n": 4, "slug": "old"}}
+	state["machines"] = append(arr(state["machines"]), D{"vmid": 10400, "tenant_n": 4, "name": "web", "ip": "10.200.4.10"})
+	state["domains"] = append(arr(state["domains"]),
+		D{"id": "8", "vmid": 10300, "sub": "blog", "name": "blog.zyx1121.winlab.tw", "target_port": 4000, "state": "ready"},
+		D{"id": "9", "vmid": 10400, "sub": "web", "name": "web.old.winlab.tw", "target_port": 80, "state": "ready"})
+	state["certificates"] = append(arr(state["certificates"]), D{"slug": "old", "fullchain": string(oldCrt), "privkey": string(oldKey)})
+	build := func() (string, map[string]D) {
+		caddy, _, certificates := gatewayConfig(state, "carrel.winlab.tw", origin, dicts(state["certificates"]))
+		return caddy, certificates
+	}
+	caddy, certificates := build()
+	if strings.Contains(caddy, "old.winlab.tw") || certificates["old"] != nil || certificates["zyx1121"] == nil || certificates["_origin"] == nil {
+		t.Fatal(caddy)
+	}
+	if !strings.Contains(caddy, "@d7 host book.zyx1121.winlab.tw") || !strings.Contains(caddy, "@d8 host blog.zyx1121.winlab.tw") {
+		t.Fatal("the other names are not served")
+	}
+	// Removing a route of another name takes effect while the pair is expired.
+	state["domains"] = []any{arr(state["domains"])[0], arr(state["domains"])[2]}
+	caddy, _ = build()
+	if strings.Contains(caddy, "blog.zyx1121") || !strings.Contains(caddy, "@d7 host book.zyx1121.winlab.tw") {
+		t.Fatal("the removed route is still served", caddy)
 	}
 }

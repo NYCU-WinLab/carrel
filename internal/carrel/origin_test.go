@@ -52,13 +52,18 @@ func (f *fakeDNS) server(t *testing.T) *httptest.Server {
 // default) and its key, as PEM.
 func testPair(t *testing.T, names ...string) ([]byte, []byte) {
 	t.Helper()
+	return testPairUntil(t, time.Now().Add(90*24*time.Hour), names...)
+}
+
+func testPairUntil(t *testing.T, notAfter time.Time, names ...string) ([]byte, []byte) {
+	t.Helper()
 	if len(names) == 0 {
 		names = []string{"carrel.winlab.tw"}
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
 	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), DNSNames: names,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	must(err)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)

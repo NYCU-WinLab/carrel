@@ -218,6 +218,9 @@ func appendOriginSite(lines []string, certificates map[string]D, origin string, 
 	if !originPattern.MatchString(origin) || origin == specialZone || !under(origin, specialZone) {
 		fail("conflict", "Invalid origin host")
 	}
+	if skipExpired(originBundle, origin) {
+		return lines
+	}
 	// "_origin" is no tenant label, so no slug can take its directory.
 	certificates["_origin"] = checkedPair(originBundle, origin)
 	return append(lines,
@@ -274,6 +277,9 @@ func appendTenantSites(lines []string, certificates map[string]D, routes map[str
 		if bundle == nil {
 			fail("conflict", "Missing domain certificate", D{"tenant": slug})
 		}
+		if skipExpired(bundle, "*."+slug+"."+specialZone) {
+			continue
+		}
 		certificates[slug] = checkedPair(bundle, "probe."+slug+"."+specialZone)
 		lines = append(lines, "https://*."+slug+"."+specialZone+" {", " tls "+gatewayCerts+"/"+slug+"/fullchain.pem "+gatewayCerts+"/"+slug+"/privkey.pem")
 		// Caddy runs a handle without a matcher after every named one, so a
@@ -305,6 +311,9 @@ func appendGrantSites(lines []string, certificates map[string]D, grants map[stri
 		bundle := byName[lineage]
 		if bundle == nil {
 			fail("conflict", "Missing domain certificate", D{"grant": g.ID})
+		}
+		if skipExpired(bundle, g.Name) {
+			continue
 		}
 		probe := g.Name
 		if g.Kind == "wildcard" {

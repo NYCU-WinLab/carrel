@@ -55,6 +55,28 @@ func checkedPair(bundle D, host string) D {
 	return D{"fullchain": crt, "privkey": key}
 }
 
+// pairExpired reports whether the leaf of a PEM chain has expired. A chain it
+// cannot read is not called expired here; checkedPair refuses it.
+func pairExpired(crt string) bool {
+	block, _ := pem.Decode([]byte(crt))
+	if block == nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	return err == nil && time.Now().After(leaf.NotAfter)
+}
+
+// skipExpired reports whether the site of a bundle is left out because its
+// certificate has expired, and logs the name on every build, so one expired
+// pair does not stop the configuration of the others.
+func skipExpired(bundle D, name string) bool {
+	if !pairExpired(str(bundle["fullchain"])) {
+		return false
+	}
+	slog.Error("gateway_certificate_expired", "event", "gateway_certificate_expired", "name", name)
+	return true
+}
+
 // route is one name the gateway serves and where its requests go.
 type route struct {
 	domain  D
