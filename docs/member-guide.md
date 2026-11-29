@@ -385,7 +385,7 @@ PBS has verified it, so PBS prune jobs skip it from then on; still keep prune jo
 namespace, and never delete its backups by hand: `machine_delete` and `machine_thaw` remove them.
 
 The cluster may also run scheduled backups of the same machines, into this storage or another. carrel
-tells its own backups apart by their notes (`carrel-freeze <run>`) and never reads, reuses, counts or
+tells its own backups apart by their notes (`carrel-freeze <site> <run>`) and never reads, reuses, counts or
 removes any other: scheduled backups of a frozen machine stay as they are, outside `frozen_gb`, and
 follow the retention of their job. A freeze always takes a backup of its own of the stopped machine. The
 plugin turns off start-at-boot before the backup and checks again, once PBS has verified it, that the
