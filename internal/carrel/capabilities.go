@@ -21,13 +21,13 @@ var features = []feature{
 	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform) string { return p.freezeProblem() }},
 	// node_undrain stays open: it undoes a drain made when there were more nodes.
 	{"machine_migrate", []string{"machine_migrate", "node_drain"}, func(p *Platform) string {
-		if len(p.Config.Nodes) < 2 {
+		if len(p.home().Nodes) < 2 {
 			return "The site has one node, so there is nowhere to move a machine"
 		}
 		return ""
 	}},
 	{"image_import", []string{"image_import", "iso_import"}, func(p *Platform) string {
-		if !p.Config.Fetch {
+		if !p.home().Fetch {
 			return "The site has no image fetcher (fetch)"
 		}
 		return ""
@@ -35,7 +35,7 @@ var features = []feature{
 	// Every published name is served by the HTTPS gateway, a name in an
 	// added zone too. Listing and removing stay open.
 	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform) string {
-		if p.Config.NoGateway {
+		if p.home().NoGateway {
 			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
 		}
 		return ""
@@ -50,7 +50,7 @@ var features = []feature{
 		return ""
 	}},
 	{"services", []string{"service_deploy"}, func(p *Platform) string {
-		if len(p.Config.ServiceHosts) == 0 {
+		if len(p.home().ServiceHosts) == 0 {
 			return "The site has no service host (service_hosts)"
 		}
 		return ""
@@ -59,14 +59,6 @@ var features = []feature{
 
 // noDNSProvider is why a site cannot publish names under its own domain.
 const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare_token), so it cannot publish a name under its own domain"
-
-// siteName is this control plane's one site until a second one joins (8.4).
-func (p *Platform) siteName() string {
-	if p.Config.Site != "" {
-		return p.Config.Site
-	}
-	return "default"
-}
 
 // sites is what catalog_get shows: each site and, for every feature, whether
 // it has it and why not.
@@ -79,7 +71,7 @@ func (p *Platform) sites() []D {
 			out[f.name] = D{"available": true, "tools": f.tools}
 		}
 	}
-	return []D{{"name": p.siteName(), "features": out, "plugins": p.pluginCatalog()}}
+	return []D{{"name": p.home().Name, "features": out, "plugins": p.pluginCatalog()}}
 }
 
 // siteChoices are the features a site lacks because its operator chose so,
@@ -121,7 +113,7 @@ func (p *Platform) require(f feature) {
 		}
 	}
 	fail("unsupported", fmt.Sprintf("This site does not support %s: %s", f.name, reason),
-		D{"feature": f.name, "site": p.siteName(), "sites_with_feature": have, "recovery": "revise_request"})
+		D{"feature": f.name, "site": p.home().Name, "sites_with_feature": have, "recovery": "revise_request"})
 }
 
 // GatewayConflict names what a site configured with no gateway still holds

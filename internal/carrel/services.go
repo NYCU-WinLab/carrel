@@ -138,10 +138,10 @@ func (e *Execution) PublicService(f D) D {
 
 // serviceHost picks the host a new service runs on. Version 1 has one.
 func (p *Platform) serviceHost() ServiceHostConfig {
-	if len(p.Config.ServiceHosts) == 0 {
+	if len(p.home().ServiceHosts) == 0 {
 		fail("capacity_exhausted", "No service host is configured")
 	}
-	return p.Config.ServiceHosts[0]
+	return p.home().ServiceHosts[0]
 }
 
 // bumpServices tells the hosts' agents their desired state changed.
@@ -425,7 +425,7 @@ func (e *Execution) serviceDomains(f D, ready bool) []string {
 // service wakes on any request, unlike a machine that suspension stopped.
 func (e *Execution) serviceRoutes() []D {
 	routers := map[string]string{}
-	for _, h := range e.P.Config.ServiceHosts {
+	for _, h := range e.P.home().ServiceHosts {
 		routers[h.Name] = h.Router
 	}
 	out := []D{}
@@ -449,7 +449,7 @@ func (p *Platform) serviceHostOf(token, source string) ServiceHostConfig {
 		fail("forbidden", "Invalid service host token")
 	}
 	h := digest(token)
-	for _, host := range p.Config.ServiceHosts {
+	for _, host := range p.home().ServiceHosts {
 		if secureEqual(host.TokenSHA256, h) {
 			router, err := netip.ParseAddrPort(host.Router)
 			if from, perr := netip.ParseAddr(source); err != nil || perr != nil || from.Unmap() != router.Addr() {

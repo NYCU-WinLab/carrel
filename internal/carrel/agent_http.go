@@ -197,7 +197,7 @@ func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // sign-in (its token is refused), or the bearer token for the others.
 func (p *Platform) agentAllowed(r *http.Request, node string) bool {
 	from, err := netip.ParseAddr(remoteIP(r))
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		if n.Name != node || n.Transport != "agent" {
 			continue
 		}
@@ -221,7 +221,7 @@ func (p *Platform) agentAllowed(r *http.Request, node string) bool {
 
 // onAgent reports whether a node uses the agent transport.
 func (p *Platform) onAgent(name string) bool {
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		if n.Name == name {
 			return n.Transport == "agent"
 		}
@@ -233,7 +233,7 @@ func (p *Platform) onAgent(name string) bool {
 // Only the serving process calls it, before Start: a one-shot run such as
 // -backup has no agent listener, so its calls stay on SSH (#606).
 func (p *Platform) UseAgents() {
-	p.Backend = agentBackend(p.Backend, p.Hub, p.Config.Nodes)
+	p.Backend = agentBackend(p.Backend, p.Hub, p.nodeConfigs())
 }
 
 // agentBackend wraps b so nodes on the agent transport go through the hub.

@@ -85,7 +85,7 @@ func (p *Platform) netboxConfig() (nbConfig, bool, error) {
 		VRF:          textAt(section, "vrf", "Carrel"),
 		VMIDField:    textAt(section, "vmid_field", "vmid"),
 		DeviceField:  str(section["device_field"]),
-		Public:       p.Config.PublicAddress,
+		Public:       p.home().PublicAddress,
 		PublicTenant: textAt(section, "public_tenant", "Carrel"),
 		PublicRole:   textAt(section, "public_role", "User"),
 		TunnelGroup:  str(section["tunnel_group"]),

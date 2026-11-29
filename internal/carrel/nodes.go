@@ -35,7 +35,7 @@ func UnplacedMachines(s *Store, c Config) []string {
 
 func (p *Platform) Nodes() []nodeRef {
 	out := []nodeRef{}
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		out = append(out, nodeRef{n.Name, n.Target})
 	}
 	return out
@@ -141,7 +141,7 @@ func (e *Execution) nodeLoad(node nodeRef, proposed D) ([]D, []diskHold) {
 	// A plugin object that holds disk space counts as a snapshot does.
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
 		m := e.S.Get("machines", str(o.VMID))
-		if o.DiskGB > 0 && (m == nil && node == e.P.Nodes()[0] || m != nil && on(m)) {
+		if o.DiskGB > 0 && (m == nil && node == e.P.home().first() || m != nil && on(m)) {
 			holds = append(holds, diskHold{DiskGB: o.DiskGB, State: o.State, VMID: o.VMID, Name: o.Name})
 		}
 	}

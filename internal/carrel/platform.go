@@ -215,7 +215,7 @@ func (e *Execution) Put(kind string, id any, n int, value any) {
 // Call asks a node adapter. Machine requests go to the machine's node; other
 // requests without a target go to the first node.
 func (e *Execution) Call(r D, target ...string) any {
-	to := e.P.Nodes()[0].Target
+	to := e.P.home().first().Target
 	if len(target) > 0 {
 		to = target[0]
 	} else if m, ok := r["machine"].(map[string]any); ok {
@@ -510,7 +510,7 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	}
 	m := merge(spec, D{"name": a["name"], "kind": kind, "image": image, "ssh_keys": keys, "nested_virt": boolean(a["nested_virt"]), "swap_mb": intAt(a, "swap_mb", swap), "packages": arr(a["packages"]), "runcmd": arr(a["runcmd"]), "health_checks": arr(a["health_checks"]), "network_access": textAt(a, "network_access", "tenant"), "readiness_token": token, "guest_management": 1, "nics": []D{}})
 	if boolean(a["ipv6"]) {
-		if e.P.Config.IPv6Prefix == "" {
+		if e.P.home().IPv6Prefix == "" {
 			fail("invalid", "This site has no IPv6", D{"recovery": "revise_request"})
 		}
 		if tenantImage {

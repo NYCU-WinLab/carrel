@@ -75,7 +75,7 @@ func (e *Execution) refuseUnreported(tool string, w D) {
 // their site rows hold them.
 func (p *Platform) reportedQuota(now time.Time) []D {
 	seen := map[string]D{}
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		for _, pl := range p.Hub.Plugins(n.Name, now) {
 			if !pl.Supported {
 				continue

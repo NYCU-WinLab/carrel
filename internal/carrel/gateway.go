@@ -153,7 +153,7 @@ type gatewaySync struct {
 // BuildGatewaySync reads the store and renders the gateway's configuration for
 // the desired state. It does not send anything.
 func (e *Execution) BuildGatewaySync(state D) gatewaySync {
-	if e.P.Config.NoGateway {
+	if e.P.home().NoGateway {
 		// The resolver's names need no route and no certificate, so
 		// nothing a tenant holds can make this build fail.
 		_, hosts := machineHosts(state, tenantSlugs(state))

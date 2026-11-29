@@ -319,7 +319,7 @@ func (e *Execution) pluginDims() map[string]PluginQuota {
 		out[str(r["name"])] = PluginQuota{Name: str(r["name"]), DefaultLimit: num(r["default_limit"]), Unit: str(r["unit"]), Measured: boolean(r["measured"])}
 	}
 	now := time.Now()
-	for _, n := range e.P.Config.Nodes {
+	for _, n := range e.P.nodeConfigs() {
 		for _, pl := range e.P.Hub.Plugins(n.Name, now) {
 			if !pl.Supported {
 				continue
@@ -745,7 +745,7 @@ func (e *Execution) pluginObjectsFreed(n int, m D, delta D) {
 func (e *Execution) quotaStorage(t D, out D) D {
 	kinds := map[string][]string{}
 	now := time.Now()
-	for _, nd := range e.P.Config.Nodes {
+	for _, nd := range e.P.nodeConfigs() {
 		for _, pl := range e.P.Hub.Plugins(nd.Name, now) {
 			if !pl.Supported {
 				continue

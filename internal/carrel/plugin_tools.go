@@ -118,7 +118,7 @@ func pluginSchemaProblem(op PluginOperation) string {
 func (p *Platform) pluginRegistry() (map[string]*pluginTool, map[string]string) {
 	tools, left := map[string]*pluginTool{}, map[string]string{}
 	now := time.Now()
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		for _, pl := range p.Hub.Plugins(n.Name, now) {
 			// carrel runs the freeze plugin under its own machine_freeze and
 			// machine_thaw (#720): none of its operations is a tool.
@@ -656,7 +656,7 @@ func (e *Execution) prepareRun(node string, op PluginOperation, a D) {
 }
 
 func (p *Platform) nodeTarget(name string) string {
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		if n.Name == name {
 			return n.Target
 		}

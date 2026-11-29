@@ -445,7 +445,7 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 		}
 		return
 	}
-	address := e.P.Config.PublicAddress
+	address := e.P.home().PublicAddress
 	if len(ours) == 1 && len(foreign) == 0 && ours[0]["type"] == "A" && ours[0]["content"] == address && boolean(ours[0]["proxied"]) == g.Proxied {
 		return
 	}
@@ -537,7 +537,7 @@ func (e *Execution) MaintainGrants() {
 			// that serves the name (#991), so one carrel wrote is removed
 			// (#1006). An SRV record names a public port, and with no live
 			// domain its pass only removes.
-			if e.P.Config.NoGateway && g.Kind != "srv" {
+			if e.P.home().NoGateway && g.Kind != "srv" {
 				e.GrantRecord(g, true)
 				return
 			}

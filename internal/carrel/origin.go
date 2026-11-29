@@ -72,7 +72,7 @@ func (e *Execution) EnsureOriginCertificate() D {
 // reconciles, so carrel's record would never be written (#569). Without an
 // origin host the gateway gets no origin site and never holds the pair.
 func (e *Execution) originAwaitsGateway() bool {
-	if e.P.Config.OriginHost() == "" || e.P.Config.NoGateway {
+	if e.P.Config.OriginHost() == "" || e.P.home().NoGateway {
 		return false
 	}
 	crt, _, ok := e.originFiles()
@@ -94,7 +94,7 @@ func (e *Execution) maintenanceReconciles() bool {
 	}
 	var held any
 	if err := attempt(func() {
-		held = obj(obj(e.Call(D{"op": "inventory"}, e.P.Nodes()[0].Target))["desired"])["revision"]
+		held = obj(obj(e.Call(D{"op": "inventory"}, e.P.home().first().Target))["desired"])["revision"]
 	}); err != nil {
 		return false
 	}
@@ -114,7 +114,7 @@ func (e *Execution) MaintainOrigin() {
 	// With no DNS provider carrel can neither prove the name to the
 	// certificate authority nor write its record: both are the operator's.
 	// With no gateway nothing would hold the certificate either (#991).
-	if e.P.Config.dnsOff() || e.P.Config.NoGateway {
+	if e.P.Config.dnsOff() || e.P.home().NoGateway {
 		return
 	}
 	crt, _, ok := e.originFiles()
@@ -130,7 +130,7 @@ func (e *Execution) MaintainOrigin() {
 		return
 	}
 	host := e.P.Config.OriginHost()
-	address := e.P.Config.PublicAddress
+	address := e.P.home().PublicAddress
 	records := dicts(e.CF("GET", "?name="+host, nil)["result"])
 	switch {
 	case len(records) == 0:

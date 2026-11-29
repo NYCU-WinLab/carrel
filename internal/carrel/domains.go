@@ -84,7 +84,7 @@ func (e *Execution) DomainRecord(t D, remove bool) {
 	if len(records) > 0 && (len(records) != 1 || records[0]["comment"] != owner) {
 		fail("conflict", "Refusing DNS record owned outside carrel")
 	}
-	address := e.P.Config.PublicAddress
+	address := e.P.home().PublicAddress
 	if remove && len(records) > 0 {
 		e.CF("DELETE", "/"+str(records[0]["id"]), nil)
 	} else if !remove && len(records) == 0 {
@@ -96,16 +96,12 @@ func (e *Execution) DomainRecord(t D, remove bool) {
 	}
 }
 
-// unnamedSiteTag is the site part of the DNS owner tag of a site with no
-// name: the tag every site wrote before tags named the site (#828).
-const unnamedSiteTag = "b09"
-
 // dnsOwner is the comment carrel writes on a DNS record it owns, and the
 // only one it takes as its own: the site, then what the record is for. A
 // site with no name keeps the tag it always wrote, so its records stay as
 // they are. Another site's tag is someone else's, even in a shared zone.
 func (p *Platform) dnsOwner(kind, id string) string {
-	return "carrel:" + or(p.Config.Site, unnamedSiteTag) + ":" + kind + ":" + id
+	return "carrel:" + p.home().Name + ":" + kind + ":" + id
 }
 
 func (e *Execution) tenantCertificateHeld(t D) bool {
