@@ -316,8 +316,14 @@ func (e *Execution) SweepBackups() D {
 	// An orphan is held on its own site: each site's sweep keeps only the
 	// records recorded on that site (#1037).
 	out := D{}
+	// A site that fails is reported under its name and does not stop the
+	// others (#1075).
 	for _, s := range sites {
-		if r := e.sweepSiteBackups(s); r != nil {
+		var r D
+		if problem := attempt(func() { r = e.sweepSiteBackups(s) }); problem != nil {
+			r = D{"error": describe(problem)}
+		}
+		if r != nil {
 			out[s.Name] = r
 		}
 	}

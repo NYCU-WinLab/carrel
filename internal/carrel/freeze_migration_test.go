@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -259,5 +260,30 @@ func TestTheSweepHoldsOrphansPerSite(t *testing.T) {
 		if !contains(arr(s["keep"]), own) || contains(arr(s["keep"]), foreign) || len(arr(s["keep_volids"])) != 1 {
 			t.Fatalf("a sweep keeps another site's record or loses its own: %s", encoded(s))
 		}
+	}
+}
+
+// One site's sweep failing does not skip the other site's (#1075).
+func TestTheSweepOfOneSiteFailingDoesNotSkipTheOther(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	p.Config.Nodes = []NodeConfig{{Name: "carrel01", Target: "node-01"}, {Name: "carrel02", Target: "node-02"}, {Name: "carrel03", Target: "node-03"}}
+	reportFreeze(p)
+	twoSites(p)
+	calls := 0
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("backup server down"), true
+			}
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	assertOK(t, run)
+	awaitState(t, p, opOf(run), "succeeded")
+	if calls != 2 {
+		t.Fatalf("each site is swept once, whatever the other does: %d", calls)
 	}
 }
