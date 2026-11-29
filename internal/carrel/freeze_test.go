@@ -301,6 +301,37 @@ func TestRetriedFreezeKeepsItsBackupIdentity(t *testing.T) {
 	}
 }
 
+// A retry of a run still pending checks the site's records again: a cap that
+// filled since the first attempt refuses it before another run is sent.
+func TestRetriedFreezeChecksTheRecordsAgain(t *testing.T) {
+	p, b, seen := freezeSite(t)
+	saved := pluginPatience
+	pluginPatience = 20 * time.Millisecond
+	t.Cleanup(func() { pluginPatience = saved })
+	blocked, sent := true, 0
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] != "freeze" {
+			return nil, nil, false
+		}
+		sent++
+		if blocked {
+			return nil, errUnreachable, true
+		}
+		return nil, nil, false
+	})
+	r := member(p, "machine_freeze", D{"machine": "box", "confirm": "box"})
+	blocked = false
+	if failure(r)["code"] != "backend_unavailable" {
+		t.Fatalf("the first attempt did not wait: %s", encoded(r))
+	}
+	before := sent
+	p.Config.FrozenTotalGB = 0.001
+	f := failure(member(p, "operation_retry", D{"id": opOf(r)}))
+	if f["code"] != "quota_exceeded" || sent != before || frozenRow(p.Store, 10100) != nil || frozenOps(*seen, "action:delete") != 0 {
+		t.Fatalf("the retry skipped the checks (sent %d, was %d): %v", sent, before, f)
+	}
+}
+
 // A run the plugin reports failed left the machine as it was: the retry backs
 // it up anew, under the next key.
 func TestAFailedFreezeRunLeavesTheMachine(t *testing.T) {

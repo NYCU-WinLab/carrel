@@ -193,13 +193,15 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	// A freeze that stopped after the backup: the machine row is all that is left to remove.
 	resumed := frozenRow(e.S, m["vmid"]) != nil && (m["state"] == "deleting" || e.freezeCommitted(m["vmid"]))
 	// A retry of a run whose fate is unknown asks the plugin after it: the
-	// machine may already be gone from its node.
+	// machine may already be gone from its node, so only the power check,
+	// which asks the node, is left out. The rest reads carrel's records and
+	// runs again, as the first attempt may have been refused or never sent.
 	pending := pendingFreezeRun(e.Op, "freeze_run")
-	if !resumed && !pending {
-		e.freezeChecks(n, m)
+	if !resumed {
+		e.freezeChecks(n, m, !pending)
 	}
 	delta := freezeDelta(m)
-	if !resumed && !pending {
+	if !resumed {
 		e.Quota(t, delta)
 	}
 	if dry {
@@ -216,8 +218,10 @@ func (e *Execution) FreezeMachine(a, t D) D {
 }
 
 // freezeChecks is what a machine must satisfy to be backed up and removed;
-// it runs again before the machine goes, since the backup takes a while.
-func (e *Execution) freezeChecks(n int, m D) {
+// it runs again when a pending run is retried. onNode also asks the node for
+// the machine's power state; a retry leaves that out, as the machine may
+// already be gone from its node.
+func (e *Execution) freezeChecks(n int, m D, onNode bool) {
 	// A thaw writes state stopped, which would lift the import gate.
 	refuseUnnormalizedImport(m)
 	if state := str(m["state"]); contains([]string{"provisioning", "deleting", "migrating", "needs_owner_fix"}, state) || m["resize_from"] != nil {
@@ -226,7 +230,8 @@ func (e *Execution) freezeChecks(n int, m D) {
 	if e.machineBusy(n, m) && e.Op == nil {
 		fail("conflict", "An operation on this machine is queued or running; freeze it once that has finished", D{"recovery": "resolve_prerequisite"})
 	}
-	if status := obj(e.Call(D{"op": "status", "machine": m})); powerState(status) != "stopped" {
+	if !onNode {
+	} else if status := obj(e.Call(D{"op": "status", "machine": m})); powerState(status) != "stopped" {
 		fail("conflict", "Shut the machine down with machine_power before freezing it", D{"recovery": "resolve_prerequisite", "requirements": []string{"machine_stopped"}})
 	}
 	e.refusePluginHeld(n, m["vmid"], "freeze", "a frozen machine")
