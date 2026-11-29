@@ -447,6 +447,10 @@ func TestBackupOfAThawedMachineGoesOnlyAfterItIsRecorded(t *testing.T) {
 	if listed := dicts(member(p, "machine_list", D{})["machines"]); len(listed) != 1 || listed[0]["state"] != "stopped" || listed[0]["thaw_backup"] != nil {
 		t.Fatal(encoded(listed))
 	}
+	kept := obj(p.Store.Get("machines", "10100")["thaw_backup"])
+	if kept["volid"] != "pbs:backup/vm/10100/2026-10-26T00:00:00Z" || kept["note"] != "carrel-freeze test" || frozenRow(p.Store, 10100) != nil {
+		t.Fatalf("a failed removal must leave thaw_backup on the live row and no frozen row: %v", kept)
+	}
 	assertOK(t, member(p, "operation_retry", D{"id": opOf(r)}))
 	if frozenOps(*seen, "thaw") != 1 || len(recorded) != 2 || !recorded[0] || !recorded[1] || p.Store.Get("machines", "10100")["thaw_backup"] != nil {
 		t.Fatalf("recorded %v, %v", recorded, *seen)
