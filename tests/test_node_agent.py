@@ -501,6 +501,34 @@ def test_migrate_reports_a_cleanup_failure_after_cutover_as_a_warning(monkeypatc
         module.migrate({"machine": vm, "target": "carrel02"})
 
 
+def test_migrate_sends_a_thin_linked_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
+    # A thin pool clone has no base- prefix (issue #1027): no NFS hop, and
+    # qm migrate copies the full disk with --with-local-disks.
+    module = load("node-agent.py")
+    vm = dict(MACHINE, vmid=10101, kind="vm")
+    nodes = tmp_path / "nodes"
+    for n in ("carrel01", "carrel02"):
+        (nodes / n / "qemu-server").mkdir(parents=True)
+    conf = nodes / "carrel01" / "qemu-server" / "10101.conf"
+    conf.write_text("x")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    monkeypatch.setattr(module, "NODE", "carrel01")
+    monkeypatch.setattr(module, "storage_id", lambda: "thin")
+    monkeypatch.setattr(module, "owned", lambda m, node=None, **k: {"scsi0": "thin:vm-10101-disk-0,size=10G"})
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("qm", "migrate"):
+            conf.rename(nodes / "carrel02" / "qemu-server" / "10101.conf")
+        return "status: running" if args[1] == "status" else ""
+
+    monkeypatch.setattr(module, "run", run)
+    assert module.migrate({"machine": vm, "target": "carrel02", "bwlimit": 51200}) == {"state": "moved"}
+    assert [c[:2] for c in calls] == [("qm", "status"), ("qm", "migrate")]
+    assert "--with-local-disks" in calls[1]
+
+
 def test_migrate_unlinks_a_linked_clone_through_shared_storage_and_is_idempotent(monkeypatch, tmp_path):
     module = load("node-agent.py")
     vm = dict(MACHINE, vmid=10100, kind="vm")
@@ -2943,3 +2971,26 @@ def test_storage_usage_on_a_thin_pool_is_unmeasured(monkeypatch, tmp_path, capsy
     out = json.loads(capsys.readouterr().out)["result"]
     assert [s["tenant_n"] for s in out] == [1, 2]
     assert all(s["available"] is False and s["accounting"] == "lvmthin_unmeasured" for s in out)
+
+
+def test_thin_snapshots_come_from_lvs(monkeypatch):
+    module = load("node-agent.py")
+    calls = []
+    lvs = [
+        {"lv_name": "vm-100-disk-0", "lv_size": "1"},
+        {"lv_name": "snap_vm-10100-disk-0_by_hand", "lv_size": "107374182400"},
+        {"lv_name": "snap_vm-10100-disk-1_by_hand", "lv_size": "2147483648"},
+        {"lv_name": "snap_vm-10100-state-x", "lv_size": "5"},
+    ]
+
+    def run(*args, **kw):
+        calls.append(list(args))
+        return json.dumps({"report": [{"lv": lvs}]})
+
+    monkeypatch.setattr(module, "run", run)
+    found = module.thin_snapshots({"vgname": "pve", "thinpool": "data"})
+    assert found == [
+        {"vmid": 10100, "name": "by_hand", "bytes": 107374182400},
+        {"vmid": 10100, "name": "by_hand", "bytes": 2147483648},
+    ]
+    assert calls[0][-1] == "pve" and "pool_lv=data" in calls[0]

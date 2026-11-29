@@ -99,6 +99,21 @@ def thin_metadata_fraction(definition):
     return 1.0, False
 
 
+def thin_snapshots(definition):
+    # Proxmox lists vm- and base- volumes but not the snap_ LVs of a thin
+    # pool, so a snapshot made outside Carrel is in no count (#1026). The
+    # control plane counts the ones it has no record of.
+    out = json.loads(run("lvs", "--reportformat", "json", "--units", "b", "--nosuffix",
+                         "-o", "lv_name,lv_size", "-S", f"pool_lv={definition['thinpool']}",
+                         definition["vgname"], timeout=30))
+    found = []
+    for lv in out["report"][0]["lv"]:
+        match = re.fullmatch(r"snap_(?:vm|base)-([0-9]+)-disk-[0-9]+_(.+)", lv["lv_name"])
+        if match:
+            found.append({"vmid": int(match[1]), "name": match[2], "bytes": int(float(lv["lv_size"]))})
+    return found
+
+
 def unmeasured_usage(machines):
     # Thin snapshots share blocks with their disk, and only a dump of the
     # pool's metadata tells which are a snapshot's alone. Without a sample
@@ -3586,6 +3601,7 @@ def main():
                 out["snapshot_bytes"] = snapshot_bytes(definition["pool"])
             else:
                 out["thin_metadata_fraction"], out["thin_metadata_readable"] = thin_metadata_fraction(definition)
+                out["thin_snapshots"] = thin_snapshots(definition)
         elif op == "vmids_present":
             out = vmids_present(req["vmids"])
         elif op == "guest_memory":

@@ -205,3 +205,26 @@ func TestSnapshotAdmissionCountsSnapshotsBeingTaken(t *testing.T) {
 		t.Fatal("ready snapshot counted twice")
 	}
 }
+
+// A thin pool does not list its snapshot LVs as volumes: one Carrel has no
+// record of raises the committed disk count, a recorded one counts once (#1026).
+func TestCapacityCountsThinSnapshotsCarrelDidNotRecord(t *testing.T) {
+	inventory := baseInventory()
+	inventory["thin_snapshots"] = []D{{"vmid": 10100, "name": "mine", "bytes": 40 * GiB}, {"vmid": 10100, "name": "byhand", "bytes": 40 * GiB}}
+	recorded := []diskHold{{DiskGB: 40, VMID: 10100, Name: "mine"}}
+	c := summarize(inventory, nil, recorded, time.Now())
+	disk, committed := obj(obj(c["physical"])["disk"]), obj(obj(c["allocatable"])["disk_gib"])
+	// 20 of volumes, 40 recorded at its declared size, 40 untracked.
+	if num(committed["committed"]) != 100 || num(disk["snapshot_untracked_gib"]) != 40 {
+		t.Fatal(disk, committed)
+	}
+	// Both recorded: nothing is counted twice.
+	both := append(recorded, diskHold{DiskGB: 40, VMID: 10100, Name: "byhand"})
+	if committed := obj(obj(summarize(inventory, nil, both, time.Now())["allocatable"])["disk_gib"]); num(committed["committed"]) != 100 {
+		t.Fatal(committed)
+	}
+	// The same snapshot name on another machine is another snapshot.
+	if committed := obj(obj(summarize(inventory, nil, []diskHold{{DiskGB: 40, VMID: 10101, Name: "mine"}}, time.Now())["allocatable"])["disk_gib"]); num(committed["committed"]) != 140 {
+		t.Fatal(committed)
+	}
+}

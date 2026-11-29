@@ -37,6 +37,9 @@ func watermark(used, total float64) string {
 type diskHold struct {
 	DiskGB int
 	State  string
+	// VMID and Name say which snapshot of which machine a record is.
+	VMID int
+	Name string
 }
 
 func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time) D {
@@ -89,6 +92,17 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 		}
 	}
 	disk += held
+	// A thin pool does not list its snapshot LVs as volumes: one Carrel has
+	// no record of counts at its declared size, once. A recorded one is
+	// already in held. The pool's usage includes all of them, so headroom
+	// needs no change (#1026).
+	untracked := 0.0
+	for _, s := range dicts(inventory["thin_snapshots"]) {
+		if !slices.ContainsFunc(snapshots, func(h diskHold) bool { return h.VMID == integer(s["vmid"]) && h.Name == str(s["name"]) }) {
+			untracked += num(s["bytes"])
+		}
+	}
+	disk += untracked
 	cpuLimit := num(info["cpus"]) * 4
 	memLimit := max(0, (totalMem-8*GiB)*0.9)
 	diskLimit := totalDisk * 1.5
@@ -113,6 +127,9 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 		freeMem = (totalMem - num(mem["used"])) / GiB
 	}
 	physicalDisk := D{"storage": storageID(inventory), "total": totalDisk / GiB, "used": usedDisk / GiB, "free": (totalDisk - usedDisk) / GiB, "snapshot_gib": held / GiB, "snapshot_declared_gib": declared / GiB}
+	if inventory["thin_snapshots"] != nil {
+		physicalDisk["snapshot_untracked_gib"] = untracked / GiB
+	}
 	if metadata != nil {
 		// An unreadable reading blocks growth as a full pool does, but is
 		// reported as unreadable rather than as a full pool (#1028).

@@ -142,7 +142,7 @@ func (e *Execution) nodeLoad(node nodeRef, proposed D) ([]D, []diskHold) {
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
 		m := e.S.Get("machines", str(o.VMID))
 		if o.DiskGB > 0 && (m == nil && node == e.P.Nodes()[0] || m != nil && on(m)) {
-			holds = append(holds, diskHold{DiskGB: o.DiskGB, State: o.State})
+			holds = append(holds, diskHold{DiskGB: o.DiskGB, State: o.State, VMID: o.VMID, Name: o.Name})
 		}
 	}
 	return reservations, holds
