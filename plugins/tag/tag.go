@@ -443,7 +443,13 @@ func (s *Server) apply(ctx context.Context, r *run, cfg guestConfig) (*pluginpb.
 		// No answer, and the guest does not show the change yet.
 		return nil, refuse(codes.Unavailable, "PVE did not answer the change: %v", err)
 	}
-	r.failNothing(refusalCode(pe), "PVE refused the change: "+pe.Message)
+	// A refused add left the tag absent, so carrel may drop its record. A
+	// refused remove left the tag on the guest: its record must stay.
+	if r.Operation == opAdd {
+		r.failNothing(refusalCode(pe), "PVE refused the change: "+pe.Message)
+	} else {
+		r.fail(refusalCode(pe), "PVE refused the change: "+pe.Message)
+	}
 	return s.finish(r)
 }
 

@@ -47,11 +47,11 @@ not.
 | `add` of a tag the machine has, a machine PVE does not know | `FAILED_PRECONDITION` |
 | PVE does not answer | `UNAVAILABLE` |
 | `remove` of a tag the machine does not have | failed, `not_found`, `made_nothing` |
-| A write PVE refuses because the config changed | failed, `conflict`, `made_nothing` |
-| A write PVE refuses as malformed | failed, `invalid`, `made_nothing` and `recovery: revise_request` |
-| Any other refusal, such as a missing privilege | failed, `plugin_failed`, `made_nothing` |
+| A write PVE refuses because the config changed | failed, `conflict`, `made_nothing` for `add` only |
+| A write PVE refuses as malformed | failed, `invalid` and `recovery: revise_request`, `made_nothing` for `add` only |
+| Any other refusal, such as a missing privilege | failed, `plugin_failed`, `made_nothing` for `add` only |
 
-The `made_nothing` key in `error_details` says the guest was not changed, so carrel drops the record of a failed `add` and of a `remove` that found no tag. The plugin sends it only when PVE refuses the change or the tag is absent; an unreachable PVE or an unknown outcome never carries it. The `not_found` of `remove` lets carrel drop a record for a tag someone removed in the PVE console.
+The `made_nothing` key in `error_details` says the guest was not changed, so carrel drops the record of a failed `add` and of a `remove` that found no tag. The plugin sends it only when PVE refuses an `add` or a `remove` finds the tag absent; a refused `remove` leaves the tag on the guest, so it never carries `made_nothing` and carrel keeps the record; an unreachable PVE or an unknown outcome never carries it. The `not_found` of `remove` lets carrel drop a record for a tag someone removed in the PVE console.
 
 ## Environment
 

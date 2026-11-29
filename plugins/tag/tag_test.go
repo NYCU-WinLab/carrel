@@ -443,6 +443,35 @@ func TestARequestPVERefusesFailsTheOperation(t *testing.T) {
 	}
 }
 
+// A remove PVE refuses leaves the tag on the guest, so it never says
+// made_nothing: carrel must keep the record of a tag that still exists.
+func TestARefusedRemoveKeepsTheRecord(t *testing.T) {
+	cases := []struct {
+		name   string
+		refuse pveError
+		code   string
+		detail string
+	}{
+		{"conflict", pveError{500, "config file has been modified by another process (digest mismatch)"}, "conflict", ""},
+		{"permission", pveError{403, "Permission check failed (/vms/101, VM.Config.Options)"}, "", ""},
+		{"invalid", pveError{400, "Parameter verification failed. tags: invalid format"}, "invalid", `{"recovery":"revise_request"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.fake.guests[101].tags = "web;db"
+			h.fake.putRefuse = &c.refuse
+			op := h.must(start("k1", "remove", "db", 101))
+			if op.State != "failed" || !op.Done || op.ErrorCode != c.code || op.ErrorDetails != c.detail || strings.Contains(op.ErrorDetails, "made_nothing") {
+				t.Fatalf("operation: %+v", op)
+			}
+			if h.guestTags(101) != "web;db" {
+				t.Fatalf("guest tags %q", h.guestTags(101))
+			}
+		})
+	}
+}
+
 // An object operation without a reservation is refused, and nothing runs.
 func TestAMissingReservationIsRefused(t *testing.T) {
 	h := newHarness(t)
