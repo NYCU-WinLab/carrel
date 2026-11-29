@@ -360,8 +360,12 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 
 func (e *Execution) MachineAction(tool string, a, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
-	if f := e.frozenMachine(t, a["machine"]); f != nil && tool == "machine_delete" && find(e.S.Objects("machines", n), func(m D) bool { return m["vmid"] == f["vmid"] }) == nil {
-		return e.DeleteFrozen(f, a, t)
+	if f := e.frozenMachine(t, a["machine"]); f != nil && tool == "machine_delete" {
+		live := find(e.S.Objects("machines", n), func(m D) bool { return m["vmid"] == f["vmid"] })
+		// A live row with a frozen row left over is a thaw that already restored the machine.
+		if live == nil || str(f["thaw_node"]) != "" {
+			return e.DeleteFrozen(f, a, t)
+		}
 	}
 	m := e.Machine(t, a["machine"])
 	request := D{"op": "action", "machine": m}

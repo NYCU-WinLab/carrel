@@ -275,8 +275,9 @@ func destroyHint(kind string, vmid int, locked bool) string {
 	return "an admin on the node removes it with `" + run + "` and asks again"
 }
 
-// thawResult is what a thaw ends with. A backup that could not be removed is
-// reported as thaw_backup, so machine_delete can remove it later.
+// thawResult is what a thaw ends with. The backup the thaw left on the storage
+// is reported as thaw_backup, so carrel can remove it with frozen-delete once
+// it has committed the live row.
 func thawResult(r *run, left *backup) string {
 	res := map[string]any{"machine": map[string]any{"vmid": r.VMID, "name": r.Name, "state": "stopped"}, "backup_removed": left == nil}
 	if left != nil {
@@ -322,8 +323,15 @@ func (s *server) followRestore(ctx context.Context, r *run) bool {
 			s.lose(r, "the restore ended but the machine is not there as the backup holds it")
 			return false
 		}
-		r.Phase, r.UPID, r.Before, r.SentAt = "remove", "", nil, 0
-		return true
+		// The plugin never removes a backup as part of a thaw: until carrel
+		// has committed the live row, the backup is the only copy.
+		b, err := s.pve.backupVolid(ctx, r.Storage, volidVMID(r.Volid), r.Volid)
+		if err != nil {
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
+		}
+		r.Done, r.State, r.Result = true, "succeeded", thawResult(r, b)
+		return false
 	}
 	message := "the PVE restore task failed: " + exit
 	if r.Cancelled {
@@ -388,8 +396,7 @@ func (s *server) followDiscard(ctx context.Context, r *run) bool {
 	return true
 }
 
-// followRemove removes the backup. A thaw has its machine by now, so a backup
-// that stays is reported, not failed; a delete fails.
+// followRemove removes the backup of a frozen-delete; a backup that stays fails it.
 func (s *server) followRemove(ctx context.Context, r *run) bool {
 	b, err := s.pve.backupVolid(ctx, r.Storage, volidVMID(r.Volid), r.Volid)
 	if err != nil {

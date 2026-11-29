@@ -87,6 +87,38 @@ func frozenDisks(frozen []D) float64 {
 	return sum
 }
 
+// freezeReservations is the store kind of freeze capacity reservations. A
+// reservation is keyed by the freeze operation id and holds the tenant, the
+// VMID and the disk the frozen machine will take, so it survives a restart
+// and a retry, and the operation id makes writing it idempotent.
+const freezeReservations = "freeze_reservations"
+
+// reserveFrozen holds machine m's disk for freeze operation op of tenant n.
+// It does nothing when the operation already holds a reservation.
+func (tx *Execution) reserveFrozen(op string, n int, m D) {
+	if tx.S.Get(freezeReservations, op) != nil {
+		return
+	}
+	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"])})
+}
+
+// releaseFrozen drops the reservation of freeze operation op, if any.
+func (tx *Execution) releaseFrozen(op string) {
+	tx.S.Remove(freezeReservations, op)
+}
+
+// reservedDisks is the disk held by reservations other than excludeOp, of
+// tenant n when given, else of the whole site.
+func (e *Execution) reservedDisks(excludeOp string, tenant ...int) float64 {
+	sum := 0.0
+	for _, r := range e.S.Objects(freezeReservations, tenant...) {
+		if str(r["op"]) != excludeOp {
+			sum += num(r["disk_gb"])
+		}
+	}
+	return sum
+}
+
 // PublicFrozen is a frozen machine as machine_list shows it.
 func (e *Execution) PublicFrozen(f D) D {
 	r := pick(f, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "ip", "frozen_at")
@@ -159,7 +191,13 @@ func freezeDelta(m D) D {
 }
 
 // thawDelta is the reverse: the normal quota is checked as for a creation.
+//
+// A thaw that was begun holds its compute (thaw_reserved, counted by Usage),
+// so a retry adds nothing but the release of the frozen disk quota.
 func thawDelta(f D) D {
+	if boolean(f["thaw_reserved"]) {
+		return D{"frozen_gb": -num(f["disk_gb"])}
+	}
 	d := machineDelta(f)
 	delete(d, "ips")
 	delete(d, "public_ports")
@@ -234,7 +272,7 @@ func (e *Execution) freezeChecks(n int, m D) {
 		fail("conflict", "Release "+str(held[0]["name"])+" first: it is a shared resource that a frozen machine cannot keep", D{"recovery": "resolve_prerequisite", "held": held})
 	}
 	// The site's cap on frozen disk space across every tenant (#192).
-	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+num(m["disk_gb"]) > limit {
+	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+e.reservedDisks(str(e.Op["id"]))+num(m["disk_gb"]) > limit {
 		fail("quota_exceeded", "The site's space for frozen machines is used up", D{"dimension": "frozen_total_gb", "recovery": "contact_administrator"})
 	}
 }
@@ -470,9 +508,29 @@ func toDicts[T any](rows []T) []D {
 
 // thawRecord is the machine a frozen one becomes on the node.
 func thawRecord(f D, node nodeRef) D {
-	m := node.record(without(f, "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node"))
+	m := node.record(without(f, "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node", "thaw_reserved"))
 	m["state"], m["power_state"], m["ssh_ready"], m["onboot"] = "stopped", "stopped", false, false
 	return m
+}
+
+// nodesWithoutThaw are the nodes that do not report the freeze plugin's thaw
+// operation, which Place must skip: a thaw saved on one would never start.
+// When no node reports it (an agent has not yet connected), nothing is
+// skipped and the operation waits for a report as before.
+func (e *Execution) nodesWithoutThaw() []string {
+	var without []string
+	capable := false
+	for _, n := range e.P.Nodes() {
+		if _, ok := e.P.pluginOperation(n.Name, frozenPlugin, "thaw"); ok {
+			capable = true
+		} else {
+			without = append(without, n.Name)
+		}
+	}
+	if !capable {
+		return nil
+	}
+	return without
 }
 
 func (e *Execution) ThawMachine(a, t D) D {
@@ -500,7 +558,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		node = ref
 	} else {
-		node, admission = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]))
+		node, admission = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw()...)
 	}
 	if dry {
 		return D{"machine": D{"name": f["name"], "state": "thaw_planned"}, "dry_run": true, "quota_after": after, "admission": admission}
@@ -511,6 +569,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 	// Written before the restore: from here a node may hold the machine, and
 	// a retry or a delete must look there.
 	f["thaw_node"] = node.Name
+	f["thaw_reserved"] = true
 	putFrozen(e.S, n, f)
 	e.Op["thaw"] = D{"vmid": f["vmid"]}
 	e.P.Operations.Save(e.Op)
@@ -611,6 +670,16 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		fail("invalid", "confirm must equal the machine name")
 	}
 	e.refusePluginHeld(n, f["vmid"], "delete", "deleting the machine would lose it")
+	if live := e.S.Get("machines", str(f["vmid"])); live != nil && str(f["thaw_node"]) != "" {
+		// The thaw already restored the machine and recorded it. It may be the
+		// only copy, so a frozen delete never discards it: it drops the stale
+		// frozen record and leaves the machine and its thaw_backup alone.
+		if !dry {
+			e.Transaction(func(tx *Execution) { removeFrozen(tx.S, f["vmid"]) })
+		}
+		return D{"dry_run": dry, "quota_after": e.Quota(t), "thawed": D{"name": live["name"], "state": str(live["state"])},
+			"hint": "The machine is already thawed, so only its stale frozen record was removed. Use machine_delete to remove the machine."}
+	}
 	delta := D{"ips": -1, "frozen_gb": -num(f["disk_gb"]), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
 	e.pluginObjectsFreed(n, f, delta)
 	if !dry {

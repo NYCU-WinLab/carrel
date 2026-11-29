@@ -15,7 +15,7 @@ carrel does not route to the plugin until the last sub-issue of #664.
 
 `thaw` restores the backup under the old VMID (`qmrestore` or `vzrestore`, every disk to the
 site's guest storage, as the node agent does), checks that the guest is there, unlocked and named as the frozen record
-says, and only then removes the backup. carrel sends the frozen record's facts as the machine:
+says, and returns. It never removes the backup: until carrel has committed the live row the backup is the only copy. carrel sends the frozen record's facts as the machine:
 `vmid`, `kind`, `name`, `backup_volid`, `backup_storage` and `backup_note`. A restore that fails
 keeps the backup, and a half it left locked is removed. PVE destroys a locked guest only with
 `skiplock`, which only `root@pam` may set and never an API token: when it refuses, the thaw fails
@@ -24,9 +24,9 @@ with the backup kept and says so, and an admin on the node removes the half with
 alone is not enough: an unlocked half looks like the machine or like another guest. A thaw that
 finds a guest with the machine's name while the backup is still on the storage, and did not restore
 it in its own run, refuses and keeps the backup; an admin removes the guest as above if it is a
-half, or removes the backup with `frozen-delete` if it is the machine. A backup that cannot be removed after the
-restore does not fail the thaw: the result carries `thaw_backup` (`volid`, `note`) so `machine_delete`
-can remove it later with `frozen-delete`. A thaw asked again after it finished changes nothing.
+half, or removes the backup with `frozen-delete` if it is the machine. The result always carries
+`thaw_backup` (`volid`, `note`) and `backup_removed` is false; carrel removes the backup afterwards
+with `frozen-delete`. A thaw asked again with the same key returns the saved result and changes nothing.
 
 Two operations are for admins only. `frozen-delete` removes a frozen machine's backup (`volid`, and
 `note` to match the record), and with `vmid`, `kind` and `name` first removes a cut-off restore of

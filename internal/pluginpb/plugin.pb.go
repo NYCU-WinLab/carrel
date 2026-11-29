@@ -860,7 +860,9 @@ type Operation struct {
 	// plugin_failed.
 	ErrorCode string `protobuf:"bytes,9,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	// When failed: a JSON object of further facts, such as {"recovery":
-	// "revise_request"}. Its keys are added to the error carrel returns.
+	// "revise_request"}. Its keys are added to the error carrel returns. The key
+	// made_nothing: true on a failed create or delete says the plugin checked and
+	// changed nothing, so carrel drops the object record.
 	ErrorDetails  string `protobuf:"bytes,10,opt,name=error_details,json=errorDetails,proto3" json:"error_details,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
