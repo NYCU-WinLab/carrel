@@ -15,6 +15,9 @@ import (
 func importSite(t *testing.T) (*Platform, *fakeBackend, func(guest int) D) {
 	t.Helper()
 	p, b := fixture(t)
+	b.mu.Lock()
+	b.inventory["storage_id"] = "tank"
+	b.mu.Unlock()
 	p.Config.SourceDir = t.TempDir()
 	p.Config.ImportTargetEndpoint = "target.test:8006"
 	p.Config.ImportTargetNode = "carrel01"
@@ -822,5 +825,21 @@ func TestMachineImportExtraNICKeepsStartGate(t *testing.T) {
 	}
 	if b.count("action") != 0 {
 		t.Errorf("the guest was started: %d action calls", b.count("action"))
+	}
+}
+
+// The target storage and its type come from the node, not from a constant.
+func TestMachineImportUsesTargetNodeStorage(t *testing.T) {
+	p, b, run := importSite(t)
+	b.mu.Lock()
+	b.inventory["storage_id"], b.inventory["storage_type"] = "local-lvm", "lvmthin"
+	b.mu.Unlock()
+	r := p.Execute(context.Background(), "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 109, "dry_run": true}, person("root", true))
+	plan := obj(r["plan"])
+	if target := obj(plan["target"]); target["storage"] != "local-lvm" || target["storage_type"] != "lvmthin" || plan["path"] != "directory_hop" {
+		t.Fatalf("a ZFS guest onto a thin pool goes through the hop: %v", plan)
+	}
+	if op := run(109); op["state"] != "succeeded" || !strings.Contains(joined(), "target-storage=local") || strings.Contains(joined(), "target-storage=tank") {
+		t.Fatalf("operation %v:\n%s", op, joined())
 	}
 }

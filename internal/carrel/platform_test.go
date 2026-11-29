@@ -62,7 +62,7 @@ func (b *fakeBackend) count(op string) int {
 	return n
 }
 func baseInventory() D {
-	return D{"status": D{"cpuinfo": D{"cpus": 32, "cores": 16, "sockets": 2}, "memory": D{"total": 192 * GiB, "used": 20 * GiB}}, "storage": D{"total": 1500 * GiB, "used": 10 * GiB}, "resources": []D{}, "disk_committed_bytes": 20 * GiB, "node": "carrel01", "storage_id": "local-zfs"}
+	return D{"status": D{"cpuinfo": D{"cpus": 32, "cores": 16, "sockets": 2}, "memory": D{"total": 192 * GiB, "used": 20 * GiB}}, "storage": D{"total": 1500 * GiB, "used": 10 * GiB}, "resources": []D{}, "disk_committed_bytes": 20 * GiB, "node": "carrel01", "storage_id": "local-zfs", "storage_type": "zfspool"}
 }
 func person(name string, admin bool) D {
 	return D{"sub": name, "username": name, "admin": admin, "projects": []string{}}
