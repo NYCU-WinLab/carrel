@@ -128,6 +128,9 @@ func MoveFrozenBack(s *Store) (result D, err error) {
 				continue
 			}
 			f := clone(o.Machine)
+			if b := obj(f["freeze_backup"]); len(b) > 0 {
+				panic(fmt.Sprintf("frozen machine %v names a backup a failed freeze kept (%v): remove it with frozen_delete or keep it by hand first", o.VMID, b["volid"]))
+			}
 			if str(f["thaw_node"]) != "" {
 				panic(fmt.Sprintf("frozen machine %v has a thaw begun on node %v: let it finish first", o.VMID, f["thaw_node"]))
 			}

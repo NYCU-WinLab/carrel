@@ -97,9 +97,10 @@ func (e *Execution) freezeCall(node, operation, key string, params, machine D, r
 	// After a restart the agents report their plugins a moment after
 	// recovery resumes the operations: wait for this node's report as for a
 	// plugin that does not answer, rather than fail a run carrel has not
-	// heard the end of.
+	// heard the end of. Only an operation's own run waits: a call made under
+	// the writer (heldCall) must not hold it.
 	op, ok := e.P.pluginOperation(node, frozenPlugin, operation)
-	for waited := time.Now(); !ok && time.Since(waited) < pluginPatience; op, ok = e.P.pluginOperation(node, frozenPlugin, operation) {
+	for waited := time.Now(); !ok && e.Op != nil && time.Since(waited) < pluginPatience; op, ok = e.P.pluginOperation(node, frozenPlugin, operation) {
 		if !sleep(e.Ctx, pluginPoll) {
 			panic(e.Ctx.Err())
 		}
@@ -184,12 +185,22 @@ func decodeResult(v any) any {
 	return v
 }
 
+// heldCall is e for a freeze plugin call made while holding the writer: it
+// writes no progress, which would take the writer again, and does not wait
+// for a node to report the plugin.
+func (e *Execution) heldCall() *Execution {
+	held := *e
+	held.Op = nil
+	return &held
+}
+
 // freezeAdmin runs an admin operation of the freeze plugin, which names no
-// machine, on the node prefer or another that reports the plugin.
+// machine, on the node prefer or another that reports the plugin. Its
+// callers hold the writer.
 func (e *Execution) freezeAdmin(prefer, operation string, params D) D {
 	node := e.freezeNode(prefer)
 	if node == "" {
 		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": e.P.freezeProblem()})
 	}
-	return e.freezeCall(node, operation, operation+"-"+randomID(), params, nil, "", func(D) {})
+	return e.heldCall().freezeCall(node, operation, operation+"-"+randomID(), params, nil, "", func(D) {})
 }

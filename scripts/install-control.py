@@ -409,6 +409,10 @@ def move_frozen_back():
     without the flag has nothing to move. Returns the reason it refused, or None."""
     shown = subprocess.run(["pct", "exec", CT, "--", "/usr/local/bin/carrel", "-h"], capture_output=True, text=True,
                            check=False)
+    # Only an answer says the binary lacks the flag: a probe that did not run
+    # proves nothing, and then the older binary must not start.
+    if shown.returncode:
+        return "could not ask the binary for its flags: " + ((shown.stderr or "").strip()[-300:] or f"exit {shown.returncode}")
     if "move-frozen-back" not in (shown.stdout or "") + (shown.stderr or ""):
         return None
     moved = subprocess.run(["pct", "exec", CT, "--", "runuser", "-u", "carrel", "--", "/usr/local/bin/carrel",

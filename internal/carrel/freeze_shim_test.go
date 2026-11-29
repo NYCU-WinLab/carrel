@@ -75,10 +75,17 @@ func freezeLegacy(r D, target string) []D {
 	return nil
 }
 
+// shimRunning makes the shim answer each start as a plugin whose run takes a
+// while: running, with progress; the get after it runs the legacy actions.
+var shimRunning bool
+
 // freezeShim answers a freeze plugin job with what handle answers its
 // legacy actions: done at once, failed on the first error.
 func freezeShim(r D, target string, handle func(D) (any, error)) (any, error) {
 	key := r["idempotency_key"]
+	if shimRunning && r["call"] == "start" {
+		return D{"idempotency_key": key, "state": "running", "done": false, "progress": 10, "message": "working"}, nil
+	}
 	var last any
 	for _, l := range freezeLegacy(r, target) {
 		v, err := handle(l)

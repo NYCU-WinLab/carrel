@@ -391,13 +391,15 @@ def test_a_rollback_that_cannot_clear_the_jump_generations_warns_and_starts_carr
     assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls
 
 
-def frozen_node(module, monkeypatch, tmp_path, flag=True, refuse=False):
+def frozen_node(module, monkeypatch, tmp_path, flag=True, refuse=False, probe_fails=False):
     """A failed deploy whose binary in CT 100 may know -move-frozen-back (#720)."""
     node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate")
     plain = module.subprocess.run
 
     def run(args, **kw):
         out = plain(args, **kw)
+        if tuple(args[-1:]) == ("-h",) and probe_fails:
+            return SimpleNamespace(returncode=255, stdout="", stderr="pct: container 100 not running")
         if tuple(args[-1:]) == ("-h",):
             return SimpleNamespace(
                 returncode=0, stdout="", stderr="  -move-frozen-back\n" if flag else "  -version\n"
@@ -974,3 +976,12 @@ def test_a_failed_log_cleanup_still_restores_the_database(tmp_path, monkeypatch,
     assert (tmp_path / "carrel.db").read_text() == "old"
     assert not (tmp_path / "carrel.db-wal").exists()
     assert "Could not remove" in capsys.readouterr().err
+
+
+def test_a_rollback_whose_probe_fails_keeps_carrel_stopped(tmp_path, monkeypatch):
+    """A probe that did not run must not pass for a binary without the move back (#720)."""
+    module = load("install-control.py")
+    node = frozen_node(module, monkeypatch, tmp_path, probe_fails=True)
+    with pytest.raises(SystemExit, match="could not ask the binary"):
+        module.host(staged(tmp_path), "1.0.0")
+    assert START not in node.calls and MOVE_BACK not in node.calls

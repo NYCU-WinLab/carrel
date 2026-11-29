@@ -1116,3 +1116,54 @@ func TestTheFreezePluginPassesTheAgentCheck(t *testing.T) {
 		t.Fatal(msg)
 	}
 }
+
+// A frozen machine's delete holds the writer while the plugin removes the
+// backup: a run that reports progress must not take the writer again.
+func TestDeletingAFrozenMachineWhoseRemovalTakesAWhile(t *testing.T) {
+	p, _, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	shimRunning = true
+	t.Cleanup(func() { shimRunning = false })
+	r := member(p, "machine_delete", D{"machine": "box", "confirm": "box", "wait_seconds": 0})
+	awaitStateWithin(t, p, opOf(r), "succeeded", 10*time.Second)
+	if frozenRow(p.Store, 10100) != nil {
+		t.Fatal("the frozen machine stayed")
+	}
+}
+
+// A refreeze after a run that kept its backup keeps naming that backup: it
+// may hold a disk the new one lacks. A machine's run keys outlive their
+// operations.
+func TestARefreezeKeepsTheBackupAnEarlierRunKept(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	m := p.Store.Get("machines", "10100")
+	m["freeze_backup"] = D{"volid": "pbs:backup/vm/10100/kept", "note": "carrel-freeze test kept"}
+	m["freeze_runs"] = []any{"pruned-1"}
+	p.Store.Put("machines", 10100, 1, m)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if obj(f["freeze_backup"])["volid"] != "pbs:backup/vm/10100/kept" || f["freeze_runs"] != nil {
+		t.Fatalf("record %s", encoded(f))
+	}
+	var sweep D
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			sweep = r
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	assertOK(t, run)
+	awaitState(t, p, opOf(run), "succeeded")
+	if !contains(arr(sweep["keep_volids"]), "pbs:backup/vm/10100/kept") {
+		t.Fatalf("the sweep may remove the kept backup: %s", encoded(sweep))
+	}
+	// A machine row's run keys count, with no operation left to name them.
+	p.Store.Put("machines", 10101, 1, merge(without(f, "freeze_backup"), D{"vmid": 10101, "name": "other", "state": "stopped", "freeze_runs": []any{"pruned-2"}}))
+	run = p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	awaitState(t, p, opOf(run), "succeeded")
+	if !contains(arr(sweep["keep_keys"]), "pruned-2") {
+		t.Fatalf("keep_keys %v", sweep["keep_keys"])
+	}
+}
