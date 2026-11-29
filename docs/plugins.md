@@ -48,7 +48,10 @@ Each `OperationType` becomes a tool. Its fields decide how carrel treats it:
   schema may not declare `tenant`, `idempotency_key`, `dry_run`, `detail` or `wait_seconds`, and
   may not use `$ref` outside itself. Set `additionalProperties: false`.
 - `member`: members may call it on their own machines. The schema must then require a top-level
-  string `machine`. carrel checks it and sends the plugin the VMID, never the name.
+  string `machine`. carrel checks it and sends the plugin the VMID, never the name: `params.machine`
+  becomes the VMID as a string, and `StartRequest.machine` carries the facts (`vmid`, `kind`, `node`,
+  `cpu`, `memory_mb`, `disk_gb`, `power_state`, `configuration`). `node` is carrel's name for the
+  node, which can differ from the PVE node name: read the PVE name from your environment.
 - `read_only`: it changes nothing. It is also listed on `/mcp/read-only`.
 - `dry_run`: the plugin honours `StartRequest.dry_run`. Without it carrel answers a dry run
   itself and never sends one.
@@ -79,9 +82,9 @@ carrel then counts it in the tenant's quota and in the core actions it blocks.
   `list`) and `object_param`, the required string parameter that names the object. A `list`
   is `read_only` and names no parameter.
 - Before a create starts, carrel charges the quota, records the object as `creating` and sends
-  the record's id as `StartRequest.reservation`. Refuse an object operation without a
-  reservation as `INVALID_ARGUMENT`: an older agent drops the field, and carrel would not have
-  counted the object.
+  the record's id as `StartRequest.reservation`. Refuse a `create`, `delete` or `use` without a
+  reservation as `INVALID_ARGUMENT`, dry runs included: an older agent drops the field, and carrel
+  would not have counted the object. A `list` carries none.
 - A dry run carries the id the record would get, but no record exists for it. Never read it as
   an object that exists (#680).
 - carrel drops a record only on proof the object does not exist: a refused first start of the
@@ -145,6 +148,14 @@ A plugin that changes a guest should start a Proxmox task through the HTTP API, 
 A short synchronous API call, such as a config update that PVE answers at once, needs no task.
 Save the run before it and the outcome after it, and answer `done` in the first reply.
 
+- If the plugin finds a run saved without an outcome (it crashed, or the answer was lost), read the
+  guest again: the change shows, so the run succeeded, or it does not, so send the call again.
+- Send a config change with the `digest` PVE gave on the read, so a concurrent change fails instead
+  of being overwritten.
+- Serialize the calls of one plugin (one mutex around start, get and cancel) unless you have
+  shown two runs on one guest cannot interleave.
+- Do not save reads and dry runs: they change nothing and answer at once.
+
 ### The PVE API token
 
 - Use a privilege separated token with only the privileges the operations need, on the paths
@@ -153,6 +164,9 @@ Save the run before it and the outcome after it, and answer `done` in the first 
 - Power stays with carrel. Do not ask for `VM.PowerMgmt`.
 - Read the token, the API URL, the node name and the CA path from the environment. Never read
   carrel's own config.
+- The API is under `https://<host>:8006/api2/json`. Send the token as
+  `Authorization: PVEAPIToken=<user>@<realm>!<token>=<secret>`, and a write as a form-encoded body.
+  `plugins/snapshot/pve.go` is a working client to copy.
 - `Probe` reads the token's permissions (`/access/permissions`) and names every missing one.
 - Ship a `scripts/configure-<name>-plugin.py` that makes the token, writes
   `/etc/carrel/plugins/<name>.env` (root's, mode 0600) and copies the cluster CA where the
@@ -169,6 +183,9 @@ tar -czf <name>.tar.gz plugin
 
 - Put the plugin in `plugins/<name>/`: the package, `cmd/plugin/main.go`, `README.md`,
   `CHANGELOG.md` and the tests.
+- The package exports what `main.go` calls: `Version` (set at build time), `Describe()`,
+  `NewServer()`, which reads the environment, and `Problem(server) string`, which says why the
+  plugin cannot run here (logged at start; `Probe` answers it too).
 - `main.go` serves the contract on the socket systemd passes as fd 3 (`LISTEN_FDS=1`,
   `LISTEN_PID` its own), or on `-socket <path>` for a test run. Copy
   `plugins/snapshot/cmd/plugin/main.go`.
@@ -205,13 +222,20 @@ carrel writes the units, not the artifact. The plugin cannot change them.
    - a dry run, answered `done` and changing nothing;
    - `Probe` with a missing privilege, naming it;
    - `Describe` passing carrel's own checks. Add a test in `internal/carrel`, as
-     `snapshot_plugin_test.go` does: turn `Describe()` into a `PluginInfo`, run
-     `pluginSchemaProblem`, `pluginPowerProblem` and `pluginObjectProblem` on every operation,
-     and check `pluginRegistry` lists every tool.
+     `snapshot_plugin_test.go` does: turn `Describe()` into a `PluginInfo` (copy
+     `snapshotPluginInfo`), run `pluginSchemaProblem`, `pluginPowerProblem` and
+     `pluginObjectProblem` on every operation, then `fixture`, `withPlugin` and `reportPlugins`,
+     and check `pluginRegistry` lists every tool. Name the test after the plugin, so
+     `go test -run <Name>Plugin` runs it.
+   - For a synchronous plugin, the task cases become: a crash after the save, and a lost answer,
+     both settled by reading the guest again.
 3. Run `go test -race ./plugins/<name>/`.
 4. Run the plugin by hand: `plugin -socket <dir>/<name>.sock`, then
    `carrel-agent -check-plugin <name> -plugin-dir <dir>` checks that it answers `Describe` and
-   `Probe`. The directory must be yours and writable by nobody else.
+   `Probe`, and prints nothing when it does; a plugin whose `Probe` says unsupported still passes.
+   The directory and every parent up to `/` must be root's or yours and writable by nobody else,
+   (a sticky directory such as `/tmp` is accepted), so a shared directory below it may fail; use a
+   directory under your home.
 5. On staging, list it in the site file, deploy, and call its tools through `/mcp`.
 
 ## Checklist
