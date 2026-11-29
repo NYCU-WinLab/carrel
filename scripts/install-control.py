@@ -50,6 +50,8 @@ EXECUTABLES = {"node-agent.py": "755", "carrel-agent": "755"}
 AGENT_TOKEN = Path("/etc/carrel/agent-token")
 # In CT 100. A deploy that puts a node back on SSH makes it (#604).
 NODE_KEY = "/etc/carrel/node_key"
+# Seconds undo() waits for that key to go while carrel is stopped.
+RETIRE_TIMEOUT = 120
 TERMINAL = ("succeeded", "failed", "rolled_back", "cleanup_failed")
 KEEP = 5
 DATABASE = Path("/var/lib/carrel/carrel.db")
@@ -436,14 +438,19 @@ def undo(stage, stamp, before, had_release, configured, activated, retire_key=Fa
                   "certs writes (including revokes) are refused if the restored carrel predates gen. "
                   "Run in CT 102: rm -f " + " ".join(JUMP_GENS), file=sys.stderr)
     if retire_key:
-        # config.json is back to what it was; with every node on the agent the
-        # key configure-nodes.py just authorized goes, and it keeps the key
-        # otherwise. A failure only leaves the key, as before.
-        retired = subprocess.run(["python3", str(stage / "configure-nodes.py"), "--retire-node-key"], check=False,
-                                 capture_output=True, text=True)
-        if retired.returncode:
-            print("WARNING: could not remove the node key a failed deploy made: "
-                  + (retired.stderr or "").strip()[-400:], file=sys.stderr)
+        # config.json is back to what it was; with every node there on the
+        # agent the key configure-nodes.py just authorized goes, and it keeps
+        # the key otherwise. Bounded, and a failure only leaves the key: carrel
+        # is stopped until this returns.
+        try:
+            retired = subprocess.run(["python3", str(stage / "configure-nodes.py"), "--retire-node-key",
+                                      "--restored"], check=False, capture_output=True, text=True,
+                                     timeout=RETIRE_TIMEOUT)
+            error = (retired.stderr or "").strip()[-400:] if retired.returncode else None
+        except (OSError, subprocess.SubprocessError) as e:
+            error = str(e)
+        if error is not None:
+            print("WARNING: could not remove the node key a failed deploy made: " + error, file=sys.stderr)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "daemon-reload"], check=False)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "start", "carrel"], check=False)
 

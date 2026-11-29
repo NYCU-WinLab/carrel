@@ -928,18 +928,21 @@ def drop_key(container, script, key):
         input="\n".join(kept) + "\n")
 
 
-def retire_node_key():
+def retire_node_key(restored=False):
     """Remove CT 100's node key once every node uses the agent (#604).
 
     install-control.py runs it last, after the control plane is healthy and
     every agent has connected. Nothing changes until the gateway and the jump
     host answer with the service key alone. Each step can run again: a run that
     stops halfway finishes on the next deploy. Going back to SSH for a node
-    makes a new key on the next deploy."""
+    makes a new key on the next deploy.
+
+    restored: undo() of a failed deploy restored config.json, and the site file
+    may still ask for SSH; only the restored config.json decides (#934)."""
     site = json.loads(SITE.read_text())
     nodes = targets(site, socket.gethostname().split(".")[0])
     agents = agent_nodes(site, nodes)
-    if [n for n in nodes if n["name"] not in agents]:
+    if not restored and [n for n in nodes if n["name"] not in agents]:
         return {"node_key": "kept"}
     # The running control plane, not only the site file: a node it still
     # reaches over SSH keeps the key.
@@ -1131,6 +1134,8 @@ if __name__ == "__main__":
         sys.exit(1 if "plugins_error" in report else 0)
     elif sys.argv[1:] == ["--retire-node-key"]:
         print(json.dumps(retire_node_key()))
+    elif sys.argv[1:] == ["--retire-node-key", "--restored"]:
+        print(json.dumps(retire_node_key(restored=True)))
     elif sys.argv[1:2] == ["--agent-check"] and len(sys.argv) == 3:
         missing = peers_connected(int(sys.argv[2]))
         print(json.dumps({"not_connected": missing}))

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -314,12 +315,37 @@ def test_a_failed_deploy_retires_a_node_key_it_made(tmp_path, monkeypatch, key):
     stage = staged(tmp_path)
     with pytest.raises(RuntimeError):
         module.host(stage, "1.0.0")
-    retire = ("python3", str(stage / "configure-nodes.py"), "--retire-node-key")
+    retire = ("python3", str(stage / "configure-nodes.py"), "--retire-node-key", "--restored")
     assert (retire in node.calls) is (not key)
     if not key:
         restore = next(i for i, c in enumerate(node.calls) if c[6:8] == ("ct", "restore"))
         start = node.calls.index(("pct", "exec", "100", "--", "systemctl", "start", "carrel"))
         assert restore < node.calls.index(retire) < start
+
+
+@pytest.mark.parametrize(
+    "error", [subprocess.TimeoutExpired("configure-nodes.py", 120), OSError("no python3")]
+)
+def test_a_retire_that_hangs_or_cannot_start_still_starts_carrel(tmp_path, monkeypatch, capsys, error):
+    """carrel is stopped while the key goes: a stall or a failed start must not keep it down (#934)."""
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate", key=False)
+    plain = module.subprocess.run
+    timeouts = []
+
+    def retire_fails(args, **kw):
+        if "--retire-node-key" in args:
+            timeouts.append((kw.get("timeout"), len(node.calls)))
+            raise error
+        return plain(args, **kw)
+
+    monkeypatch.setattr(module.subprocess, "run", retire_fails)
+    with pytest.raises(RuntimeError):
+        module.host(staged(tmp_path), "1.0.0")
+    [(timeout, at)] = timeouts
+    assert timeout == module.RETIRE_TIMEOUT
+    assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls[at:]
+    assert "could not remove the node key a failed deploy made" in capsys.readouterr().err
 
 
 def test_a_deploy_that_fails_before_configuring_does_not_retire_the_key(tmp_path, monkeypatch):

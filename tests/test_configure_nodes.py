@@ -1407,6 +1407,26 @@ def test_the_node_key_stays_while_a_node_uses_ssh(monkeypatch, tmp_path):
     assert state["key"] and KEY in module.AUTHORIZED.read_text()
 
 
+def test_a_failed_deploy_retires_the_key_it_made_though_the_site_still_asks_for_ssh(monkeypatch, tmp_path):
+    """#934: the site file puts carrel04 on SSH, undo() restored an all-agent config.json."""
+    site = {**SITE, "agent_nodes": ["carrel01", "carrel02", "carrel03"], "ssh_jump": True}
+    module, state, order = retire_fakes(monkeypatch, tmp_path, site)
+    assert module.retire_node_key(restored=True) == {"node_key": "removed"}
+    assert order[-1] == "rm key" and not state["key"]
+    assert KEY.split()[1] not in state["101"] and "ssh-ed25519 SERVICE" in state["101"]
+    assert KEY.split()[1] not in state["102"] and "ssh-ed25519 SERVICE" in state["102"]
+    assert module.AUTHORIZED.read_text() == "ssh-ed25519 ADMIN admin\n"
+
+
+def test_a_restored_config_that_still_uses_ssh_keeps_the_key(monkeypatch, tmp_path):
+    site = {**SITE, "agent_nodes": ["carrel01", "carrel02", "carrel03"], "ssh_jump": True}
+    live = [{"name": n, "transport": "agent"} for n in ("carrel01", "carrel02", "carrel03")]
+    module, state, order = retire_fakes(monkeypatch, tmp_path, site, live=[*live, {"name": "carrel04"}])
+    assert module.retire_node_key(restored=True) == {"node_key": "kept"} and order == []
+    assert state["key"] and KEY in module.AUTHORIZED.read_text()
+    assert KEY.split()[1] in state["101"] and KEY.split()[1] in state["102"]
+
+
 def test_a_deploy_retires_the_node_key_after_the_agents_and_a_rollback_does_not():
     source = (ROOT / "scripts/install-control.py").read_text()
     deploy = source.index("    agents(stage)\n")
