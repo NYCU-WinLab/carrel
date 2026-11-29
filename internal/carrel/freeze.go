@@ -559,14 +559,15 @@ func thawRecord(f D, node nodeRef) D {
 	return m
 }
 
-// nodesWithoutThaw are the nodes that do not report the freeze plugin's thaw
-// operation, which Place must skip: a thaw saved on one would never start.
-// When no node reports it (an agent has not yet connected), nothing is
-// skipped and the operation waits for a report as before.
-func (e *Execution) nodesWithoutThaw() []string {
+// nodesWithoutThaw are the nodes of site s that do not report the freeze
+// plugin's thaw operation, which Place must skip: a thaw saved on one would
+// never start. When no node of s reports it (an agent has not yet
+// connected), nothing is skipped and the operation waits for a report as
+// before.
+func (e *Execution) nodesWithoutThaw(s site) []string {
 	var without []string
 	capable := false
-	for _, n := range e.P.Nodes() {
+	for _, n := range s.Nodes {
 		if _, ok := e.P.pluginOperation(n.Name, frozenPlugin, "thaw"); ok {
 			capable = true
 		} else {
@@ -604,7 +605,8 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		node = ref
 	} else {
-		node, admission = e.Place(e.P.home(), num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw()...)
+		at := e.P.frozenSite(f)
+		node, admission = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw(at)...)
 	}
 	if dry {
 		return D{"machine": D{"name": f["name"], "state": "thaw_planned"}, "dry_run": true, "quota_after": after, "admission": admission}
@@ -699,7 +701,8 @@ func (e *Execution) placeThawAgain(f D, refusedBy []string) bool {
 	defer e.P.writer.Unlock()
 	var node nodeRef
 	if attempt(func() {
-		node, _ = e.Place(e.P.home(), num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(), refusedBy...)...)
+		at := e.P.frozenSite(f)
+		node, _ = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(at), refusedBy...)...)
 	}) != nil {
 		return false
 	}
@@ -778,7 +781,8 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 			e.heldCall().freezeCall(name, "frozen-delete", "frozen-delete-"+randomID(), params, nil, "", func(D) {})
 			e.P.invalidateInventory()
 		} else {
-			e.freezeAdmin("", "frozen-delete", params)
+			// The backup is on the storage of the site it froze on.
+			e.freezeAdmin(e.siteFreezeNode(e.P.frozenSite(f)), "frozen-delete", params)
 		}
 		e.removeApps(filter(e.S.Objects("apps", n), func(x D) bool { return integer(x["vmid"]) == integer(f["vmid"]) }))
 		e.Transaction(func(tx *Execution) {

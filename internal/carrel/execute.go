@@ -95,6 +95,9 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	case "catalog_get":
 		return D{"service": merge(D{"name": "carrel"}, Build()), "images": Contract["images"], "vm_environment": e.P.Config.VMEnvironment, "sizes": Contract["sizes"], "units": Units, "capabilities": e.capabilities(), "sites": e.P.sites(), "machine_kinds": D{"vm": "Supports packages, runcmd, health_checks and nested virtualization; use for Docker, Mininet and databases.", "ct": "Lightweight container; packages, runcmd, health_checks and nested virtualization are unsupported. Configure applications over SSH after creation."}}, nil
 	case "capacity_get":
+		if str(a["site"]) != "" {
+			return D{"capacity": e.Capacity(nil, true, e.siteFor(nil, a))}, nil
+		}
 		return D{"capacity": e.Capacity(nil, true, e.P.home())}, nil
 	case "skills_list":
 		return e.skillsList(), nil
@@ -280,11 +283,12 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		}
 		m := e.MachineSpec(t, a, dry)
 		after := e.Quota(t, machineDelta(m))
-		node, admission := e.Place(e.P.home(), num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
+		at := e.siteFor(t, a)
+		node, admission := e.Place(at, num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
 		m = node.record(m)
 		if dry {
 			planned := plannedMachine(m)
-			return D{"machine": planned, "quota_after": after, "admission": admission, "requirements": planned["requirements"], "units": Units, "connection": D{"available_after": "create", "public_ssh": m["public_ssh"] != false}}
+			return D{"site": at.Name, "machine": planned, "quota_after": after, "admission": admission, "requirements": planned["requirements"], "units": Units, "connection": D{"available_after": "create", "public_ssh": m["public_ssh"] != false}}
 		}
 		var grant portGrant
 		e.Transaction(func(tx *Execution) {

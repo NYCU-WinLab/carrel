@@ -187,9 +187,15 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 	}
 	before, after := e.Quota(t), e.Quota(t, delta)
 	admission := D{"accepted": true, "reserved": false, "reason": "no_compute_or_storage_growth"}
-	if len(machines) > 0 {
-		// A deployment's new machines share one node, so their connections stay local.
-		e.placement, admission = e.Place(e.P.home(), num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
+	// A named site is checked even when no machine is placed on it.
+	siteName := ""
+	if len(machines) > 0 || a["site"] != nil {
+		s := e.siteFor(t, a)
+		siteName = s.Name
+		if len(machines) > 0 {
+			// A deployment's new machines share one node, so their connections stay local.
+			e.placement, admission = e.Place(s, num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
+		}
 	}
 	planned, requirements := []D{}, accessRequirements
 	for _, m := range machines {
@@ -204,7 +210,11 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 		next = "provide_requirements"
 		detail = "Supply the listed requirements, then preview the updated specification."
 	}
-	return mutationResult(before, D{"machines": planned, "access": access, "networks": networks, "attachments": attachments, "connections": connections, "publications": publications, "quota_after": after, "admission": admission, "requirements": requirements, "units": Units, "apply_tool": "deployment_apply", "next_action": next, "next_action_detail": detail, "limitations": []string{"No IDs, addresses or ports are reserved; apply rechecks capacity and quota.", "Guest boot, package commands and SSH connectivity are checked only after creation.", "Managed networks configure private IPs automatically; raw_l2 requires owner configuration.", "network_access=tenant allows all same-tenant primary traffic. Use restricted and connections for service isolation; restricted filters the primary NIC only, and private NICs stay unfiltered.", "Publication success confirms routing and TLS configuration; end-to-end application responses require an external check."}}, true)
+	plan := D{"machines": planned, "access": access, "networks": networks, "attachments": attachments, "connections": connections, "publications": publications, "quota_after": after, "admission": admission, "requirements": requirements, "units": Units, "apply_tool": "deployment_apply", "next_action": next, "next_action_detail": detail, "limitations": []string{"No IDs, addresses or ports are reserved; apply rechecks capacity and quota.", "Guest boot, package commands and SSH connectivity are checked only after creation.", "Managed networks configure private IPs automatically; raw_l2 requires owner configuration.", "network_access=tenant allows all same-tenant primary traffic. Use restricted and connections for service isolation; restricted filters the primary NIC only, and private NICs stay unfiltered.", "Publication success confirms routing and TLS configuration; end-to-end application responses require an external check."}}
+	if siteName != "" {
+		plan["site"] = siteName
+	}
+	return mutationResult(before, plan, true)
 }
 func (e *Execution) ReserveAccess(t, plan D) (D, D, []any) {
 	created := D{"ports": []any{}, "domains": []any{}, "peers": []any{}}

@@ -1,6 +1,9 @@
 package carrel
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // unnamedSite names a site whose config has no site key: the name every
 // site had before sites were named, and B09's name (#828, #1035).
@@ -126,3 +129,69 @@ func (c Config) HomeSite() string { return (&Platform{Config: c}).home().Name }
 // recordSite is the site a plugin record belongs to: a record from before it
 // had a site reads as home (#1037).
 func recordSite(o pluginObject, home string) string { return or(o.Site, home) }
+
+// usableSites are the sites tenant t may place machines on: every site,
+// until sites have access rules (#217).
+func (e *Execution) usableSites(D) []site { return e.P.Sites() }
+
+// siteFor is the site a call that places machines uses (PLAN 8.4): the one
+// it names, or the only one the tenant can use. Naming none while the
+// tenant can use 2 or more is refused with the list. An operation keeps the
+// site it chose, so a retry places on the same one; the arguments stay as
+// sent, so an idempotency key still matches them.
+func (e *Execution) siteFor(t, a D) site {
+	if e.Op != nil && e.Op["site"] != nil {
+		return e.P.savedSite(str(e.Op["site"]))
+	}
+	usable := e.usableSites(t)
+	names := []string{}
+	for _, s := range usable {
+		names = append(names, s.Name)
+	}
+	var chosen site
+	switch name := str(a["site"]); {
+	case name != "":
+		i := slicesIndex(names, name)
+		if i < 0 {
+			fail("invalid", "Unknown site "+name+"; this tenant can use "+strings.Join(names, ", "), D{"sites": names, "recovery": "revise_request"})
+		}
+		chosen = usable[i]
+	case len(usable) == 1:
+		chosen = usable[0]
+	default:
+		fail("invalid", "Name a site with site: this tenant can use "+strings.Join(names, ", "), D{"sites": names, "recovery": "revise_request"})
+	}
+	if e.Op != nil {
+		e.Op["site"] = chosen.Name
+	}
+	return chosen
+}
+
+func slicesIndex(list []string, v string) int {
+	for i, x := range list {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+// frozenSite is the site a frozen machine thaws on: the site it froze on,
+// or, for a row from before rows named it, the site of its last node.
+func (p *Platform) frozenSite(f D) site {
+	if name := str(f["site"]); name != "" {
+		return p.savedSite(name)
+	}
+	return p.siteOf(f)
+}
+
+// savedSite is the site a record names. A name the configuration no longer
+// lists is refused: placing the record on another site would move it to
+// another cluster.
+func (p *Platform) savedSite(name string) site {
+	if s, ok := p.siteNamed(name); ok {
+		return s
+	}
+	fail("conflict", "Site "+name+" is no longer configured", D{"site": name})
+	return site{}
+}

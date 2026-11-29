@@ -69,7 +69,7 @@ func (e *Execution) PlanMigration(a D) D {
 	}
 	var target nodeRef
 	if a["node"] == nil {
-		target, _ = e.Place(e.P.home(), num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), from.Name)
+		target, _ = e.Place(e.P.siteOfNode(from.Name), num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), from.Name)
 	} else {
 		var ok bool
 		if target, ok = e.nodeNamed(str(a["node"])); !ok {
@@ -77,6 +77,10 @@ func (e *Execution) PlanMigration(a D) D {
 		}
 		if e.drained(target.Name) {
 			fail("conflict", "The target node is drained", D{"recovery": "revise_request"})
+		}
+		// A machine never leaves its site (PLAN 8.4).
+		if here := e.P.siteOfNode(from.Name); !here.has(target.Name) {
+			fail("conflict", "The target node is on another site; a machine stays on site "+here.Name, D{"recovery": "revise_request", "site": here.Name})
 		}
 	}
 	if from.Name == target.Name {
@@ -206,14 +210,15 @@ func (e *Execution) DrainNode(tool string, a, w D) D {
 		}
 		return D{"node": node.Name, "drained": false, "dry_run": boolean(a["dry_run"])}
 	}
+	// Machines move only within their site, so another site's nodes do not count.
 	open := 0
-	for _, n := range e.P.Nodes() {
+	for _, n := range e.P.siteOfNode(node.Name).Nodes {
 		if n.Name != node.Name && !e.drained(n.Name) {
 			open++
 		}
 	}
 	if open == 0 {
-		fail("conflict", "Draining this node would leave no node for machines", D{"recovery": "revise_request"})
+		fail("conflict", "Draining this node would leave no node for machines", D{"recovery": "revise_request", "site": e.P.siteOfNode(node.Name).Name})
 	}
 	dry := boolean(a["dry_run"])
 	if !dry {

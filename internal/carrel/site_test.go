@@ -257,3 +257,122 @@ func TestLoadConfigFoldsAndChecksSites(t *testing.T) {
 		}
 	}
 }
+
+// A call that places machines names its site, or uses the only one the
+// tenant can use; with 2 it must name one. An operation keeps its choice.
+func TestPlacingCallsChooseASite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	tenant := p.Store.TenantN(1)
+	e := p.execution(context.Background())
+	if got := e.siteFor(tenant, D{}).Name; got != "b09" {
+		t.Fatalf("one site: %s", got)
+	}
+	twoSites(p)
+	refusal := func(a D) D {
+		err := attempt(func() { e.siteFor(tenant, a) })
+		if err == nil {
+			t.Fatalf("%v was accepted", a)
+		}
+		return obj(failureResult(err)["error"])
+	}
+	for _, a := range []D{{}, {"site": "nowhere"}} {
+		if r := refusal(a); r["code"] != "invalid" || !equal(r["sites"], []any{"b09", "gpu"}) {
+			t.Fatal(r)
+		}
+	}
+	if got := e.siteFor(tenant, D{"site": "gpu"}).Name; got != "gpu" {
+		t.Fatal(got)
+	}
+	e.Op = D{"id": "op"}
+	e.siteFor(tenant, D{"site": "gpu"})
+	if e.Op["site"] != "gpu" || e.siteFor(tenant, D{}).Name != "gpu" {
+		t.Fatal("a retry places on the site its operation chose", e.Op)
+	}
+}
+
+// Placement, a move, a thaw and the capacity of one site stay on that site.
+func TestMachinesStayOnTheirSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	for i := 0; i < 3; i++ {
+		if node, _ := e.Place(mustSite(p, "gpu"), 1, 1024, 10); node.Name != "carrel03" {
+			t.Fatalf("gpu placed on %s", node.Name)
+		}
+		if node, _ := e.Place(mustSite(p, "b09"), 1, 1024, 10); node.Name == "carrel03" {
+			t.Fatal("b09 placed on a gpu node")
+		}
+	}
+	if attempt(func() { e.Place(mustSite(p, "gpu"), 1, 1024, 10, "carrel03") }) == nil {
+		t.Fatal("a site with no node left placed elsewhere")
+	}
+	// A frozen row names its site; one from before names only its node.
+	if p.frozenSite(D{"site": "gpu", "node": "carrel01"}).Name != "gpu" || p.frozenSite(D{"node": "carrel03"}).Name != "gpu" {
+		t.Fatal("frozenSite")
+	}
+	if c := e.Capacity(nil, true, mustSite(p, "gpu")); num(obj(obj(c["allocatable"])["vcpu"])["limit"]) != 128 {
+		t.Fatal(string(encoded(c)))
+	}
+	seedMachine(p, "web", 10100)
+	runQueue(p)
+	r := p.Execute(context.Background(), "machine_migrate", D{"tenant": "alice", "machine": "web", "node": "carrel03"}, person("root", true))
+	if err := obj(obj(r["operation"])["error"]); r["ok"] == true && err["code"] != "conflict" || err["site"] != "b09" {
+		t.Fatal("moved to another site", string(encoded(r)))
+	}
+	if m := p.Store.Get("machines", "10100"); m["node"] != "carrel01" {
+		t.Fatal(m)
+	}
+}
+
+func TestASavedSiteThatIsGoneIsRefused(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := &Execution{P: p, Op: D{"site": "lab3"}}
+	r := failureResult(recoverValue(func() { e.siteFor(nil, D{}) }))
+	if str(obj(r["error"])["code"]) != "conflict" {
+		t.Fatalf("saved site lab3 should be refused, got %v", r)
+	}
+	r = failureResult(recoverValue(func() { p.frozenSite(D{"site": "lab3", "node": "carrel01"}) }))
+	if str(obj(r["error"])["code"]) != "conflict" {
+		t.Fatalf("frozen row on lab3 should be refused, got %v", r)
+	}
+	if got := p.frozenSite(D{"node": "carrel03"}).Name; got != "gpu" {
+		t.Fatalf("a row without a site should follow its node, got %s", got)
+	}
+}
+
+// recoverValue runs f and returns what it panicked with.
+func recoverValue(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
+}
+
+func TestDrainKeepsANodeOnEachSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := &Execution{P: p, S: p.Store, Ctx: context.Background()}
+	r := failureResult(recoverValue(func() { e.DrainNode("node_drain", D{"node": "carrel03", "dry_run": true}, D{}) }))
+	if str(obj(r["error"])["code"]) != "conflict" || str(obj(r["error"])["site"]) != "gpu" {
+		t.Fatalf("draining the only gpu node should be refused, got %v", r)
+	}
+}
+
+func TestFrozenDeleteSkipsADrainedNode(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	reportFreeze(p)
+	e := &Execution{P: p, S: p.Store, Ctx: context.Background()}
+	e.S.SitePut("node", "carrel01", D{"drained": true})
+	if got := e.siteFreezeNode(p.home()); got != "carrel02" {
+		t.Fatalf("frozen delete should skip drained carrel01, got %s", got)
+	}
+}
+
+// mustSite is the configured site with this name.
+func mustSite(p *Platform, name string) site {
+	s, ok := p.siteNamed(name)
+	if !ok {
+		panic("no site " + name)
+	}
+	return s
+}

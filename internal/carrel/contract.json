@@ -55,7 +55,13 @@
       "description": "Get live aggregate physical CPU/RAM/storage, admission headroom and policy. Shared capacity is separate from tenant quota; no other tenants' guest details. GPU allocation is unsupported, GPU hardware inventory unknown.",
       "inputSchema": {
         "type": "object",
-        "properties": {},
+        "properties": {
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Report one site's capacity, from catalog_get sites[].name. Omit for every site together."
+          }
+        },
         "required": [],
         "additionalProperties": false
       },
@@ -344,6 +350,11 @@
             "type": "string",
             "maxLength": 65536,
             "description": "Only for an image imported with ports: the document passed unchanged as cloud-init user-data, such as a Talos machine config. Omitted, a Talos VM boots into maintenance mode for talosctl apply-config --insecure. Stored like a secret: never shown or audited."
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Site to create the machine on, from catalog_get sites[].name. Omit while the tenant can use 1 site."
           }
         },
         "required": [
@@ -5211,6 +5222,11 @@
               ],
               "additionalProperties": false
             }
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Site for the new machines, from catalog_get sites[].name. Omit while the tenant can use 1 site."
           }
         },
         "required": [],
@@ -5605,6 +5621,11 @@
               ],
               "additionalProperties": false
             }
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Site for the new machines, from catalog_get sites[].name. Omit while the tenant can use 1 site."
           }
         },
         "required": [],
@@ -6114,7 +6135,7 @@
       "usage_report",
       "source_add",
       "machine_import",
-    "machine_import",
+      "machine_import",
       "zone_add",
       "zone_list",
       "zone_remove"

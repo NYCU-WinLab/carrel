@@ -20,12 +20,28 @@ func (e *Execution) freezeNode(prefer string) string {
 			return prefer
 		}
 	}
-	for _, n := range e.P.Nodes() {
+	nodes := e.P.nodeConfigs()
+	if prefer != "" {
+		// Its backup storage is the site's own.
+		nodes = e.P.siteOfNode(prefer).Nodes
+	}
+	for _, n := range nodes {
 		if _, ok := e.P.pluginInfo(n.Name, frozenPlugin); ok && !e.drained(n.Name) {
 			return n.Name
 		}
 	}
 	return ""
+}
+
+// siteFreezeNode is the first undrained node of site s that reports the
+// freeze plugin, else the site's first node, for freezeNode to settle.
+func (e *Execution) siteFreezeNode(s site) string {
+	for _, n := range s.Nodes {
+		if _, ok := e.P.pluginInfo(n.Name, frozenPlugin); ok && !e.drained(n.Name) {
+			return n.Name
+		}
+	}
+	return s.first().Name
 }
 
 // freezeProblem says why this site cannot freeze machines now, or "": no
