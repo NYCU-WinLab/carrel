@@ -375,3 +375,84 @@ func TestAGonePluginRecordStandsForAFrozenMachine(t *testing.T) {
 		}
 	})
 }
+
+// A failed run whose error details say made_nothing: true proves the
+// object was not made (create) or is not there (delete). Anything else,
+// or a stray value, proves nothing.
+func TestAPluginObjectGoesOnMadeNothing(t *testing.T) {
+	p, f := withCopyPlugin(t)
+	set := func(fail, outcome string, failure D) {
+		f.mu.Lock()
+		f.fail, f.outcome, f.failure = fail, outcome, failure
+		f.mu.Unlock()
+	}
+	nothing := func(v any) D { return D{"error_code": "internal", "error_details": D{"made_nothing": v}} }
+	take := func(name string) {
+		t.Helper()
+		if r := member(p, "copies_take", D{"machine": "web", "name": name, "wait_seconds": 5}); obj(r["operation"])["state"] != "failed" {
+			t.Fatalf("take %s: %s", name, encoded(r))
+		}
+	}
+
+	set("", "failed", nothing(true))
+	take("a")
+	if _, ok := copyRow(p, "a"); ok || num(quotaUsed(p, "copies")) != 0 {
+		t.Fatal("a create that made nothing kept its record or charge")
+	}
+
+	set("", "failed", D{"error_code": "internal"})
+	take("b")
+	if row, ok := copyRow(p, "b"); !ok || row.State != "creating" || num(quotaUsed(p, "copies")) != 1 {
+		t.Fatalf("a plain failure lost its record: %+v", row)
+	}
+
+	for _, v := range []any{"true", 1, float64(1), false} {
+		set("", "failed", nothing(v))
+		take("c")
+		if row, ok := copyRow(p, "c"); !ok || row.State != "creating" {
+			t.Fatalf("made_nothing %#v was honoured", v)
+		}
+		set("", "failed", D{"error_code": "internal"})
+		member(p, "copies_drop", D{"machine": "web", "name": "c", "wait_seconds": 5})
+		set("", "failed", nothing(true))
+		member(p, "copies_drop", D{"machine": "web", "name": "c", "wait_seconds": 5})
+		if _, ok := copyRow(p, "c"); ok {
+			t.Fatal("cleanup of c failed")
+		}
+	}
+
+	// A retry that made nothing must not drop the record of the earlier
+	// run that made it: row.Run differs.
+	var first D
+	for _, o := range p.Store.Objects("operations") {
+		if obj(o["plugin"])["object_name"] == "b" {
+			first = o
+		}
+	}
+	set("", "failed", nothing(true))
+	if r := p.Operations.Retry(p.Store.TenantN(1), str(first["id"]), person("alice", false)); r["operation"] == nil {
+		t.Fatalf("retry: %v", r)
+	}
+	awaitState(t, p, str(first["id"]), "failed")
+	if row, ok := copyRow(p, "b"); !ok || row.State != "creating" {
+		t.Fatalf("made_nothing by a later run dropped the first run's record: %+v", row)
+	}
+
+	// A delete that failed with made_nothing frees the record, whatever the
+	// code; one that failed without it keeps the record.
+	set("", "failed", D{"error_code": "internal"})
+	member(p, "copies_drop", D{"machine": "web", "name": "b", "wait_seconds": 5})
+	if row, ok := copyRow(p, "b"); !ok || row.DeletingBy == "" && row.State == "" {
+		t.Fatalf("a plain failed delete: %+v", row)
+	}
+	set("", "failed", D{"error_code": "internal", "error_details": D{"made_nothing": "true"}})
+	member(p, "copies_drop", D{"machine": "web", "name": "b", "wait_seconds": 5})
+	if _, ok := copyRow(p, "b"); !ok {
+		t.Fatal(`made_nothing "true" freed a record`)
+	}
+	set("", "failed", nothing(true))
+	member(p, "copies_drop", D{"machine": "web", "name": "b", "wait_seconds": 5})
+	if _, ok := copyRow(p, "b"); ok || num(quotaUsed(p, "copies")) != 0 {
+		t.Fatal("a delete that reported made_nothing kept the record")
+	}
+}

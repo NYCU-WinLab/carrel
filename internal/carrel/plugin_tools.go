@@ -620,6 +620,7 @@ func (e *Execution) dispatchPlugin(a, w D) D {
 	plug["node"], plug["runs"], plug["key"], plug["read_only"], plug["ended"], plug["start_sent"] = node, runs, fmt.Sprintf("%s-%d", e.Op["id"], runs), op.ReadOnly, false, false
 	delete(plug, "refused")
 	delete(plug, "plugin_code")
+	delete(plug, "made_nothing")
 	delete(plug, "started_at")
 	e.resetPower(true)
 	e.prepareRun(node, op, a)
@@ -831,6 +832,11 @@ func (e *Execution) runPlugin() {
 		// Kept for the record: a delete the plugin answers not_found has
 		// nothing left to delete.
 		plug["plugin_code"] = r["error_code"]
+		// Only the JSON boolean true counts: the plugin says the run made
+		// nothing, so there is no object to keep.
+		if obj(r["error_details"])["made_nothing"] == true {
+			plug["made_nothing"] = true
+		}
 		pluginFailure(name, r)
 	}
 }

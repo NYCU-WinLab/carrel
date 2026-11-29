@@ -10,7 +10,8 @@ package carrel
 // The record is reserved, and the tenant charged, before the plugin starts,
 // under the writer, so a concurrent call sees it. It is dropped only on
 // proof that the object does not exist: a first start the agent or the
-// plugin refused, or a delete the plugin answers not_found. Any other failure
+// plugin refused, a failure that reports made_nothing, or a delete the plugin
+// answers not_found. Any other failure
 // keeps it charged and holding; a delete clears it. A record keeps the holds
 // it was made with, so it holds while its plugin is not reported.
 
@@ -476,7 +477,8 @@ func (e *Execution) settlePluginObject(succeeded bool) {
 	self := str(e.Op["id"])
 	// refused: the first start was refused, or none was sent, so the run
 	// never began.
-	refused := boolean(plug["refused"]) || !boolean(plug["start_sent"])
+	// made_nothing: the plugin reported that a failed run made nothing.
+	refused := boolean(plug["refused"]) || !boolean(plug["start_sent"]) || boolean(plug["made_nothing"])
 	switch plug["object_effect"] {
 	case "create":
 		if row.OperationID != self || row.State != "creating" {
@@ -494,7 +496,7 @@ func (e *Execution) settlePluginObject(succeeded bool) {
 		if row.DeletingBy != self {
 			return
 		}
-		if succeeded || plug["plugin_code"] == "not_found" {
+		if succeeded || plug["plugin_code"] == "not_found" || boolean(plug["made_nothing"]) {
 			e.S.Remove(pluginObjectRows, id)
 		} else if refused {
 			row.State, row.DeletingBy, row.Was = row.Was, "", ""
