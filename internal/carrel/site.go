@@ -20,20 +20,33 @@ type site struct {
 	NoGateway     bool
 	ServiceHosts  []ServiceHostConfig
 	IPv6Prefix    string
-	// Kind, Owner and ID are set for a site kept in the store (#1088): its
-	// kind ("lab" or "private"), its owner tenant and its serial id. A config
-	// site leaves them empty.
+	// Kind, Owner, ID and State are set for a site kept in the store
+	// (#1088): its kind ("lab" or "private"), its owner tenant, its serial
+	// id and its state. A config site leaves them empty.
 	Kind   string
 	Owner  int
 	ID     int
+	State  string
 	Prefix string
 }
 
-// Sites lists the sites the control plane manages: the config's sites, or
-// the one its flat keys describe, then the active paired sites of the store
-// (#1088). A config site comes first and keeps its name over a stored one,
-// so the first site stays the home site.
+// Sites lists the lab sites the control plane manages: the config's sites,
+// or the one its flat keys describe, then the active stored lab sites
+// (#1088). A config site comes first, so the first site stays the home site.
+// A private site is never listed: everything that walks Sites (reconcile,
+// plugins, backups, quota, agent routes) is lab-wide (PLAN 8.4).
 func (p *Platform) Sites() []site {
+	out := p.configSites()
+	for _, s := range p.storedSites() {
+		if s.Kind == siteKindLab && s.State == siteActive {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// configSites are the sites of config.json.
+func (p *Platform) configSites() []site {
 	c := p.Config
 	out := []site{}
 	if len(c.Sites) == 0 {
@@ -43,18 +56,6 @@ func (p *Platform) Sites() []site {
 	for _, s := range c.Sites {
 		out = append(out, site{Name: s.Name, PublicAddress: s.PublicAddress, Nodes: s.Nodes, Fetch: s.Fetch,
 			NoGateway: s.NoGateway, ServiceHosts: s.ServiceHosts, IPv6Prefix: s.IPv6Prefix})
-	}
-	if p.Store == nil {
-		return out
-	}
-	for _, s := range p.Store.activePairedSites() {
-		taken := false
-		for _, o := range out {
-			taken = taken || o.Name == s.Name
-		}
-		if !taken {
-			out = append(out, s)
-		}
 	}
 	return out
 }

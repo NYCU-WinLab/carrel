@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -22,22 +24,43 @@ const (
 	siteRevoked = "revoked"
 )
 
-// pairedNodeName is the name a node of a paired site is stored under: the
-// site, a dot and the node's own name. The agent hub keys on the bare node
-// name, so two sites that both have a "pve1" must not collide. A site name
-// is a slug and has no dot, so the first dot splits the two.
-func pairedNodeName(site, node string) string { return site + "." + node }
+// pairedNodeName is the name carrel gives a node of a stored site: its site
+// id and the node's own name, such as s7-pve1. The agent hub, routes and
+// drain marks key on the node name, so 2 sites that both have a "pve1" must
+// not share one. Ids are never reused, and the name stays a node name
+// (nodeName); the id exists only after the insert, so the name is made as
+// rows are read.
+func pairedNodeName(id int, node string) string { return fmt.Sprintf("s%d-%s", id, node) }
 
-// pairedCache is the active paired sites, shared by a store and the
+// labNodeTarget reports whether a stored node's target is one a config
+// node could have (Config.Validate): a node name, over SSH or the agent.
+// carrel's own targets (carrel-gateway, carrel-jump, carrel-backup) are
+// refused, so a stored node never takes their route.
+func labNodeTarget(n NodeConfig) bool {
+	return nodeName.MatchString(n.Target) && !strings.HasPrefix(n.Target, "carrel-") &&
+		(n.Transport == "" || n.Transport == "ssh" || n.Transport == "agent")
+}
+
+// maxPairedNodeName keeps a carrel node name within nodeName's 63
+// characters for any site id up to 10 digits.
+const maxPairedNodeName = 40
+
+// pairedCache is the paired sites in every state, shared by a store and the
 // transaction views of it. Writes reload it; they refuse to run inside a
 // transaction, so a rollback cannot leave it ahead of the table.
 type pairedCache struct {
 	mu    sync.RWMutex
 	sites []site
+	// reload keeps 2 reloads from crossing, so an older read never replaces
+	// a newer one. mu is not held across the query: a transaction holds the
+	// one connection while it reads the cache.
+	reload sync.Mutex
 }
 
 func (s *Store) reloadPairedSites() {
-	rows := s.queryActivePairedSites()
+	s.paired.reload.Lock()
+	defer s.paired.reload.Unlock()
+	rows := s.queryPairedSites()
 	s.paired.mu.Lock()
 	s.paired.sites = rows
 	s.paired.mu.Unlock()
@@ -51,7 +74,7 @@ func (s *Store) outsideTransaction() error {
 }
 
 // PairedSiteAdd stores a new pending site and returns its serial id. The
-// nodes are given by their own names and stored namespaced by the site.
+// nodes are stored by their own names; pairedNodeName namespaces them.
 func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, nodes []NodeConfig) (int, error) {
 	if err := s.outsideTransaction(); err != nil {
 		return 0, err
@@ -59,15 +82,27 @@ func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, node
 	if kind != siteKindLab && kind != siteKindPrivate {
 		return 0, fmt.Errorf("site kind %q is neither lab nor private", kind)
 	}
-	if name == "" || strings.ContainsAny(name, "./ ") {
-		return 0, fmt.Errorf("site name %q is empty or has a dot, slash or space", name)
+	if !sitePattern.MatchString(name) {
+		return 0, fmt.Errorf("site name %q is not a site name", name)
 	}
-	stored := []NodeConfig{}
+	stored, seen := []NodeConfig{}, map[string]bool{}
 	for _, n := range nodes {
-		if n.Name == "" {
-			return 0, fmt.Errorf("a node of site %s has no name", name)
+		// A private node's target is ignored (storedSites), so only a lab
+		// node's counts.
+		if kind == siteKindPrivate {
+			n.Target = ""
 		}
-		n.Name = pairedNodeName(name, n.Name)
+		if seen["n:"+n.Name] || (n.Target != "" && seen["t:"+n.Target]) {
+			return 0, fmt.Errorf("site %s names node %q or target %q twice", name, n.Name, n.Target)
+		}
+		seen["n:"+n.Name], seen["t:"+n.Target] = true, true
+		// The carrel name adds s<id>- in front, so the own name leaves room.
+		if !nodeName.MatchString(n.Name) || len(n.Name) > maxPairedNodeName {
+			return 0, fmt.Errorf("node name %q of site %s is not a node name of at most %d characters", n.Name, name, maxPairedNodeName)
+		}
+		if kind == siteKindLab && !labNodeTarget(n) {
+			return 0, fmt.Errorf("node %s of site %s needs a node-name target that is not carrel's own, over ssh or agent", n.Name, name)
+		}
 		stored = append(stored, n)
 	}
 	res, err := s.q.ExecContext(context.Background(), `INSERT INTO paired_sites(kind,tenant,state,name,prefix,nodes) VALUES(?,?,?,?,?,?)`,
@@ -99,23 +134,106 @@ func (s *Store) PairedSiteState(id int, state string) error {
 	return nil
 }
 
-// activePairedSites are the stored sites that count: a pending or revoked
-// row is kept but never listed.
-func (s *Store) activePairedSites() []site {
+// pairedSites are the stored sites in every state, in id order.
+func (s *Store) pairedSites() []site {
 	s.paired.mu.RLock()
 	defer s.paired.mu.RUnlock()
 	return append([]site(nil), s.paired.sites...)
 }
 
-func (s *Store) queryActivePairedSites() []site {
+// queryPairedSites reads every row. A row carrel cannot read is no site; it
+// is logged and must not stop the start.
+func (s *Store) queryPairedSites() []site {
 	out := []site{}
-	for _, r := range s.Rows(`SELECT id,kind,tenant,name,prefix,nodes FROM paired_sites WHERE state='active' ORDER BY id`) {
+	for _, r := range s.Rows(`SELECT id,kind,tenant,state,name,prefix,nodes FROM paired_sites ORDER BY id`) {
 		var nodes []NodeConfig
 		if err := json.Unmarshal([]byte(str(r["nodes"])), &nodes); err != nil {
+			slog.Error("paired_site_unreadable", "id", num(r["id"]), "error", err)
 			continue
 		}
 		out = append(out, site{Name: str(r["name"]), Kind: str(r["kind"]), Owner: int(num(r["tenant"])), ID: int(num(r["id"])),
-			Prefix: str(r["prefix"]), Nodes: nodes})
+			State: str(r["state"]), Prefix: str(r["prefix"]), Nodes: nodes})
+	}
+	return out
+}
+
+// storedSites are the stored sites carrel can use, in id order: each row
+// with a valid name, an owner and nodes whose carrel names (pairedNodeName)
+// are node names. A row whose site name, node name or node target a config
+// site or an earlier row already uses is left out and logged, so a stored
+// site never stands in for a lab site or takes a lab node's agent route.
+//
+// A private site's node is rebuilt from its own name alone: its target is
+// its carrel name and it is reached only through its agent, whatever the
+// row stored (PLAN 8.4).
+func (p *Platform) storedSites() []site {
+	if p.Store == nil {
+		return nil
+	}
+	names, nodes, targets := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, s := range p.configSites() {
+		names[s.Name] = true
+		for _, n := range s.Nodes {
+			nodes[n.Name], targets[n.Target] = true, true
+		}
+	}
+	// Active rows reserve their names and targets first, so a pending or
+	// revoked row never pushes an active one out.
+	rows := p.Store.pairedSites()
+	slices.SortStableFunc(rows, func(a, b site) int { return boolOrder(a.State != siteActive, b.State != siteActive) })
+	out := []site{}
+	for _, v := range rows {
+		clash := names[v.Name] || v.ID <= 0 || v.Owner <= 0 || !sitePattern.MatchString(v.Name) || len(v.Nodes) == 0
+		built, seen := []NodeConfig{}, map[string]bool{}
+		for _, n := range v.Nodes {
+			name := pairedNodeName(v.ID, n.Name)
+			if v.Kind == siteKindPrivate {
+				n = NodeConfig{Name: n.Name, Target: name, Transport: "agent"}
+			}
+			clash = clash || !nodeName.MatchString(n.Name) || !nodeName.MatchString(name) || nodes[name] || !labNodeTarget(n) ||
+				targets[n.Target] || seen["n:"+name] || seen["t:"+n.Target]
+			seen["n:"+name], seen["t:"+n.Target] = true, true
+			n.Name = name
+			built = append(built, n)
+		}
+		if clash {
+			// Sites runs on every node lookup: log a refused row once.
+			if _, logged := p.refusedSites.LoadOrStore(v.ID, true); !logged {
+				slog.Error("paired_site_refused", "site", v.Name, "id", v.ID)
+			}
+			continue
+		}
+		names[v.Name] = true
+		for _, n := range built {
+			nodes[n.Name], targets[n.Target] = true, true
+		}
+		v.Nodes = built
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b site) int { return a.ID - b.ID })
+	return out
+}
+
+func boolOrder(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
+}
+
+// privateSites are the usable private sites in one of the given states.
+// They are never in Sites: a member's host gets no other tenant's state,
+// no plugin, backup or quota sweep and no agent route until a caller that
+// is scoped to its owner asks for it (PLAN 8.4, #1090).
+func (p *Platform) privateSites(states ...string) []site {
+	out := []site{}
+	for _, s := range p.storedSites() {
+		if s.Kind == siteKindPrivate && slices.Contains(states, s.State) {
+			out = append(out, s)
+		}
 	}
 	return out
 }
