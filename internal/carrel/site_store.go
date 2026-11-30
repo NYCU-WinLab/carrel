@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -31,6 +32,15 @@ const (
 // rows are read.
 func pairedNodeName(id int, node string) string { return fmt.Sprintf("s%d-%s", id, node) }
 
+// labNodeTarget reports whether a stored node's target is one a config
+// node could have (Config.Validate): a node name, over SSH or the agent.
+// carrel's own targets (carrel-gateway, carrel-jump, carrel-backup) are
+// refused, so a stored node never takes their route.
+func labNodeTarget(n NodeConfig) bool {
+	return nodeName.MatchString(n.Target) && !strings.HasPrefix(n.Target, "carrel-") &&
+		(n.Transport == "" || n.Transport == "ssh" || n.Transport == "agent")
+}
+
 // maxPairedNodeName keeps a carrel node name within nodeName's 63
 // characters for any site id up to 10 digits.
 const maxPairedNodeName = 40
@@ -41,9 +51,15 @@ const maxPairedNodeName = 40
 type pairedCache struct {
 	mu    sync.RWMutex
 	sites []site
+	// reload keeps 2 reloads from crossing, so an older read never replaces
+	// a newer one. mu is not held across the query: a transaction holds the
+	// one connection while it reads the cache.
+	reload sync.Mutex
 }
 
 func (s *Store) reloadPairedSites() {
+	s.paired.reload.Lock()
+	defer s.paired.reload.Unlock()
 	rows := s.queryPairedSites()
 	s.paired.mu.Lock()
 	s.paired.sites = rows
@@ -78,6 +94,9 @@ func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, node
 		// The carrel name adds s<id>- in front, so the own name leaves room.
 		if !nodeName.MatchString(n.Name) || len(n.Name) > maxPairedNodeName {
 			return 0, fmt.Errorf("node name %q of site %s is not a node name of at most %d characters", n.Name, name, maxPairedNodeName)
+		}
+		if kind == siteKindLab && !labNodeTarget(n) {
+			return 0, fmt.Errorf("node %s of site %s needs a node-name target that is not carrel's own, over ssh or agent", n.Name, name)
 		}
 		stored = append(stored, n)
 	}
@@ -166,7 +185,7 @@ func (p *Platform) storedSites() []site {
 			if v.Kind == siteKindPrivate {
 				n = NodeConfig{Name: n.Name, Target: name, Transport: "agent"}
 			}
-			clash = clash || !nodeName.MatchString(n.Name) || !nodeName.MatchString(name) || nodes[name] || n.Target == "" ||
+			clash = clash || !nodeName.MatchString(n.Name) || !nodeName.MatchString(name) || nodes[name] || !labNodeTarget(n) ||
 				targets[n.Target] || seen["n:"+name] || seen["t:"+n.Target]
 			seen["n:"+name], seen["t:"+n.Target] = true, true
 			n.Name = name

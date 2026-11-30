@@ -66,7 +66,7 @@ func TestPrivateSitesStayOutOfSites(t *testing.T) {
 // the site id so 2 sites' "pve1" never share a route.
 func TestStoredLabSitesJoinSites(t *testing.T) {
 	p, s, tn := pairedFixture(t)
-	id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "10.0.0.9"}})
+	id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "gpu-pve1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestStoredLabSitesJoinSites(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := p.Sites()
-	if len(got) != 2 || got[1].Name != "gpu" || got[1].Nodes[0].Name != "s1-pve1" || got[1].Nodes[0].Target != "10.0.0.9" {
+	if len(got) != 2 || got[1].Name != "gpu" || got[1].Nodes[0].Name != "s1-pve1" || got[1].Nodes[0].Target != "gpu-pve1" {
 		t.Fatal(got)
 	}
 	if p.siteOfNode("s1-pve1").Name != "gpu" || p.siteOfNode("pve1").Name != "b09" {
@@ -110,6 +110,10 @@ func TestStoredSitesThatClashAreLeftOut(t *testing.T) {
 	// A row written around PairedSiteAdd that names a target twice.
 	s.Exec(`INSERT INTO paired_sites(kind,tenant,state,name,nodes) VALUES('lab',?,'active','dup',?)`, tn,
 		`[{"name":"pve2","target":"z"},{"name":"pve3","target":"z"}]`)
+	for i, target := range []string{"carrel-jump", "-oProxyCommand=x"} {
+		s.Exec(`INSERT INTO paired_sites(kind,tenant,state,name,nodes) VALUES('lab',?,'active',?,?)`, tn,
+			[]string{"jump", "inject"}[i], `[{"name":"pve4","target":"`+target+`","transport":"agent"}]`)
+	}
 	s.reloadPairedSites()
 	if got := p.Sites(); len(got) != 1 || len(p.privateSites(siteActive)) != 0 {
 		t.Fatal("a clashing row is used", got)
@@ -136,7 +140,8 @@ func TestPairedSiteAddRefusesBadRows(t *testing.T) {
 			t.Fatal("accepted", c)
 		}
 	}
-	for _, nodes := range [][]NodeConfig{{{Name: "pve1"}, {Name: "pve1"}}, {{Name: "pve1", Target: "z"}, {Name: "pve2", Target: "z"}}} {
+	for _, nodes := range [][]NodeConfig{{{Name: "pve1", Target: "a"}, {Name: "pve1", Target: "b"}}, {{Name: "pve1", Target: "z"}, {Name: "pve2", Target: "z"}},
+		{{Name: "pve1", Target: "-oProxyCommand=x"}}, {{Name: "pve1", Target: "carrel-gateway", Transport: "agent"}}, {{Name: "pve1", Target: "y", Transport: "telnet"}}} {
 		if _, err := s.PairedSiteAdd(siteKindLab, tn, "twice", "", nodes); err == nil {
 			t.Fatal("a row that names a node or target twice was accepted", nodes)
 		}
@@ -147,10 +152,10 @@ func TestPairedSiteAddRefusesBadRows(t *testing.T) {
 // target: active rows reserve first.
 func TestActiveStoredSitesReserveFirst(t *testing.T) {
 	p, s, tn := pairedFixture(t)
-	if _, err := s.PairedSiteAdd(siteKindLab, tn, "old", "", []NodeConfig{{Name: "pve2", Target: "10.0.0.9"}}); err != nil {
+	if _, err := s.PairedSiteAdd(siteKindLab, tn, "old", "", []NodeConfig{{Name: "pve2", Target: "gpu-pve1"}}); err != nil {
 		t.Fatal(err)
 	}
-	id, _ := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve2", Target: "10.0.0.9"}})
+	id, _ := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve2", Target: "gpu-pve1"}})
 	if err := s.PairedSiteState(id, siteActive); err != nil {
 		t.Fatal(err)
 	}
