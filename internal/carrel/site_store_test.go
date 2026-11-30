@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -96,6 +97,7 @@ func TestStoredSitesThatClashAreLeftOut(t *testing.T) {
 		{siteKindLab, "taker", []NodeConfig{{Name: "pve2", Target: "x"}}},
 		{siteKindLab, "empty", nil},
 		{siteKindPrivate, "nobody", nil},
+		{siteKindLab, "twins", []NodeConfig{{Name: "pve2", Target: "z"}, {Name: "pve3", Target: "z"}}},
 	} {
 		id, err := s.PairedSiteAdd(c.kind, tn, c.name, "", c.nodes)
 		if err != nil {
@@ -105,6 +107,10 @@ func TestStoredSitesThatClashAreLeftOut(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A row written around PairedSiteAdd that names a target twice.
+	s.Exec(`INSERT INTO paired_sites(kind,tenant,state,name,nodes) VALUES('lab',?,'active','dup',?)`, tn,
+		`[{"name":"pve2","target":"z"},{"name":"pve3","target":"z"}]`)
+	s.reloadPairedSites()
 	if got := p.Sites(); len(got) != 1 || len(p.privateSites(siteActive)) != 0 {
 		t.Fatal("a clashing row is used", got)
 	}
@@ -124,10 +130,32 @@ func TestPairedSiteAddRefusesBadRows(t *testing.T) {
 		{siteKindPrivate, "Bad.Name", "pve1"},
 		{siteKindPrivate, "bob", "a.pve1"},
 		{siteKindPrivate, "bob", ""},
+		{siteKindPrivate, "bob", strings.Repeat("a", 41)},
 	} {
 		if _, err := s.PairedSiteAdd(c.kind, tn, c.name, "", []NodeConfig{{Name: c.node}}); err == nil {
 			t.Fatal("accepted", c)
 		}
+	}
+	for _, nodes := range [][]NodeConfig{{{Name: "pve1"}, {Name: "pve1"}}, {{Name: "pve1", Target: "z"}, {Name: "pve2", Target: "z"}}} {
+		if _, err := s.PairedSiteAdd(siteKindLab, tn, "twice", "", nodes); err == nil {
+			t.Fatal("a row that names a node or target twice was accepted", nodes)
+		}
+	}
+}
+
+// A pending or revoked row never pushes out an active one that shares its
+// target: active rows reserve first.
+func TestActiveStoredSitesReserveFirst(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	if _, err := s.PairedSiteAdd(siteKindLab, tn, "old", "", []NodeConfig{{Name: "pve2", Target: "10.0.0.9"}}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve2", Target: "10.0.0.9"}})
+	if err := s.PairedSiteState(id, siteActive); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Sites(); len(got) != 2 || got[1].Name != "gpu" {
+		t.Fatal("a pending row pushed out an active one", got)
 	}
 }
 

@@ -31,6 +31,10 @@ const (
 // rows are read.
 func pairedNodeName(id int, node string) string { return fmt.Sprintf("s%d-%s", id, node) }
 
+// maxPairedNodeName keeps a carrel node name within nodeName's 63
+// characters for any site id up to 10 digits.
+const maxPairedNodeName = 40
+
 // pairedCache is the paired sites in every state, shared by a store and the
 // transaction views of it. Writes reload it; they refuse to run inside a
 // transaction, so a rollback cannot leave it ahead of the table.
@@ -65,10 +69,15 @@ func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, node
 	if !sitePattern.MatchString(name) {
 		return 0, fmt.Errorf("site name %q is not a site name", name)
 	}
-	stored := []NodeConfig{}
+	stored, seen := []NodeConfig{}, map[string]bool{}
 	for _, n := range nodes {
-		if !nodeName.MatchString(n.Name) {
-			return 0, fmt.Errorf("node name %q of site %s is not a node name", n.Name, name)
+		if seen["n:"+n.Name] || (n.Target != "" && seen["t:"+n.Target]) {
+			return 0, fmt.Errorf("site %s names node %q or target %q twice", name, n.Name, n.Target)
+		}
+		seen["n:"+n.Name], seen["t:"+n.Target] = true, true
+		// The carrel name adds s<id>- in front, so the own name leaves room.
+		if !nodeName.MatchString(n.Name) || len(n.Name) > maxPairedNodeName {
+			return 0, fmt.Errorf("node name %q of site %s is not a node name of at most %d characters", n.Name, name, maxPairedNodeName)
 		}
 		stored = append(stored, n)
 	}
@@ -144,21 +153,30 @@ func (p *Platform) storedSites() []site {
 			nodes[n.Name], targets[n.Target] = true, true
 		}
 	}
+	// Active rows reserve their names and targets first, so a pending or
+	// revoked row never pushes an active one out.
+	rows := p.Store.pairedSites()
+	slices.SortStableFunc(rows, func(a, b site) int { return boolOrder(a.State != siteActive, b.State != siteActive) })
 	out := []site{}
-	for _, v := range p.Store.pairedSites() {
+	for _, v := range rows {
 		clash := names[v.Name] || v.Owner <= 0 || !sitePattern.MatchString(v.Name) || len(v.Nodes) == 0
-		built := []NodeConfig{}
+		built, seen := []NodeConfig{}, map[string]bool{}
 		for _, n := range v.Nodes {
 			name := pairedNodeName(v.ID, n.Name)
 			if v.Kind == siteKindPrivate {
-				n = NodeConfig{Target: name, Transport: "agent"}
+				n = NodeConfig{Name: n.Name, Target: name, Transport: "agent"}
 			}
+			clash = clash || !nodeName.MatchString(n.Name) || !nodeName.MatchString(name) || nodes[name] || n.Target == "" ||
+				targets[n.Target] || seen["n:"+name] || seen["t:"+n.Target]
+			seen["n:"+name], seen["t:"+n.Target] = true, true
 			n.Name = name
-			clash = clash || !nodeName.MatchString(name) || nodes[name] || n.Target == "" || targets[n.Target]
 			built = append(built, n)
 		}
 		if clash {
-			slog.Error("paired_site_refused", "site", v.Name, "id", v.ID)
+			// Sites runs on every node lookup: log a refused row once.
+			if _, logged := p.refusedSites.LoadOrStore(v.ID, true); !logged {
+				slog.Error("paired_site_refused", "site", v.Name, "id", v.ID)
+			}
 			continue
 		}
 		names[v.Name] = true
@@ -168,7 +186,18 @@ func (p *Platform) storedSites() []site {
 		v.Nodes = built
 		out = append(out, v)
 	}
+	slices.SortFunc(out, func(a, b site) int { return a.ID - b.ID })
 	return out
+}
+
+func boolOrder(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
 }
 
 // privateSites are the usable private sites in one of the given states.
