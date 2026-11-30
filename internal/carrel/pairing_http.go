@@ -196,6 +196,10 @@ func (p *Platform) pairing() (tls.Certificate, string, error) {
 	return p.pairingID.cert, p.pairingID.pin, p.pairingID.err
 }
 
+// PairingListening records that the pairing listener is serving; until
+// then site_pair mints nothing, since no token could be redeemed.
+func (p *Platform) PairingListening() { p.pairingOn.Store(true) }
+
 // PairingTLS is the pairing listener's TLS configuration.
 func (p *Platform) PairingTLS() (*tls.Config, error) {
 	cert, _, err := p.pairing()
@@ -207,28 +211,67 @@ func (p *Platform) PairingTLS() (*tls.Config, error) {
 
 // PairingConnections caps the pairing listener's open connections, counted
 // before the TLS handshake, so a burst cannot take the file descriptors the
-// agent and MCP listeners need.
-const PairingConnections = 64
+// agent and MCP listeners need. PairingPerSource caps 1 address (an IPv6
+// /64), so 1 source cannot hold every slot.
+const (
+	PairingConnections = 64
+	PairingPerSource   = 4
+)
 
-// LimitListener accepts at most n connections at once; past it, Accept waits
-// for one to close.
-func LimitListener(l net.Listener, n int) net.Listener {
-	return &limitListener{Listener: l, slots: make(chan struct{}, n)}
+// LimitListener accepts at most n connections at once and at most perSource
+// from 1 address; past the total, Accept waits for one to close, and past
+// the source's share the new connection is closed at once.
+func LimitListener(l net.Listener, n, perSource int) net.Listener {
+	return &limitListener{Listener: l, slots: make(chan struct{}, n), perSource: perSource, open: map[netip.Prefix]int{}}
 }
 
 type limitListener struct {
 	net.Listener
-	slots chan struct{}
+	slots     chan struct{}
+	perSource int
+	mu        sync.Mutex
+	open      map[netip.Prefix]int
 }
 
 func (l *limitListener) Accept() (net.Conn, error) {
-	l.slots <- struct{}{}
-	c, err := l.Listener.Accept()
-	if err != nil {
-		<-l.slots
-		return nil, err
+	for {
+		l.slots <- struct{}{}
+		c, err := l.Listener.Accept()
+		if err != nil {
+			<-l.slots
+			return nil, err
+		}
+		key, ok := connSource(c)
+		l.mu.Lock()
+		full := ok && l.open[key] >= l.perSource
+		if !full && ok {
+			l.open[key]++
+		}
+		l.mu.Unlock()
+		if full {
+			c.Close()
+			<-l.slots
+			continue
+		}
+		return &limitConn{Conn: c, release: func() {
+			if ok {
+				l.mu.Lock()
+				if l.open[key]--; l.open[key] <= 0 {
+					delete(l.open, key)
+				}
+				l.mu.Unlock()
+			}
+			<-l.slots
+		}}, nil
 	}
-	return &limitConn{Conn: c, release: func() { <-l.slots }}, nil
+}
+
+func connSource(c net.Conn) (netip.Prefix, bool) {
+	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	return limiterKey(ap.Addr()), true
 }
 
 type limitConn struct {
@@ -366,6 +409,8 @@ func (p *Platform) pairingHandler(limit *ipLimiter) http.Handler {
 		from, err := netip.ParseAddr(remoteIP(r))
 		if err != nil || !limit.allow(from) {
 			w.Header().Set("Retry-After", fmt.Sprint(int(pairingEvery.Seconds())))
+			// A refused source does not keep its connection either.
+			w.Header().Set("Connection", "close")
 			jsonResponse(w, 429, D{"ok": false, "error": D{"code": "rate_limited", "message": "Too many pairing attempts from this address; wait and retry"}})
 			return
 		}

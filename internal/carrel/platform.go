@@ -86,6 +86,7 @@ type Platform struct {
 	agentRoots agentRoots
 	// pairingID is the pairing listener's certificate and pin (#1092).
 	pairingID pairingIdentity
+	pairingOn atomic.Bool
 	delegated sync.Mutex
 	// delegatedAsks bounds the work Caddy's on-demand asks cause.
 	delegatedAsks askLimiter

@@ -139,7 +139,7 @@ func (e *Execution) SitePair(tool string, a, w, t D) D {
 		return D{"dry_run": dry, "cancelled": count}
 	}
 	e.privateSiteAllowance(n)
-	if e.P.Config.PairingURL == "" {
+	if e.P.Config.PairingURL == "" || !e.P.pairingOn.Load() {
 		fail("unavailable", "Pairing is not set up on this control plane", D{"recovery": "contact_administrator"})
 	}
 	_, ca, err := e.P.pairing()

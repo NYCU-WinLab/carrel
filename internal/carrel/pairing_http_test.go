@@ -78,6 +78,7 @@ func withPairing(t *testing.T, p *Platform) []byte {
 	c, ca := pairingFiles(t, t.TempDir(), "127.0.0.1")
 	p.Config.PairingListen, p.Config.PairingURL, p.Config.PairingCertFile, p.Config.PairingKeyFile, p.Config.PairingCAFile =
 		c.PairingListen, c.PairingURL, c.PairingCertFile, c.PairingKeyFile, c.PairingCAFile
+	p.PairingListening()
 	return ca
 }
 
@@ -588,7 +589,7 @@ func TestListenersOverlap(t *testing.T) {
 func TestLimitListener(t *testing.T) {
 	inner, err := net.Listen("tcp", "127.0.0.1:0")
 	must(err)
-	l := LimitListener(inner, 1)
+	l := LimitListener(inner, 1, 1)
 	defer l.Close()
 	accepted := make(chan net.Conn, 2)
 	go func() {
@@ -650,5 +651,65 @@ func TestUnknownTokenSkipsTheWriter(t *testing.T) {
 	client.Timeout = 3 * time.Second
 	if code, out := redeem(t, client, srv.URL, D{"token": newPairingToken(), "csr": p256CSR(t), "node": "pve"}); code != 403 {
 		t.Fatalf("%d %s", code, out)
+	}
+}
+
+// 1 source holds at most its share of the slots: past it, its new
+// connections are closed and another source still gets in.
+func TestLimitListenerPerSource(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	l := LimitListener(inner, 8, 2)
+	defer l.Close()
+	accepted := make(chan net.Conn, 8)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	conns := []net.Conn{}
+	for range 3 {
+		c, err := net.Dial("tcp", inner.Addr().String())
+		must(err)
+		defer c.Close()
+		conns = append(conns, c)
+	}
+	for range 2 {
+		<-accepted
+	}
+	select {
+	case <-accepted:
+		t.Fatal("a third connection from 1 source was accepted")
+	case <-time.After(100 * time.Millisecond):
+	}
+	conns[2].SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conns[2].Read(make([]byte, 1)); err == nil {
+		t.Fatal("the connection past the share stayed open")
+	}
+	// Another source: 127.0.0.2 is a different address on loopback.
+	other, err := (&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.2")}}).Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Skip("no second loopback address:", err)
+	}
+	defer other.Close()
+	select {
+	case c := <-accepted:
+		c.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("another source was refused")
+	}
+}
+
+// With the listener not serving (a failed bind), site_pair mints nothing.
+func TestSitePairNeedsTheListener(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	p.pairingOn.Store(false)
+	if r := p.Execute(context.Background(), "site_pair", D{}, person("alice", false)); failure(r)["code"] != "unavailable" || len(p.Store.pairingCodes()) != 0 {
+		t.Fatalf("%v", r)
 	}
 }

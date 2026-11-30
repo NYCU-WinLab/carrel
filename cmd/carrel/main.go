@@ -242,6 +242,7 @@ func main() {
 			slog.Error("pairing_listener_off", "error", err)
 		} else {
 			servePairing(ctx, stop, platform, ln, pairingTLS)
+			platform.PairingListening()
 		}
 	}
 	slog.Info("carrel_started", "build", carrel.Build())
@@ -267,7 +268,7 @@ func servePairing(ctx context.Context, stop context.CancelFunc, platform *carrel
 		_ = pairing.Close()
 	}()
 	go func() {
-		if err := pairing.Serve(tls.NewListener(carrel.LimitListener(ln, carrel.PairingConnections), cfg)); err != nil && err != http.ErrServerClosed {
+		if err := pairing.Serve(tls.NewListener(carrel.LimitListener(ln, carrel.PairingConnections, carrel.PairingPerSource), cfg)); err != nil && err != http.ErrServerClosed {
 			slog.Error("pairing_listener_failed", "error", err)
 			stop()
 		}
