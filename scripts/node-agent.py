@@ -914,6 +914,46 @@ def vpn_clients(state):
     return out
 
 
+# Private sites (issue #1109, PLAN 8.4): one WireGuard interface on the exit node
+# with one peer per private site, each allowed its own /24 (10.<site>.<tenant>.0/24)
+# and nothing else. No IPv6 for private sites.
+SITE_DEV = "wg-sites"
+SITE_PORT = 31300
+
+
+def site_peers(state):
+    """The checked private-site peers: [(site, public key, prefix)], sorted by site.
+    A bad key, a prefix that is not a /24 of 10.1 to 10.99, or an overlapping or
+    repeated prefix, key or site refuses the whole list."""
+    out, seen_keys, nets = [], set(), []
+    for p in state.get("site_peers", []):
+        site = integer(p["site"], 1, 99)
+        key = str(p["public_key"])
+        if not WG_KEY.fullmatch(key):
+            raise ValueError("invalid private site public key")
+        try:
+            net = ipaddress.IPv4Network(str(p["prefix"]))
+        except ValueError:
+            raise ValueError("invalid private site prefix") from None
+        if net.prefixlen != 24 or net.network_address.packed[1] != site or not 1 <= net.network_address.packed[2] <= 254:
+            raise ValueError("private site prefix is not a /24 of its own range")
+        if key in seen_keys or any(net.overlaps(o) or s == site for s, o in nets):
+            raise ValueError("private site repeats or overlaps another")
+        seen_keys.add(key)
+        nets.append((site, net))
+        out.append((site, key, str(net)))
+    return sorted(out)
+
+
+def site_wg_conf(state, private_key):
+    """The exit node's WireGuard config for the private sites. Pure: no file or
+    command is touched; the caller holds the private key."""
+    conf = f"[Interface]\nListenPort = {SITE_PORT}\nPrivateKey = {private_key}\n"
+    for site, key, prefix in site_peers(state):
+        conf += f"\n# site {site}\n[Peer]\nPublicKey = {key}\nAllowedIPs = {prefix}\n"
+    return conf
+
+
 def vpn_nft(tenants):
     """A client reaches its own tenant's network and nothing else: not another
     tenant, not the infra or fetch network, not the node, not the internet.
