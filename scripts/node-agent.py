@@ -990,51 +990,56 @@ SITE_JUMP = "10.200.0.4"  # the platform SSH jump host (CT 102)
 
 def site_nft(sites):
     """The nft table for the private-site star (PLAN 8.4). A private site is
-    untrusted: its owner has root. Through wg-sNN it reaches the owner's own lab
+    untrusted: its owner has root. Every site shares SITE_DEV, one WireGuard
+    peer each, so a rule names the site by its /24 (10.<octet>.<tenant>.0/24,
+    which AllowedIPs pins to that peer). A site reaches its owner's own lab
     10.200.N.0/24 (only when network_access is "tenant"), the jump host and the
-    DNAT targets an admin approved. Everything else is dropped: infrastructure
-    (10.200.0.0/24), management, the control plane, every other tenant and site.
-    Any wg-s* interface drops by default, and the table loads before an
-    interface is up (as in vpn_apply). No IPv6.
+    DNAT targets an admin approved, which are tenant lab addresses only.
+    Everything else is dropped: infrastructure (10.200.0.0/24), management, VPN
+    clients, service egress, the control plane, every other tenant and site.
+    SITE_DEV drops by default, IPv6 included (table inet), and the table loads
+    before the interface is up (as in vpn_apply).
 
     sites: [{"octet": O (1-99), "tenant_n": owner's serial, "network_access":
     "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}]}]. Pure: no I/O."""
-    ingress, egress = [], []
+    ingress, egress, seen = [], [], set()
+    dev = SITE_DEV
+    lab_range, infra = ipaddress.IPv4Network("10.200.0.0/16"), ipaddress.IPv4Network("10.200.0.0/24")
     for site in sorted(sites, key=lambda s: s["octet"]):
         o = integer(site["octet"], 1, 99)
         if o == 10:
             raise ValueError("private site octet 10 is the old host's range")
+        if o in seen:
+            raise ValueError("private site repeats another")
+        seen.add(o)
         n = integer(site["tenant_n"], 1, 254)
-        dev, own, lab = f"wg-s{o:02d}", f"10.{o}.{n}.0/24", f"10.200.{n}.0/24"
+        own, lab = f"10.{o}.{n}.0/24", f"10.200.{n}.0/24"
         # The node's own gateway address is in the tenant /24 too: never for a site.
-        ingress.append(f'iifname "{dev}" ip saddr != {own} counter drop')
-        ingress.append(f'iifname "{dev}" ip daddr 10.200.{n}.1 counter drop')
-        ingress.append(f'iifname "{dev}" ip daddr {SITE_JUMP} tcp dport 22 accept')
+        ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr 10.200.{n}.1 counter drop')
+        ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {SITE_JUMP} tcp dport 22 accept')
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} accept')
         if site.get("network_access", "tenant") == "tenant":
-            ingress.append(f'iifname "{dev}" ip daddr {lab} accept')
+            ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab} accept')
             egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
         for t in site.get("dnat", []):
             ip = ipaddress.IPv4Address(t["ip"])
-            if ip in ipaddress.IPv4Network("10.200.0.0/24"):
-                raise ValueError("a site's DNAT target is never infrastructure")
+            if ip not in lab_range or ip in infra or int(ip) % 256 in (0, 1, 255):
+                raise ValueError("a site's DNAT target is a tenant lab address only")
             if t["proto"] not in ("tcp", "udp"):
                 raise ValueError("invalid DNAT protocol")
             port = integer(t["port"], 1, 65535)
-            ingress.append(f'iifname "{dev}" ip daddr {ip} {t["proto"]} dport {port} accept')
+            ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
             egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} accept')
-    return f"""add table ip carrel_site
-flush table ip carrel_site
-table ip carrel_site {{
+    return f"""add table inet carrel_site
+flush table inet carrel_site
+table inet carrel_site {{
  chain prerouting {{
   type filter hook prerouting priority -150; policy accept;
-{chr(10).join("  " + r for r in ingress)}
-  iifname "wg-s*" counter drop
+{"".join("  " + r + chr(10) for r in ingress)}  iifname "{dev}" counter drop
  }}
  chain forward {{
   type filter hook forward priority -25; policy accept;
-{chr(10).join("  " + r for r in egress)}
-  oifname "wg-s*" counter drop
+{"".join("  " + r + chr(10) for r in egress)}  oifname "{dev}" counter drop
  }}
 }}
 """

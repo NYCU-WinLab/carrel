@@ -1,24 +1,22 @@
-add table ip carrel_site
-flush table ip carrel_site
-table ip carrel_site {
+add table inet carrel_site
+flush table inet carrel_site
+table inet carrel_site {
  chain prerouting {
   type filter hook prerouting priority -150; policy accept;
-  iifname "wg-s11" ip saddr != 10.11.3.0/24 counter drop
-  iifname "wg-s11" ip daddr 10.200.3.1 counter drop
-  iifname "wg-s11" ip daddr 10.200.0.4 tcp dport 22 accept
-  iifname "wg-s11" ip daddr 10.200.3.0/24 accept
-  iifname "wg-s11" ip daddr 10.200.3.20 tcp dport 8080 accept
-  iifname "wg-s12" ip saddr != 10.12.4.0/24 counter drop
-  iifname "wg-s12" ip daddr 10.200.4.1 counter drop
-  iifname "wg-s12" ip daddr 10.200.0.4 tcp dport 22 accept
-  iifname "wg-s*" counter drop
+  iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.3.1 counter drop
+  iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.0.4 tcp dport 22 accept
+  iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.3.0/24 accept
+  iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.3.20 tcp dport 8080 accept
+  iifname "wg-sites" ip saddr 10.12.4.0/24 ip daddr 10.200.4.1 counter drop
+  iifname "wg-sites" ip saddr 10.12.4.0/24 ip daddr 10.200.0.4 tcp dport 22 accept
+  iifname "wg-sites" counter drop
  }
  chain forward {
   type filter hook forward priority -25; policy accept;
-  oifname "wg-s11" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 accept
-  oifname "wg-s11" ip saddr 10.200.3.0/24 ip daddr 10.11.3.0/24 accept
-  oifname "wg-s11" ip saddr 10.200.3.20 tcp sport 8080 ip daddr 10.11.3.0/24 accept
-  oifname "wg-s12" ip saddr 10.200.0.4 ip daddr 10.12.4.0/24 accept
-  oifname "wg-s*" counter drop
+  oifname "wg-sites" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 accept
+  oifname "wg-sites" ip saddr 10.200.3.0/24 ip daddr 10.11.3.0/24 accept
+  oifname "wg-sites" ip saddr 10.200.3.20 tcp sport 8080 ip daddr 10.11.3.0/24 accept
+  oifname "wg-sites" ip saddr 10.200.0.4 ip daddr 10.12.4.0/24 accept
+  oifname "wg-sites" counter drop
  }
 }

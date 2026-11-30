@@ -3018,9 +3018,27 @@ def test_site_nft_restricted_has_no_owner_lab_rule():
     rules = module.site_nft(SITE_STAR)
     assert "10.200.3.0/24 accept" in rules
     assert "10.200.4.0/24" not in rules
-    # A site with no sites at all still drops every wg-s* interface.
+    # With no sites at all the site interface still drops everything.
     empty = module.site_nft([])
-    assert 'iifname "wg-s*" counter drop' in empty and 'oifname "wg-s*" counter drop' in empty
+    assert 'iifname "wg-sites" counter drop' in empty and 'oifname "wg-sites" counter drop' in empty
+
+
+def test_site_nft_matches_the_single_site_interface():
+    # #1128 puts every site on SITE_DEV with one peer each: every rule names
+    # that interface and the site's own /24, never a per-site wg-sNN.
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    assert "table inet carrel_site" in rules
+    assert "wg-s1" not in rules and "wg-s*" not in rules
+    for line in rules.splitlines():
+        if line.strip().endswith("accept") and "hook" not in line:
+            assert f'"{module.SITE_DEV}"' in line
+            assert "10.11.3.0/24" in line or "10.12.4.0/24" in line
+    # Each chain ends in a drop for the site interface.
+    assert f'  iifname "{module.SITE_DEV}" counter drop\n }}\n chain forward' in rules
+    assert rules.endswith(f'  oifname "{module.SITE_DEV}" counter drop\n }}\n}}\n')
+    # The gateway drop comes before the site's lab accept.
+    assert rules.index("ip daddr 10.200.3.1 counter drop") < rules.index("ip daddr 10.200.3.0/24 accept")
 
 
 def test_site_nft_never_accepts_infra_management_or_control_plane():
@@ -3030,10 +3048,13 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
         if line.strip().endswith("accept"):
             assert "10.200.0.0/24" not in line and "10.200.0.2" not in line and "10.200.0.3" not in line
             assert "10.201." not in line and "10.251." not in line
-    assert "ip saddr != 10.11.3.0/24 counter drop" in rules
-    assert rules.index("saddr != 10.11.3.0/24") < rules.index('wg-s11" ip daddr 10.200.3.0/24 accept')
     for bad in (
         {"dnat": [{"ip": "10.200.0.3", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.201.3.2", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.251.3.2", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.12.4.2", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "192.168.1.10", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.200.3.1", "proto": "tcp", "port": 80}]},
         {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
         {"octet": 10},
         {"octet": 100},
@@ -3041,6 +3062,8 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
     ):
         with pytest.raises(ValueError):
             module.site_nft([dict(SITE_STAR[0], **bad)])
+    with pytest.raises(ValueError):
+        module.site_nft([SITE_STAR[0], dict(SITE_STAR[1], octet=11)])
 
 
 SITE_KEY_A = "A" * 43 + "="
