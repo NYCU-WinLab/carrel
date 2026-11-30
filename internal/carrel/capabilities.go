@@ -65,6 +65,10 @@ const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare
 func (p *Platform) sites() []D {
 	list := []D{}
 	for _, s := range p.Sites() {
+		// A private site is its owner's to see (#1098).
+		if s.private() {
+			continue
+		}
 		out := D{}
 		for _, f := range features {
 			if reason := f.check(p, s); reason != "" {

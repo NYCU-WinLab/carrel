@@ -20,21 +20,32 @@ type site struct {
 	NoGateway     bool
 	ServiceHosts  []ServiceHostConfig
 	IPv6Prefix    string
+	// ID, OwnerN, Octet and State describe a paired private site
+	// (paired_site.go); a lab site from config.json has OwnerN 0.
+	ID     int
+	OwnerN int
+	Octet  int
+	State  string
 }
 
+// private is whether a member owns the site (PLAN 8.4).
+func (s site) private() bool { return s.OwnerN != 0 }
+
 // Sites lists the sites the control plane manages: the config's sites, or
-// the one its flat keys describe.
+// the one its flat keys describe, then the paired private sites. The home
+// site is always a lab site.
 func (p *Platform) Sites() []site {
 	c := p.Config
+	lab := []site{}
 	if len(c.Sites) == 0 {
-		return []site{{Name: or(c.Site, unnamedSite), PublicAddress: c.PublicAddress, Nodes: c.Nodes,
-			Fetch: c.Fetch, NoGateway: c.NoGateway, ServiceHosts: c.ServiceHosts, IPv6Prefix: c.IPv6Prefix}}
+		lab = append(lab, site{Name: or(c.Site, unnamedSite), PublicAddress: c.PublicAddress, Nodes: c.Nodes,
+			Fetch: c.Fetch, NoGateway: c.NoGateway, ServiceHosts: c.ServiceHosts, IPv6Prefix: c.IPv6Prefix})
 	}
-	out := []site{}
 	for _, s := range c.Sites {
-		out = append(out, site(s))
+		lab = append(lab, site{Name: s.Name, PublicAddress: s.PublicAddress, Nodes: s.Nodes, Fetch: s.Fetch,
+			NoGateway: s.NoGateway, ServiceHosts: s.ServiceHosts, IPv6Prefix: s.IPv6Prefix})
 	}
-	return out
+	return withPairedSites(lab, p.pairedList())
 }
 
 // home is the first site: what serves a request that does not name a site
@@ -130,9 +141,18 @@ func (c Config) HomeSite() string { return (&Platform{Config: c}).home().Name }
 // had a site reads as home (#1037).
 func recordSite(o pluginObject, home string) string { return or(o.Site, home) }
 
-// usableSites are the sites tenant t may place machines on: every site,
-// until sites have access rules (#217).
-func (e *Execution) usableSites(D) []site { return e.P.Sites() }
+// usableSites are the sites tenant t may place machines on: every lab site,
+// until sites have access rules (#217). A private site is left out until
+// placement there checks its owner (#1098).
+func (e *Execution) usableSites(D) []site {
+	out := []site{}
+	for _, s := range e.P.Sites() {
+		if !s.private() {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // siteFor is the site a call that places machines uses (PLAN 8.4): the one
 // it names, or the only one the tenant can use. Naming none while the

@@ -47,6 +47,10 @@ func validateKeys(keys any) {
 }
 
 type Platform struct {
+	// paired is the paired sites as last loaded from the store
+	// (loadPairedSites). Sites reads it, never the store: the store has one
+	// connection, so a read inside a write transaction would wait forever.
+	paired atomic.Pointer[[]pairedSite]
 	// lastAlumni is when the maintenance pass last asked Keycloak about
 	// tenants (alumni.go). The writer lock guards it.
 	lastAlumni time.Time
@@ -177,6 +181,7 @@ func NewPlatform(s *Store, b Backend, c Config) *Platform {
 	publicHost = or(c.PublicHost, "carrel."+specialZone)
 	p.Operations = NewOperations(p)
 	p.Hub = NewAgentHub()
+	p.loadPairedSites()
 	p.gateway = newGatewaySender(func(g gatewaySync) error {
 		if problem := attempt(func() { p.execution(p.ctx).sendGatewaySync(g) }); problem != nil {
 			return errors.New(describe(problem))
