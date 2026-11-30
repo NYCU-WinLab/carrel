@@ -100,7 +100,7 @@ func (e *Execution) maintenanceReconciles() bool {
 	}
 	// The revision sent, or while a send is unacknowledged the one the node
 	// acknowledged before it (#806).
-	sent := obj(e.S.SiteGet("reconcile", "sent"))
+	sent := obj(e.S.SiteGet("reconcile", e.P.reconcileKey(e.P.home())))
 	if held == nil || held == "" || str(held) == str(sent["revision"]) || (sent["previous"] != nil && str(held) == str(sent["previous"])) {
 		return true
 	}

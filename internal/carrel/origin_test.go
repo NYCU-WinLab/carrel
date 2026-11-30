@@ -486,3 +486,50 @@ func TestReconcileGateAcceptsTheAcknowledgedAndThePendingRevision(t *testing.T) 
 		t.Fatal("an acknowledged reconcile kept the previous revision: " + string(encoded(sent())))
 	}
 }
+
+// Each site keeps its own sent revision, previous revision and first node
+// (#1118): a failed send to one site leaves the other site's record alone.
+func TestReconcileTracksEachSiteApart(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	firsts := map[string]string{}
+	for _, s := range p.Sites() {
+		firsts[s.Name] = s.first().Target
+	}
+	if firsts["b09"] == firsts["gpu"] {
+		t.Fatal("the sites share a first node")
+	}
+	sentTo := map[string]D{}
+	gpuDown := false
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			if target == firsts["gpu"] && gpuDown {
+				return nil, errors.New("connection refused")
+			}
+			if r["first"] != false {
+				sentTo[target] = r
+			}
+		}
+		return D{}, nil
+	}
+	e.Reconcile()
+	if len(sentTo) != 2 || sentTo[firsts["b09"]] == nil || sentTo[firsts["gpu"]] == nil {
+		t.Fatalf("each site's first node must get the state: %v", sentTo)
+	}
+	home, gpu := obj(p.Store.SiteGet("reconcile", "sent")), obj(p.Store.SiteGet("reconcile", "sent:gpu"))
+	if home["revision"] == nil || home["revision"] != gpu["revision"] || home["previous"] != nil || gpu["previous"] != nil {
+		t.Fatalf("both sites must hold the acknowledged revision: %v %v", home, gpu)
+	}
+	acknowledged := home["revision"]
+	p.Config.Sites[0].Fetch = true
+	gpuDown = true
+	attempt(func() { e.Reconcile() })
+	home, gpu = obj(p.Store.SiteGet("reconcile", "sent")), obj(p.Store.SiteGet("reconcile", "sent:gpu"))
+	if home["revision"] == acknowledged || home["previous"] != nil {
+		t.Fatalf("the healthy site must move to the new revision: %v", home)
+	}
+	if gpu["previous"] != acknowledged || gpu["revision"] == acknowledged {
+		t.Fatalf("the failed site must keep its acknowledged revision as previous: %v", gpu)
+	}
+}
