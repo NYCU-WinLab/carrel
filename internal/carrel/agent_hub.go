@@ -400,13 +400,40 @@ type RoutedBackend struct {
 	SSH Backend
 	Hub *AgentHub
 	// Agents maps a node's SSH target to its name, for nodes whose
-	// transport is agent.
+	// transport is agent. Nodes, when set, replaces it: the routes are read
+	// on every call, so a stored site that is activated or revoked moves
+	// its targets without a restart (#1133).
 	Agents map[string]string
+	Nodes  func() []NodeConfig
+	// Stored reports a target that belongs to a stored site in any state.
+	// Such a target never falls back to SSH: a site that is not active has
+	// no route at all.
+	Stored func(target string) bool
 }
 
+// agent is the node that serves target through the hub, if any.
+func (b *RoutedBackend) agent(target string) (string, bool) {
+	if b.Nodes == nil {
+		node, ok := b.Agents[target]
+		return node, ok
+	}
+	for _, n := range b.Nodes() {
+		if n.Target == target && n.Transport == "agent" {
+			return n.Name, true
+		}
+	}
+	return "", false
+}
+
+// errSiteNotActive refuses a call to a stored site that is not active.
+var errSiteNotActive = errors.New("the site of this node is not active")
+
 func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any, error) {
-	if node, ok := b.Agents[target]; ok {
+	if node, ok := b.agent(target); ok {
 		return b.Hub.Call(ctx, request, node, target)
+	}
+	if b.Stored != nil && b.Stored(target) {
+		return nil, errSiteNotActive
 	}
 	return b.SSH.Call(ctx, request, target)
 }
@@ -414,8 +441,12 @@ func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any
 // Stream opens a console through the node's agent when it can stream, and
 // over SSH otherwise: an agent from before streams, or a node on SSH.
 func (b *RoutedBackend) Stream(ctx context.Context, request D, target string) (io.ReadWriteCloser, error) {
-	if node, ok := b.Agents[target]; ok && b.Hub.Capable(node, "stream", time.Now()) {
+	node, ok := b.agent(target)
+	if ok && b.Hub.Capable(node, "stream", time.Now()) {
 		return b.Hub.Stream(ctx, request, node)
+	}
+	if !ok && b.Stored != nil && b.Stored(target) {
+		return nil, errSiteNotActive
 	}
 	s, ok := b.SSH.(Streamer)
 	if !ok {

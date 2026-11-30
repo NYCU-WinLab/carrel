@@ -238,23 +238,35 @@ func (p *Platform) onAgent(name string) bool {
 
 // UseAgents sends calls for nodes on the agent transport through the hub.
 // Only the serving process calls it, before Start: a one-shot run such as
-// -backup has no agent listener, so its calls stay on SSH (#606).
+// -backup has no agent listener, so its calls stay on SSH (#606). The routes
+// follow the sites as they are now, so a stored site activated or revoked
+// after start moves its nodes at once (#1133).
 func (p *Platform) UseAgents() {
-	p.Backend = agentBackend(p.Backend, p.Hub, p.nodeConfigs())
+	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.nodeConfigs, Stored: p.storedTarget}
 }
 
-// agentBackend wraps b so nodes on the agent transport go through the hub.
-func agentBackend(b Backend, hub *AgentHub, nodes []NodeConfig) Backend {
-	agents := map[string]string{}
-	for _, n := range nodes {
-		if n.Transport == "agent" {
-			agents[n.Target] = n.Name
+// storedTarget reports whether target is a node of a stored site, in any
+// state, and of no config site: a stored row that clashes with a config node
+// is left out of the sites (#1127) and must not take that node's route away.
+func (p *Platform) storedTarget(target string) bool {
+	if p.Store == nil {
+		return false
+	}
+	for _, s := range p.configSites() {
+		for _, n := range s.Nodes {
+			if n.Target == target {
+				return false
+			}
 		}
 	}
-	if len(agents) == 0 {
-		return b
+	for _, s := range p.Store.pairedSites() {
+		for _, n := range s.Nodes {
+			if n.Target == target {
+				return true
+			}
+		}
 	}
-	return &RoutedBackend{SSH: b, Hub: hub, Agents: agents}
+	return false
 }
 
 // sweepAgents fails the jobs of agents that went silent, until ctx ends.

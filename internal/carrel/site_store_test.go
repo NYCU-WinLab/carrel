@@ -1,9 +1,12 @@
 package carrel
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func pairedFixture(t *testing.T) (*Platform, *Store, int) {
@@ -177,5 +180,92 @@ func TestPairedSiteIdsAreNotReused(t *testing.T) {
 	b, _ := s.PairedSiteAdd("private", tn, "b", "10.2", nil)
 	if b <= a {
 		t.Fatal(a, b)
+	}
+}
+
+type countingBackend struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (b *countingBackend) Call(_ context.Context, _ D, target string) (any, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, target)
+	return D{}, nil
+}
+
+// Activating or revoking a stored site moves its targets without a
+// restart: pending and revoked have no route and never fall back to SSH,
+// active goes through the hub (#1133).
+func TestAgentRoutesFollowStoredSites(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	p.Hub = NewAgentHub()
+	ssh := &countingBackend{}
+	p.Backend = ssh
+	p.UseAgents()
+	routed := p.Backend.(*RoutedBackend)
+	id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "gpu-pve1", Transport: "agent"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(target string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := p.Backend.Call(ctx, D{"op": "status"}, target)
+		return err
+	}
+	if err := call("gpu-pve1"); err != errSiteNotActive {
+		t.Fatalf("pending: %v", err)
+	}
+	if err := s.PairedSiteState(id, siteActive); err != nil {
+		t.Fatal(err)
+	}
+	if node, ok := routed.agent("gpu-pve1"); !ok || node != "s1-pve1" {
+		t.Fatalf("active: %q %v", node, ok)
+	}
+	_ = call("gpu-pve1") // no agent polls here: the hub times out
+	if err := s.PairedSiteState(id, siteRevoked); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := routed.agent("gpu-pve1"); ok {
+		t.Fatal("a revoked site keeps its route")
+	}
+	if err := call("gpu-pve1"); err != errSiteNotActive {
+		t.Fatalf("revoked: %v", err)
+	}
+	if _, err := routed.Stream(context.Background(), D{}, "gpu-pve1"); err != errSiteNotActive {
+		t.Fatalf("revoked stream: %v", err)
+	}
+	// Config nodes keep their routes; other targets stay on SSH.
+	if node, ok := routed.agent("x"); !ok || node != "pve1" {
+		t.Fatal("the config node lost its route")
+	}
+	if err := call("gateway"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ssh.calls) != 1 || ssh.calls[0] != "gateway" {
+		t.Fatalf("SSH calls %v", ssh.calls)
+	}
+}
+
+// A stored row whose target clashes with a config node never takes that
+// node's route away.
+func TestAStoredClashDoesNotBlockAConfigNode(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	p.Config.Nodes = append(p.Config.Nodes, NodeConfig{Name: "pve2", Target: "ssh-pve2"})
+	p.Hub = NewAgentHub()
+	ssh := &countingBackend{}
+	p.Backend = ssh
+	p.UseAgents()
+	// PairedSiteAdd refuses the clash; a row written before that check
+	// must still not block the config node.
+	s.Exec(`INSERT INTO paired_sites(kind,tenant,state,name,prefix,nodes) VALUES('lab',?,'active','old','','[{"name":"pve9","target":"ssh-pve2"}]')`, tn)
+	s.reloadPairedSites()
+	if _, err := p.Backend.Call(context.Background(), D{}, "ssh-pve2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(ssh.calls) != 1 {
+		t.Fatalf("SSH calls %v", ssh.calls)
 	}
 }
