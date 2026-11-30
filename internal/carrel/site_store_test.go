@@ -140,6 +140,10 @@ func TestPairedSiteAddRefusesBadRows(t *testing.T) {
 			t.Fatal("accepted", c)
 		}
 	}
+	// A private node's target is dropped, so 2 private nodes may name one.
+	if _, err := s.PairedSiteAdd(siteKindPrivate, tn, "carol", "", []NodeConfig{{Name: "pve1", Target: "z"}, {Name: "pve2", Target: "z"}}); err != nil {
+		t.Fatal(err)
+	}
 	for _, nodes := range [][]NodeConfig{{{Name: "pve1", Target: "a"}, {Name: "pve1", Target: "b"}}, {{Name: "pve1", Target: "z"}, {Name: "pve2", Target: "z"}},
 		{{Name: "pve1", Target: "-oProxyCommand=x"}}, {{Name: "pve1", Target: "carrel-gateway", Transport: "agent"}}, {{Name: "pve1", Target: "y", Transport: "telnet"}}} {
 		if _, err := s.PairedSiteAdd(siteKindLab, tn, "twice", "", nodes); err == nil {

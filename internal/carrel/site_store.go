@@ -87,6 +87,11 @@ func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, node
 	}
 	stored, seen := []NodeConfig{}, map[string]bool{}
 	for _, n := range nodes {
+		// A private node's target is ignored (storedSites), so only a lab
+		// node's counts.
+		if kind == siteKindPrivate {
+			n.Target = ""
+		}
 		if seen["n:"+n.Name] || (n.Target != "" && seen["t:"+n.Target]) {
 			return 0, fmt.Errorf("site %s names node %q or target %q twice", name, n.Name, n.Target)
 		}
@@ -178,7 +183,7 @@ func (p *Platform) storedSites() []site {
 	slices.SortStableFunc(rows, func(a, b site) int { return boolOrder(a.State != siteActive, b.State != siteActive) })
 	out := []site{}
 	for _, v := range rows {
-		clash := names[v.Name] || v.Owner <= 0 || !sitePattern.MatchString(v.Name) || len(v.Nodes) == 0
+		clash := names[v.Name] || v.ID <= 0 || v.Owner <= 0 || !sitePattern.MatchString(v.Name) || len(v.Nodes) == 0
 		built, seen := []NodeConfig{}, map[string]bool{}
 		for _, n := range v.Nodes {
 			name := pairedNodeName(v.ID, n.Name)
