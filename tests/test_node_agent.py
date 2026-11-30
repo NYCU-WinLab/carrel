@@ -3033,8 +3033,7 @@ def test_site_nft_matches_the_single_site_interface():
     for line in rules.splitlines():
         if line.strip().endswith("accept") and "hook" not in line:
             assert f'"{module.SITE_DEV}"' in line
-            if "ct state" not in line:
-                assert "10.11.3.0/24" in line or "10.12.4.0/24" in line
+            assert "10.11.3.0/24" in line or "10.12.4.0/24" in line
     # Each chain ends in a drop for the site interface.
     assert f'  iifname "{module.SITE_DEV}" counter drop\n }}\n chain forward' in rules
     assert rules.endswith(f'  oifname "{module.SITE_DEV}" counter drop\n }}\n}}\n')
@@ -3042,21 +3041,29 @@ def test_site_nft_matches_the_single_site_interface():
     assert rules.index("ip daddr 10.200.3.1 counter drop") < rules.index("ip daddr 10.200.3.0/24 accept")
 
 
-def test_site_nft_is_stateful():
-    # Replies pass both ways, so SSH from the jump host into a site and the
-    # replies to a site's own connections come back; only new flows are listed.
+def test_site_nft_scopes_every_reply_to_its_flow():
+    # No blanket established or related accept: each reply rule names the
+    # flow's addresses and port, so a forged ICMP error or a reply to a flow
+    # that never crossed the site interface matches nothing, and a grant that
+    # goes away takes its replies with it.
     module = load("node-agent.py")
     rules = module.site_nft(SITE_STAR)
     dev = module.SITE_DEV
-    for chain, side in (("prerouting", "iifname"), ("forward", "oifname")):
-        body = rules.split(f"chain {chain}")[1].split("}")[0].splitlines()[2:]
-        assert body[0].strip() == f'{side} "{dev}" ct state invalid counter drop'
-        assert body[1].strip() == f'{side} "{dev}" ct state established,related accept'
-    # Into a site: SSH from the jump host only, never any port.
+    assert "related" not in rules and "ct state established" not in rules
+    for line in rules.splitlines():
+        if "ct direction reply" in line:
+            assert "ip saddr 10." in line and "ip daddr 10." in line and "sport" in line
+    # SSH from the jump host into a site, and its replies.
     assert f'oifname "{dev}" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 tcp dport 22 accept' in rules
+    assert (
+        f'iifname "{dev}" ip saddr 10.11.3.0/24 tcp sport 22 ip daddr 10.200.0.4 ct direction reply accept'
+        in rules
+    )
+    # Never any other port from the jump host.
     assert f'oifname "{dev}" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 accept' not in rules
-    # No stateless reply rule is left.
-    assert "sport" not in rules
+    # A DNAT grant that is withdrawn leaves no reply rule behind.
+    withdrawn = module.site_nft([dict(SITE_STAR[0], dnat=[]), SITE_STAR[1]])
+    assert "8080" not in withdrawn
 
 
 def test_site_nft_never_accepts_infra_management_or_control_plane():
@@ -3073,6 +3080,7 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
         {"dnat": [{"ip": "10.12.4.2", "proto": "tcp", "port": 80}]},
         {"dnat": [{"ip": "192.168.1.10", "proto": "tcp", "port": 80}]},
         {"dnat": [{"ip": "10.200.3.1", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.200.255.10", "proto": "tcp", "port": 443}]},
         {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
         {"octet": 10},
         {"octet": 100},

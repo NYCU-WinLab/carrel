@@ -4,21 +4,24 @@ table inet carrel_site {
  chain prerouting {
   type filter hook prerouting priority -150; policy accept;
   iifname "wg-sites" ct state invalid counter drop
-  iifname "wg-sites" ct state established,related accept
   iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.3.1 counter drop
   iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.0.4 tcp dport 22 accept
+  iifname "wg-sites" ip saddr 10.11.3.0/24 tcp sport 22 ip daddr 10.200.0.4 ct direction reply accept
   iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.3.0/24 accept
   iifname "wg-sites" ip saddr 10.11.3.0/24 ip daddr 10.200.3.20 tcp dport 8080 accept
   iifname "wg-sites" ip saddr 10.12.4.0/24 ip daddr 10.200.4.1 counter drop
   iifname "wg-sites" ip saddr 10.12.4.0/24 ip daddr 10.200.0.4 tcp dport 22 accept
+  iifname "wg-sites" ip saddr 10.12.4.0/24 tcp sport 22 ip daddr 10.200.0.4 ct direction reply accept
   iifname "wg-sites" counter drop
  }
  chain forward {
   type filter hook forward priority -25; policy accept;
   oifname "wg-sites" ct state invalid counter drop
-  oifname "wg-sites" ct state established,related accept
+  oifname "wg-sites" ip saddr 10.200.0.4 tcp sport 22 ip daddr 10.11.3.0/24 ct direction reply accept
   oifname "wg-sites" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 tcp dport 22 accept
   oifname "wg-sites" ip saddr 10.200.3.0/24 ip daddr 10.11.3.0/24 accept
+  oifname "wg-sites" ip saddr 10.200.3.20 tcp sport 8080 ip daddr 10.11.3.0/24 ct direction reply accept
+  oifname "wg-sites" ip saddr 10.200.0.4 tcp sport 22 ip daddr 10.12.4.0/24 ct direction reply accept
   oifname "wg-sites" ip saddr 10.200.0.4 ip daddr 10.12.4.0/24 tcp dport 22 accept
   oifname "wg-sites" counter drop
  }
