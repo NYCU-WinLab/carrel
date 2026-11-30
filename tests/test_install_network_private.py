@@ -29,9 +29,20 @@ def test_private_site_has_no_exit_nodes_public_or_entries():
     assert layout["protected"] == ["10.9.0.1/32", "10.9.0.2/32"]
 
 
-@pytest.mark.parametrize("extra", [{"exit_nodes": ["n1"]}, {"public": LAB["public"]}])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"exit_nodes": ["n1"]},
+        {"exit_nodes": []},
+        {"public": LAB["public"]},
+        {"public": {}},
+        {"public": None},
+        {"public_entries": [{"address": "203.0.113.5/32", "port": 443}]},
+        {"ipv6": {"prefix": "2001:db8::/48"}},
+    ],
+)
 def test_private_site_with_exit_nodes_or_public_is_refused(extra):
-    with pytest.raises(SystemExit, match="must not set exit_nodes or public"):
+    with pytest.raises(SystemExit, match="must not set exit_nodes, public, public_entries or ipv6"):
         mod.site_layout("n1", PRIVATE | extra)
 
 

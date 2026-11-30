@@ -63,8 +63,8 @@ exits = site.get("exit_nodes") or []
 private = site.get("private", False)
 if type(private) is not bool:
     sys.exit("private in the site file must be true or false")
-if private and (exits or site.get("public")):
-    sys.exit("a private site must not set exit_nodes or public")
+if private and any(k in site for k in ("exit_nodes", "public", "public_entries", "ipv6")):
+    sys.exit("a private site must not set exit_nodes, public, public_entries or ipv6")
 storage = storage or site.get("storage", "")
 if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,62}", storage):
     sys.exit("give --storage, or storage in the site file")
@@ -80,9 +80,9 @@ first_exit=${facts[0]} storage=${facts[1]} private=${facts[2]:-}
 type=$(pvesh get "/storage/$storage" --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("type",""))' || true)
 [[ $type == zfspool || $type == lvmthin ]] || die "guest storage $storage must be a ZFS pool (zfspool) or an LVM thin pool (lvmthin), not '${type:-missing}'"
 
-if [[ -n $private ]]; then
-	: # no CT 100 or CT 101, so no admin key
-elif [[ $node == "$first_exit" && ! -f /etc/pve/lxc/100.conf ]]; then
+# A private site has no CT 100 or CT 101, so no admin key; its other nodes
+# still join the founder's cluster.
+if [[ -z $private && $node == "$first_exit" && ! -f /etc/pve/lxc/100.conf ]]; then
 	[[ -n $admin_key && -f $admin_key ]] || die "the first exit node needs --admin-key <public key file> for CT 100 and CT 101"
 elif [[ $node != "$first_exit" && -z $join && ! -f /etc/pve/corosync.conf ]]; then
 	die "this host is not in a cluster: give --join <existing node>"
@@ -157,8 +157,10 @@ if [[ -n $prepared ]]; then
 fi
 
 echo "install.sh: $node is installed."
-if [[ -z $private && -n $join && $node != "$first_exit" ]]; then
-	echo "Next: on $first_exit, run scripts/bootstrap-platform.py --firewall so the infra firewalls admit $node."
+if [[ -n $join && $node != "$first_exit" ]]; then
+	if [[ -z $private ]]; then
+		echo "Next: on $first_exit, run scripts/bootstrap-platform.py --firewall so the infra firewalls admit $node."
+	fi
 	echo "Then on every other node, with the new site file, run scripts/install.sh --site <site file> again:"
 	echo "its carrel_tenant_host table drops VXLAN and BGP from any node it does not list, $node included."
 fi

@@ -143,4 +143,22 @@ def test_private_site_with_exit_nodes_is_refused(tmp_path):
         r = install(tmp_path, "n1")
     finally:
         SITE = saved
-    assert r.returncode != 0 and "must not set exit_nodes or public" in r.stderr
+    assert r.returncode != 0 and "must not set exit_nodes, public, public_entries or ipv6" in r.stderr
+
+
+def test_private_site_other_node_still_needs_join(tmp_path):
+    # The first listed node founds a private cluster; another node outside a
+    # cluster must still give --join, and a join still tells the operator to
+    # refresh the other nodes' carrel_tenant_host table.
+    global SITE
+    saved = SITE
+    SITE = {k: v for k, v in saved.items() if k != "exit_nodes"} | {"private": True}
+    try:
+        r = install(tmp_path, "n2")
+        joined = install(tmp_path, "n2", "--join", "n1")
+    finally:
+        SITE = saved
+    assert r.returncode != 0 and "--join" in r.stderr
+    assert joined.returncode == 0, joined.stderr
+    assert "run scripts/install.sh --site <site file> again" in joined.stdout
+    assert "bootstrap-platform.py --firewall" not in joined.stdout

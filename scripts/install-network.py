@@ -269,8 +269,10 @@ def site_layout(node, site):
         raise SystemExit("private in the site file must be true or false")
     if private:
         # A private site has no exit nodes and no public address (CT 100 and CT 101 are not installed).
-        if site.get("exit_nodes") or site.get("public"):
-            raise SystemExit("a private site must not set exit_nodes or public")
+        # Present at all, even empty: a private site file never names them.
+        # No IPv6 for private sites yet (PLAN 8.4, decided 2026-11-30).
+        if any(k in site for k in ("exit_nodes", "public", "public_entries", "ipv6")):
+            raise SystemExit("a private site must not set exit_nodes, public, public_entries or ipv6")
         exits, cidr = [], None
         protected = [a + "/32" for a in addresses.values()]
         entries = []
