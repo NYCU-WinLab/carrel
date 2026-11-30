@@ -4,7 +4,8 @@
 #
 #   1. the site file to /etc/carrel/site.json, and storage in node.json
 #   2. install-network.py
-#   3. on the site's first exit node: bootstrap-platform.py (CT 100, CT 101)
+#   3. on the site's first exit node: bootstrap-platform.py (CT 100, CT 101);
+#      a site file with "private": true has none, so this step is skipped
 #   4. with --prepared-dir: build-templates.py
 #
 # The first exit node:  install.sh --site sites/<site>/cluster.json --admin-key KEY.pub
@@ -59,20 +60,29 @@ names = [n["name"] for n in site.get("nodes", [])]
 if node not in names:
     sys.exit(f"{node} is not in the site file; add it under nodes first")
 exits = site.get("exit_nodes") or []
+private = site.get("private", False)
+if type(private) is not bool:
+    sys.exit("private in the site file must be true or false")
+if private and (exits or site.get("public")):
+    sys.exit("a private site must not set exit_nodes or public")
 storage = storage or site.get("storage", "")
 if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,62}", storage):
     sys.exit("give --storage, or storage in the site file")
-print(exits[0] if exits else "")
+# A private site has no exit node: its first node founds the cluster.
+print(exits[0] if exits else (names[0] if private else ""))
 print(storage)
+print("private" if private else "")
 PY
 ) || die "the site file does not fit this host"
-first_exit=${facts[0]} storage=${facts[1]}
+first_exit=${facts[0]} storage=${facts[1]} private=${facts[2]:-}
 
 # node-agent.py takes a ZFS pool or an LVM thin pool for guests (PLAN 8.2).
 type=$(pvesh get "/storage/$storage" --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("type",""))' || true)
 [[ $type == zfspool || $type == lvmthin ]] || die "guest storage $storage must be a ZFS pool (zfspool) or an LVM thin pool (lvmthin), not '${type:-missing}'"
 
-if [[ $node == "$first_exit" && ! -f /etc/pve/lxc/100.conf ]]; then
+if [[ -n $private ]]; then
+	: # no CT 100 or CT 101, so no admin key
+elif [[ $node == "$first_exit" && ! -f /etc/pve/lxc/100.conf ]]; then
 	[[ -n $admin_key && -f $admin_key ]] || die "the first exit node needs --admin-key <public key file> for CT 100 and CT 101"
 elif [[ $node != "$first_exit" && -z $join && ! -f /etc/pve/corosync.conf ]]; then
 	die "this host is not in a cluster: give --join <existing node>"
@@ -133,7 +143,7 @@ c["storage"] = sys.argv[1]
 p.write_text(json.dumps(c, indent=2) + "\n")' "$storage"
 
 run python3 "$here/install-network.py" --site /etc/carrel/site.json
-if [[ $node == "$first_exit" ]]; then
+if [[ -z $private && $node == "$first_exit" ]]; then
 	if [[ -n $admin_key ]]; then
 		run python3 "$here/bootstrap-platform.py" --admin-key "$admin_key"
 	else
@@ -147,11 +157,11 @@ if [[ -n $prepared ]]; then
 fi
 
 echo "install.sh: $node is installed."
-if [[ -n $join && $node != "$first_exit" ]]; then
+if [[ -z $private && -n $join && $node != "$first_exit" ]]; then
 	echo "Next: on $first_exit, run scripts/bootstrap-platform.py --firewall so the infra firewalls admit $node."
 	echo "Then on every other node, with the new site file, run scripts/install.sh --site <site file> again:"
 	echo "its carrel_tenant_host table drops VXLAN and BGP from any node it does not list, $node included."
 fi
-if [[ $node == "$first_exit" ]]; then
+if [[ -z $private && $node == "$first_exit" ]]; then
 	echo "Next: write CT 100's /etc/carrel/config.json, then run deploy-go.py --host root@$first_exit from a workstation."
 fi
