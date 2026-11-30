@@ -89,7 +89,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	dry := boolean(a["dry_run"])
 	e.awaitFreezePlugin(tool)
 	if !named("admin_tools", tool) {
-		e.P.requireFeature(tool)
+		e.P.requireFeature(tool, e.namedSite(tool, a)...)
 	}
 	switch tool {
 	case "catalog_get":
@@ -109,7 +109,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 			fail("forbidden", "winlab-admin membership required")
 		}
 		// After the admin check: a member learns nothing more here.
-		e.P.requireFeature(tool)
+		e.P.requireFeature(tool, e.namedSite(tool, a)...)
 		t := find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["tenant"] })
 		if tool == "request_approve" || tool == "request_reject" {
 			r := e.S.Get("requests", str(a["id"]))

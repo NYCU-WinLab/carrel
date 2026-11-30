@@ -75,7 +75,7 @@ var processStart = time.Now()
 // operation has a run already sent. It waits pluginWaitForNode at most. A run
 // already sent then fails backend_unavailable, which a retry resumes.
 func (e *Execution) awaitFreezePlugin(tool string) {
-	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.freezeProblem(e.P.home()) == "" {
+	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.anySiteFreezes() {
 		return
 	}
 	pending := pendingFreezeRun(e.Op, "freeze_run") || pendingFreezeRun(e.Op, "thaw_run")
@@ -106,9 +106,19 @@ func (p *Platform) anyAgentConnected() bool {
 	return false
 }
 
+// anySiteFreezes is whether some site can freeze machines now.
+func (p *Platform) anySiteFreezes() bool {
+	for _, s := range p.Sites() {
+		if p.freezeProblem(s) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // requireFreeze fails a freeze or a thaw on a site that cannot run one.
-func (e *Execution) requireFreeze() {
-	if problem := e.P.freezeProblem(e.P.home()); problem != "" {
+func (e *Execution) requireFreeze(s site) {
+	if problem := e.P.freezeProblem(s); problem != "" {
 		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": problem})
 	}
 }

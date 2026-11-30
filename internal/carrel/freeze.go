@@ -238,11 +238,11 @@ func (e *Execution) freezeCommitted(vmid any) bool {
 
 func (e *Execution) FreezeMachine(a, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
-	e.requireFreeze()
 	if f := e.frozenMachine(t, a["machine"]); f != nil && e.S.Get("machines", str(f["vmid"])) == nil {
 		fail("conflict", "The machine is already frozen", D{"recovery": "resolve_prerequisite"})
 	}
 	m := e.Machine(t, a["machine"])
+	e.requireFreeze(e.P.siteOf(m))
 	if a["confirm"] != m["name"] {
 		fail("invalid", "confirm must equal the machine name")
 	}
@@ -645,6 +645,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		fail("not_found", "No frozen machine of this name in this tenant")
 	}
+	e.P.requireAt("machine_freeze", e.P.frozenSite(f))
 	after := e.Quota(t, e.P.frozenSite(f).Name, thawDelta(f))
 	var node nodeRef
 	var admission D

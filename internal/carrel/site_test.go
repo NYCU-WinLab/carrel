@@ -384,3 +384,35 @@ func mustSite(p *Platform, name string) site {
 	}
 	return s
 }
+
+// A feature used on a machine's site is checked on that site (#1089): the
+// gate before the handler only needs some site to have it, and a call that
+// names a node is checked on that node's site.
+func TestFeaturesAreCheckedOnTheTargetSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	pluginPoll = time.Millisecond
+	for _, n := range []string{"carrel01", "carrel02"} {
+		p.Hub.Hello(n, "s", AgentProtocol, "test", []PluginInfo{freezePluginInfo()})
+		p.Hub.Heartbeat(n, "s", uint64(time.Now().UnixNano()), nil)
+	}
+	gpu := mustSite(p, "gpu")
+	if r := attempt(func() { p.requireFeature("machine_freeze") }); r != nil {
+		t.Fatalf("b09 freezes, so the gate passes: %v", r)
+	}
+	r := attempt(func() { p.requireAt("machine_freeze", gpu) })
+	if err := obj(failureResult(r)["error"]); err["code"] != "unsupported" || err["site"] != "gpu" {
+		t.Fatalf("gpu reports no freeze plugin: %v", failureResult(r))
+	}
+	if attempt(func() { p.requireAt("machine_freeze", p.home()) }) != nil {
+		t.Fatal("b09 freezes")
+	}
+	e := &Execution{P: p, S: p.Store, Ctx: context.Background()}
+	r = attempt(func() { p.requireFeature("node_drain", e.namedSite("node_drain", D{"node": "carrel03"})...) })
+	if err := obj(failureResult(r)["error"]); err["code"] != "unsupported" || err["site"] != "gpu" {
+		t.Fatalf("gpu has 1 node, so nothing can move off it: %v", failureResult(r))
+	}
+	if attempt(func() { p.requireFeature("node_drain", e.namedSite("node_drain", D{"node": "carrel01"})...) }) != nil {
+		t.Fatal("b09 has 2 nodes")
+	}
+}

@@ -210,3 +210,17 @@ func (p *Platform) savedSite(name string) site {
 	fail("conflict", "Site "+name+" is no longer configured", D{"site": name})
 	return site{}
 }
+
+// namedSite is the site of the node node_drain acts on; none for any other
+// tool, whose handler checks the site it acts on (a migrate's node is its
+// target, not where the machine is).
+func (e *Execution) namedSite(tool string, a D) []site {
+	if name := str(a["node"]); name != "" && tool == "node_drain" {
+		for _, s := range e.P.Sites() {
+			if s.has(name) {
+				return []site{s}
+			}
+		}
+	}
+	return nil
+}

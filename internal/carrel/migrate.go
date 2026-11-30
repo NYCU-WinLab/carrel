@@ -50,6 +50,7 @@ func (e *Execution) PlanMigration(a D) D {
 		fail("not_found", "Tenant not found")
 	}
 	m := e.Machine(t, a["machine"])
+	e.P.requireAt("machine_migrate", e.P.siteOf(m))
 	from := e.P.nodeOf(m)
 	if a["from"] != nil && from.Name != str(a["from"]) && obj(obj(e.Op)["migration"])["to"] == nil {
 		// A drain's move for a machine that already left that node.

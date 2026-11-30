@@ -8,6 +8,10 @@ type feature struct {
 	name  string
 	tools []string
 	check func(p *Platform, s site) string
+	// onMachine is a feature used on the site of the machine a call names:
+	// the tool's handler checks that site (requireAt), and the gate before
+	// it only needs some site to have the feature.
+	onMachine bool
 }
 
 // features are decided from the configuration and the plugins the nodes
@@ -15,23 +19,23 @@ type feature struct {
 var features = []feature{
 	// Guest storage is a ZFS pool or an LVM thin pool (node-agent.py), and
 	// both take snapshots, so every site has it.
-	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform, site) string { return "" }},
+	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform, site) string { return "" }, true},
 	// Freezing runs in the freeze plugin (#720): its Probe says why a node
 	// cannot, such as no backup storage or a token that lacks a privilege.
-	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform, s site) string { return p.freezeProblem(s) }},
+	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform, s site) string { return p.freezeProblem(s) }, true},
 	// node_undrain stays open: it undoes a drain made when there were more nodes.
 	{"machine_migrate", []string{"machine_migrate", "node_drain"}, func(p *Platform, s site) string {
 		if len(s.Nodes) < 2 {
 			return "The site has one node, so there is nowhere to move a machine"
 		}
 		return ""
-	}},
+	}, true},
 	{"image_import", []string{"image_import", "iso_import"}, func(p *Platform, s site) string {
 		if !s.Fetch {
 			return "The site has no image fetcher (fetch)"
 		}
 		return ""
-	}},
+	}, false},
 	// Every published name is served by the HTTPS gateway, a name in an
 	// added zone too. Listing and removing stay open.
 	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform, s site) string {
@@ -39,7 +43,7 @@ var features = []feature{
 			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
 		}
 		return ""
-	}},
+	}, false},
 	// No tool is closed by this one: a name in a zone an admin added
 	// (zone_add) needs no site zone, and a name that does fails where it
 	// is refused where it is planned (requireSiteNames).
@@ -48,13 +52,13 @@ var features = []feature{
 			return noDNSProvider
 		}
 		return ""
-	}},
+	}, false},
 	{"services", []string{"service_deploy"}, func(p *Platform, s site) string {
 		if len(s.ServiceHosts) == 0 {
 			return "The site has no service host (service_hosts)"
 		}
 		return ""
-	}},
+	}, false},
 }
 
 // noDNSProvider is why a site cannot publish names under its own domain.
@@ -85,11 +89,11 @@ var siteChoices = map[string]bool{"domains": true, "site_names": true}
 
 // requireFeature fails a tool whose feature the site lacks, naming the
 // sites that have it.
-func (p *Platform) requireFeature(tool string) {
+func (p *Platform) requireFeature(tool string, at ...site) {
 	for _, f := range features {
 		for _, t := range f.tools {
 			if t == tool {
-				p.require(f)
+				p.require(f, at...)
 			}
 		}
 	}
@@ -97,16 +101,33 @@ func (p *Platform) requireFeature(tool string) {
 
 // requireNamed is requireFeature for what no tool name decides: a request
 // that reaches the feature through another tool or an HTTP endpoint.
-func (p *Platform) requireNamed(name string) {
+func (p *Platform) requireNamed(name string, at ...site) {
 	for _, f := range features {
 		if f.name == name {
-			p.require(f)
+			p.require(f, at...)
 		}
 	}
 }
 
-func (p *Platform) require(f feature) {
-	reason := f.check(p, p.home())
+// requireAt fails when site s lacks the named feature: the check a
+// handler makes once it knows the machine's site.
+func (p *Platform) requireAt(name string, s site) { p.requireNamed(name, s) }
+
+// require checks f on the site given; with none, on the home site, or for a
+// feature used on a machine's site, on any site, since the handler checks
+// the machine's own.
+func (p *Platform) require(f feature, at ...site) {
+	s := p.home()
+	if len(at) > 0 {
+		s = at[0]
+	} else if f.onMachine {
+		for _, each := range p.Sites() {
+			if f.check(p, each) == "" {
+				return
+			}
+		}
+	}
+	reason := f.check(p, s)
 	if reason == "" {
 		return
 	}
@@ -117,7 +138,7 @@ func (p *Platform) require(f feature) {
 		}
 	}
 	fail("unsupported", fmt.Sprintf("This site does not support %s: %s", f.name, reason),
-		D{"feature": f.name, "site": p.home().Name, "sites_with_feature": have, "recovery": "revise_request"})
+		D{"feature": f.name, "site": s.Name, "sites_with_feature": have, "recovery": "revise_request"})
 }
 
 // GatewayConflict names what a site configured with no gateway still holds
