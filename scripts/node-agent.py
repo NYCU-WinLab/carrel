@@ -945,6 +945,61 @@ table inet carrel_vpn {{
 """
 
 
+SITE_JUMP = "10.200.0.4"  # the platform SSH jump host (CT 102)
+
+
+def site_nft(sites):
+    """The nft table for the private-site star (PLAN 8.4). A private site is
+    untrusted: its owner has root. Through wg-sNN it reaches the owner's own lab
+    10.200.N.0/24 (only when network_access is "tenant"), the jump host and the
+    DNAT targets an admin approved. Everything else is dropped: infrastructure
+    (10.200.0.0/24), management, the control plane, every other tenant and site.
+    Any wg-s* interface drops by default, and the table loads before an
+    interface is up (as in vpn_apply). No IPv6.
+
+    sites: [{"octet": O (1-99), "tenant_n": owner's serial, "network_access":
+    "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}]}]. Pure: no I/O."""
+    ingress, egress = [], []
+    for site in sorted(sites, key=lambda s: s["octet"]):
+        o = integer(site["octet"], 1, 99)
+        if o == 10:
+            raise ValueError("private site octet 10 is the old host's range")
+        n = integer(site["tenant_n"], 1, 254)
+        dev, own, lab = f"wg-s{o:02d}", f"10.{o}.{n}.0/24", f"10.200.{n}.0/24"
+        # The node's own gateway address is in the tenant /24 too: never for a site.
+        ingress.append(f'iifname "{dev}" ip saddr != {own} counter drop')
+        ingress.append(f'iifname "{dev}" ip daddr 10.200.{n}.1 counter drop')
+        ingress.append(f'iifname "{dev}" ip daddr {SITE_JUMP} tcp dport 22 accept')
+        egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} accept')
+        if site.get("network_access", "tenant") == "tenant":
+            ingress.append(f'iifname "{dev}" ip daddr {lab} accept')
+            egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
+        for t in site.get("dnat", []):
+            ip = ipaddress.IPv4Address(t["ip"])
+            if ip in ipaddress.IPv4Network("10.200.0.0/24"):
+                raise ValueError("a site's DNAT target is never infrastructure")
+            if t["proto"] not in ("tcp", "udp"):
+                raise ValueError("invalid DNAT protocol")
+            port = integer(t["port"], 1, 65535)
+            ingress.append(f'iifname "{dev}" ip daddr {ip} {t["proto"]} dport {port} accept')
+            egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} accept')
+    return f"""add table ip carrel_site
+flush table ip carrel_site
+table ip carrel_site {{
+ chain prerouting {{
+  type filter hook prerouting priority -150; policy accept;
+{chr(10).join("  " + r for r in ingress)}
+  iifname "wg-s*" counter drop
+ }}
+ chain forward {{
+  type filter hook forward priority -25; policy accept;
+{chr(10).join("  " + r for r in egress)}
+  oifname "wg-s*" counter drop
+ }}
+}}
+"""
+
+
 def vpn(state):
     """Bring each tenant's WireGuard interface to the desired peers; returns
     the public key and port of each, which the control plane hands to clients.

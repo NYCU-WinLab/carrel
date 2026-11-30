@@ -2994,3 +2994,50 @@ def test_thin_snapshots_come_from_lvs(monkeypatch):
         {"vmid": 10100, "name": "by_hand", "bytes": 2147483648},
     ]
     assert calls[0][-1] == "pve" and "pool_lv=data" in calls[0]
+
+
+SITE_STAR = [
+    {
+        "octet": 11,
+        "tenant_n": 3,
+        "network_access": "tenant",
+        "dnat": [{"ip": "10.200.3.20", "proto": "tcp", "port": 8080}],
+    },
+    {"octet": 12, "tenant_n": 4, "network_access": "restricted"},
+]
+
+
+def test_site_nft_golden():
+    module = load("node-agent.py")
+    golden = Path(__file__).parent / "golden" / "site-star.nft"
+    assert module.site_nft(SITE_STAR) == golden.read_text()
+
+
+def test_site_nft_restricted_has_no_owner_lab_rule():
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    assert "10.200.3.0/24 accept" in rules
+    assert "10.200.4.0/24" not in rules
+    # A site with no sites at all still drops every wg-s* interface.
+    empty = module.site_nft([])
+    assert 'iifname "wg-s*" counter drop' in empty and 'oifname "wg-s*" counter drop' in empty
+
+
+def test_site_nft_never_accepts_infra_management_or_control_plane():
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    for line in rules.splitlines():
+        if line.strip().endswith("accept"):
+            assert "10.200.0.0/24" not in line and "10.200.0.2" not in line and "10.200.0.3" not in line
+            assert "10.201." not in line and "10.251." not in line
+    assert "ip saddr != 10.11.3.0/24 counter drop" in rules
+    assert rules.index("saddr != 10.11.3.0/24") < rules.index('wg-s11" ip daddr 10.200.3.0/24 accept')
+    for bad in (
+        {"dnat": [{"ip": "10.200.0.3", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
+        {"octet": 10},
+        {"octet": 100},
+        {"tenant_n": 0},
+    ):
+        with pytest.raises(ValueError):
+            module.site_nft([dict(SITE_STAR[0], **bad)])
