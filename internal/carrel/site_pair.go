@@ -79,8 +79,10 @@ func (s *Store) PairingRedeem(token string) (int, error) {
 	return tenant, nil
 }
 
-// caFingerprint is the SHA-256 of the last certificate in the agent listener's
-// chain file, as colon-separated hex. Empty when none is configured.
+// caFingerprint is the SHA-256 of the CA at the end of the agent listener's
+// chain file, as colon-separated hex. Empty when none is configured or when
+// the last certificate is not a CA (a leaf-only file): a missing pin is safe
+// and visible, a leaf pin breaks at the next renewal.
 func (c Config) caFingerprint() string {
 	if c.AgentCertFile == "" {
 		return ""
@@ -89,6 +91,10 @@ func (c Config) caFingerprint() string {
 	if err != nil {
 		return ""
 	}
+	return chainCAFingerprint(data)
+}
+
+func chainCAFingerprint(data []byte) string {
 	var der []byte
 	for {
 		var b *pem.Block
@@ -100,7 +106,8 @@ func (c Config) caFingerprint() string {
 			der = b.Bytes
 		}
 	}
-	if _, err := x509.ParseCertificate(der); err != nil {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil || !cert.BasicConstraintsValid || !cert.IsCA {
 		return ""
 	}
 	h := sha256.Sum256(der)

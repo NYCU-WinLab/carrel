@@ -1,6 +1,17 @@
 package carrel
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -112,5 +123,44 @@ func TestSitePairRefusesProjectTenant(t *testing.T) {
 	code := obj(r["pairing"])
 	if str(code["token"]) == "" || code["control_plane_url"] != "https://carrel.example" {
 		t.Fatal(r)
+	}
+}
+
+func TestPairingCAFingerprintOnlyForACA(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "agent ca"}, NotBefore: now, NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := x509.ParseCertificate(caDER)
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "agent"}, NotBefore: now, NotAfter: now.Add(time.Hour), BasicConstraintsValid: true}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, ca, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := func(der []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}) }
+	if fp := chainCAFingerprint(enc(leafDER)); fp != "" {
+		t.Fatal("a leaf-only chain gave a CA fingerprint:", fp)
+	}
+	sum := sha256.Sum256(caDER)
+	fp := chainCAFingerprint(append(enc(leafDER), enc(caDER)...))
+	if fp == "" || !strings.HasPrefix(fp, strings.ToUpper(hex.EncodeToString(sum[:1]))+":") || len(fp) != 95 {
+		t.Fatal("a leaf and CA chain gave", fp)
+	}
+	path := filepath.Join(t.TempDir(), "server.pem")
+	if err := os.WriteFile(path, enc(leafDER), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := OpenStore(":memory:")
+	s.Register("user:sub", "alice")
+	p := &Platform{Store: s, Config: Config{Origin: "https://carrel.example", AgentCertFile: path}}
+	r := p.execution(nil).SitePair("site_pair", D{}, s.Tenant("user:sub"))
+	if _, ok := obj(r["pairing"])["ca_fingerprint"]; ok {
+		t.Fatal("a leaf-only agent_cert_file put a ca_fingerprint in the code:", r)
 	}
 }
