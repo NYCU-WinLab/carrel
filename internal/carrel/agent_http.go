@@ -242,23 +242,39 @@ func (p *Platform) onAgent(name string) bool {
 // follow the sites as they are now, so a stored site activated or revoked
 // after start moves its nodes at once (#1133).
 func (p *Platform) UseAgents() {
-	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.nodeConfigs, Stored: p.storedTarget}
+	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.nodeConfigs, StoredKind: p.storedKind}
 }
 
-// storedTarget reports whether target is a node of a usable stored site,
-// in any state, by the target storedSites builds: a private site's node by
-// the name its site id gives it. storedSites leaves out rows that clash
-// with a config node or name a carrel-* target, so such a row never blocks
-// a config node, the gateway, the jump host or the backup.
-func (p *Platform) storedTarget(target string) bool {
-	for _, s := range p.storedSites() {
+// storedKind is the kind of the stored site whose node target is, in any
+// state, or "". It reads every row, not only the ones storedSites keeps: a
+// revoked row left out because another site took one of its targets still
+// marks its other targets, so revocation is not undone by a clash. A
+// private site's node is known by the name its site id gives it. A config
+// node's target and a carrel-* or malformed target never count, so a stray
+// row cannot block a config node, the gateway, the jump host or the backup.
+func (p *Platform) storedKind(target string) string {
+	if p.Store == nil || target == "" {
+		return ""
+	}
+	for _, s := range p.configSites() {
 		for _, n := range s.Nodes {
 			if n.Target == target {
-				return true
+				return ""
 			}
 		}
 	}
-	return false
+	for _, s := range p.Store.pairedSites() {
+		for _, n := range s.Nodes {
+			t := n
+			if s.Kind == siteKindPrivate {
+				t = NodeConfig{Name: n.Name, Target: pairedNodeName(s.ID, n.Name), Transport: "agent"}
+			}
+			if t.Target == target && labNodeTarget(t) {
+				return s.Kind
+			}
+		}
+	}
+	return ""
 }
 
 // sweepAgents fails the jobs of agents that went silent, until ctx ends.

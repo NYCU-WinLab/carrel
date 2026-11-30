@@ -347,19 +347,69 @@ func TestRoutesKeepInfrastructureAndConfigPrecedence(t *testing.T) {
 	}
 }
 
-// An active stored agent node whose agent cannot stream gets no SSH
-// console.
-func TestStoredAgentNodeHasNoSSHConsole(t *testing.T) {
+// A revoked site left out of the sites because another site took one of
+// its targets still has its other targets refused.
+func TestRevocationSurvivesATargetClash(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	p.Hub = NewAgentHub()
+	ssh := &countingBackend{}
+	p.Backend = ssh
+	p.UseAgents()
+	a, err := s.PairedSiteAdd(siteKindLab, tn, "aaa", "", []NodeConfig{{Name: "pve1", Target: "shared"}, {Name: "pve2", Target: "old-only"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(s.PairedSiteState(a, siteActive))
+	must(s.PairedSiteState(a, siteRevoked))
+	s.Exec(`INSERT INTO paired_sites(kind,tenant,state,name,prefix,nodes) VALUES('lab',?,'active','bbb','','[{"name":"pve1","target":"shared"}]')`, tn)
+	s.reloadPairedSites()
+	if _, err := p.Backend.Call(context.Background(), D{}, "old-only"); notActive(err) {
+		t.Fatalf("revoked node after a clash: %v", err)
+	}
+	if _, err := p.Backend.(*RoutedBackend).Stream(context.Background(), D{}, "old-only"); err != errSiteNotActive {
+		t.Fatalf("revoked console after a clash: %v", err)
+	}
+	if _, err := p.Backend.Call(context.Background(), D{}, "shared"); err != nil || len(ssh.calls) != 1 {
+		t.Fatalf("the active site: %v %v", err, ssh.calls)
+	}
+}
+
+// A later config node on SSH does not shadow an agent node that shares its
+// alias, as with the map before #1133.
+func TestSSHNodeDoesNotShadowAnAgentNode(t *testing.T) {
+	p, _, _ := pairedFixture(t)
+	p.Config.Nodes = []NodeConfig{{Name: "pve1", Target: "carrel-node", Transport: "agent"}, {Name: "pve2", Target: "carrel-node"}}
+	p.Hub = NewAgentHub()
+	p.Backend = &countingBackend{}
+	p.UseAgents()
+	if node, ok := p.Backend.(*RoutedBackend).agent("carrel-node"); !ok || node != "pve1" {
+		t.Fatalf("%q %v", node, ok)
+	}
+}
+
+// A private site's node whose agent cannot stream gets no SSH console; a
+// stored lab node falls back to SSH like a config node.
+func TestStoredAgentConsoles(t *testing.T) {
 	p, s, tn := pairedFixture(t)
 	p.Hub = NewAgentHub()
 	p.Backend = &countingBackend{}
 	p.UseAgents()
-	id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "gpu-pve1", Transport: "agent"}})
+	routed := p.Backend.(*RoutedBackend)
+	id, err := s.PairedSiteAdd(siteKindPrivate, tn, "alice", "", []NodeConfig{{Name: "box"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	must(s.PairedSiteState(id, siteActive))
-	if _, err := p.Backend.(*RoutedBackend).Stream(context.Background(), D{}, "gpu-pve1"); err != errSiteNotActive {
-		t.Fatalf("stream: %v", err)
+	routed.Nodes = func() []NodeConfig { return append(p.nodeConfigs(), p.privateSites(siteActive)[0].Nodes...) }
+	if _, err := routed.Stream(context.Background(), D{}, pairedNodeName(id, "box")); err != errSiteNotActive {
+		t.Fatalf("private: %v", err)
+	}
+	lab, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "gpu-pve1", Transport: "agent"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(s.PairedSiteState(lab, siteActive))
+	if _, err := routed.Stream(context.Background(), D{}, "gpu-pve1"); err == errSiteNotActive {
+		t.Fatal("a lab node lost its SSH console fallback")
 	}
 }
