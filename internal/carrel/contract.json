@@ -5782,6 +5782,46 @@
         "destructiveHint": false,
         "openWorldHint": false
       }
+    },
+    {
+      "name": "site_pair",
+      "description": "Mint a single-use pairing code for your private site: a Proxmox host you own that joins carrel as a site of your personal tenant only. Run carrel-agent -pair on the host and paste the token; an admin then approves the site. The token is shown only in this answer, works once and expires after 1 hour; minting again replaces a code not yet used. A member has 1 private site; an admin can allow another.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: no code is minted or removed."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "site_pair_cancel",
+      "description": "Cancel your pairing code that has not been used yet, so its token no longer pairs a host.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: no code is minted or removed."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
     }
   ],
   "admin_tools": [
@@ -5885,7 +5925,9 @@
     "env_upload",
     "env_access",
     "env_trust",
-    "env_remove"
+    "env_remove",
+    "site_pair",
+    "site_pair_cancel"
   ],
   "async_tools": [
     "deployment_apply",
@@ -6048,7 +6090,9 @@
       "operation_get",
       "operation_retry",
       "operation_cancel",
-      "request_list"
+      "request_list",
+      "site_pair",
+      "site_pair_cancel"
     ],
     "machines": [
       "machine_freeze",
