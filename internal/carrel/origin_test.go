@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -500,20 +501,26 @@ func TestReconcileTracksEachSiteApart(t *testing.T) {
 	if firsts["b09"] == firsts["gpu"] {
 		t.Fatal("the sites share a first node")
 	}
+	// The gateway sync runs beside the test, so the fake guards what it shares.
+	var mu sync.Mutex
 	sentTo := map[string]D{}
-	gpuDown := false
+	var gpuDown atomic.Bool
 	b.call = func(r D, target string) (any, error) {
 		if r["op"] == "reconcile" {
-			if target == firsts["gpu"] && gpuDown {
+			if target == firsts["gpu"] && gpuDown.Load() {
 				return nil, errors.New("connection refused")
 			}
 			if r["first"] != false {
+				mu.Lock()
 				sentTo[target] = r
+				mu.Unlock()
 			}
 		}
 		return D{}, nil
 	}
 	e.Reconcile()
+	mu.Lock()
+	defer mu.Unlock()
 	if len(sentTo) != 2 || sentTo[firsts["b09"]] == nil || sentTo[firsts["gpu"]] == nil {
 		t.Fatalf("each site's first node must get the state: %v", sentTo)
 	}
@@ -522,9 +529,13 @@ func TestReconcileTracksEachSiteApart(t *testing.T) {
 		t.Fatalf("both sites must hold the acknowledged revision: %v %v", home, gpu)
 	}
 	acknowledged := home["revision"]
+	// The config changes only once the gateway sync has read it.
+	settleGateway(t, p)
 	p.Config.Sites[0].Fetch = true
-	gpuDown = true
+	gpuDown.Store(true)
+	mu.Unlock()
 	attempt(func() { e.Reconcile() })
+	mu.Lock()
 	home, gpu = obj(p.Store.SiteGet("reconcile", "sent")), obj(p.Store.SiteGet("reconcile", "sent:gpu"))
 	if home["revision"] == acknowledged || home["previous"] != nil {
 		t.Fatalf("the healthy site must move to the new revision: %v", home)
