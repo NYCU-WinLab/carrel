@@ -1000,6 +1000,12 @@ def site_nft(sites):
     SITE_DEV drops by default, IPv6 included (table inet), and the table loads
     before the interface is up (as in vpn_apply).
 
+    The rules are stateful: a reply in a flow the rules let start passes both
+    ways (conntrack), so SSH from the jump host into the site and the replies
+    to the site's own connections come back. Only new flows are listed:
+    from the site, to its owner's lab, the jump host's SSH and its DNAT
+    targets; into the site, SSH from the jump host and its owner's lab.
+
     sites: [{"octet": O (1-99), "tenant_n": owner's serial, "network_access":
     "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}]}]. Pure: no I/O."""
     ingress, egress, seen = [], [], set()
@@ -1017,7 +1023,7 @@ def site_nft(sites):
         # The node's own gateway address is in the tenant /24 too: never for a site.
         ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr 10.200.{n}.1 counter drop')
         ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {SITE_JUMP} tcp dport 22 accept')
-        egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} accept')
+        egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} tcp dport 22 accept')
         if site.get("network_access", "tenant") == "tenant":
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab} accept')
             egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
@@ -1029,16 +1035,19 @@ def site_nft(sites):
                 raise ValueError("invalid DNAT protocol")
             port = integer(t["port"], 1, 65535)
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
-            egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} accept')
     return f"""add table inet carrel_site
 flush table inet carrel_site
 table inet carrel_site {{
  chain prerouting {{
   type filter hook prerouting priority -150; policy accept;
+  iifname "{dev}" ct state invalid counter drop
+  iifname "{dev}" ct state established,related accept
 {"".join("  " + r + chr(10) for r in ingress)}  iifname "{dev}" counter drop
  }}
  chain forward {{
   type filter hook forward priority -25; policy accept;
+  oifname "{dev}" ct state invalid counter drop
+  oifname "{dev}" ct state established,related accept
 {"".join("  " + r + chr(10) for r in egress)}  oifname "{dev}" counter drop
  }}
 }}

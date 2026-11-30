@@ -3033,12 +3033,30 @@ def test_site_nft_matches_the_single_site_interface():
     for line in rules.splitlines():
         if line.strip().endswith("accept") and "hook" not in line:
             assert f'"{module.SITE_DEV}"' in line
-            assert "10.11.3.0/24" in line or "10.12.4.0/24" in line
+            if "ct state" not in line:
+                assert "10.11.3.0/24" in line or "10.12.4.0/24" in line
     # Each chain ends in a drop for the site interface.
     assert f'  iifname "{module.SITE_DEV}" counter drop\n }}\n chain forward' in rules
     assert rules.endswith(f'  oifname "{module.SITE_DEV}" counter drop\n }}\n}}\n')
     # The gateway drop comes before the site's lab accept.
     assert rules.index("ip daddr 10.200.3.1 counter drop") < rules.index("ip daddr 10.200.3.0/24 accept")
+
+
+def test_site_nft_is_stateful():
+    # Replies pass both ways, so SSH from the jump host into a site and the
+    # replies to a site's own connections come back; only new flows are listed.
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    dev = module.SITE_DEV
+    for chain, side in (("prerouting", "iifname"), ("forward", "oifname")):
+        body = rules.split(f"chain {chain}")[1].split("}")[0].splitlines()[2:]
+        assert body[0].strip() == f'{side} "{dev}" ct state invalid counter drop'
+        assert body[1].strip() == f'{side} "{dev}" ct state established,related accept'
+    # Into a site: SSH from the jump host only, never any port.
+    assert f'oifname "{dev}" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 tcp dport 22 accept' in rules
+    assert f'oifname "{dev}" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 accept' not in rules
+    # No stateless reply rule is left.
+    assert "sport" not in rules
 
 
 def test_site_nft_never_accepts_infra_management_or_control_plane():
