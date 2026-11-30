@@ -533,3 +533,69 @@ func TestReconcileTracksEachSiteApart(t *testing.T) {
 		t.Fatalf("the failed site must keep its acknowledged revision as previous: %v", gpu)
 	}
 }
+
+// A site whose first node fails does not hold up the others: the home
+// site's followers, gateway and jump host still get the new state, the
+// failed site's followers get nothing, and the failure is raised (#1118).
+func TestAFailedSiteDoesNotHoldUpTheOthers(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	sites := p.Sites()
+	homeFirst, follower, gpuFirst := sites[0].Nodes[0].Target, sites[0].Nodes[1].Target, sites[1].Nodes[0].Target
+	var mu sync.Mutex
+	got := map[string]D{}
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			if target == gpuFirst {
+				return nil, errors.New("connection refused")
+			}
+			mu.Lock()
+			got[target] = r
+			mu.Unlock()
+		}
+		return D{}, nil
+	}
+	if attempt(func() { e.Reconcile() }) == nil {
+		t.Fatal("the failed site's send must be raised")
+	}
+	if got[homeFirst] == nil || got[homeFirst]["first"] == false {
+		t.Fatalf("the home site's first node must get the state as first: %v", got)
+	}
+	if got[follower] == nil || got[follower]["first"] != false {
+		t.Fatalf("the home site's follower must still get the state: %v", got)
+	}
+	for target := range got {
+		if target != homeFirst && target != follower {
+			t.Fatalf("a node of the failed site got the state: %s", target)
+		}
+	}
+}
+
+// An empty database asks every site's first node: a site another database
+// configured is not overwritten, even when the home site is new (#1118).
+func TestAnEmptyDatabaseChecksEverySite(t *testing.T) {
+	p, b, _ := originFixture(t)
+	home := p.Config.Nodes
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{{Name: "b09", PublicAddress: "140.113.60.184", Nodes: home},
+		{Name: "gpu", PublicAddress: "140.113.1.1", Nodes: []NodeConfig{{Name: "gpu01", Target: "gpu01"}}}}
+	p.Store.Exec("DELETE FROM objects")
+	p.Store.Exec("DELETE FROM tenants")
+	gpuFirst := p.Sites()[1].Nodes[0].Target
+	held := map[string]any{}
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" {
+			return D{"desired": D{"revision": held[target]}}, nil
+		}
+		return D{}, nil
+	}
+	e := p.execution(context.Background())
+	if !e.maintenanceReconciles() {
+		t.Fatal("new sites must reconcile to send the gateway its origin pair")
+	}
+	held[gpuFirst] = "f00d"
+	if e.maintenanceReconciles() {
+		t.Fatal("reconciled over a site this database did not configure")
+	}
+}

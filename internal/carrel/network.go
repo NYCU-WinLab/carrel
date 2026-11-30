@@ -482,18 +482,26 @@ func (e *Execution) Reconcile() D {
 			sites = append(sites, st)
 		}
 	}
-	nodes := e.P.Nodes()
+	// One snapshot of the sites for the whole pass, so a site that changes
+	// meanwhile is neither half sent nor sent as a follower only.
+	nodes := []nodeRef{}
+	for _, st := range sites {
+		nodes = append(nodes, st.refs()...)
+	}
+	home := e.P.home().Name
 	// Recorded before sending: a node whose reconcile fails keeps an older
 	// revision and shows as lagging.
 	for _, n := range nodes {
 		e.P.desired.Store(n.Name, revision)
 	}
 	// Each site keeps its own sent state, and its first node applies SDN
-	// there (#1118). A site that fails does not stop the others from being
-	// sent; the first failure is raised once every site has its state.
+	// there (#1118). A site whose first node fails gets nothing more this
+	// pass; the other sites still get their followers, and the home site its
+	// gateway and jump host. The first failure is raised at the end. A home
+	// first node that fails stops the pass at once, as with 1 site.
 	var result D
 	var firstFailure any
-	firsts := D{}
+	firsts, sentTo := D{}, map[string]bool{}
 	for _, st := range sites {
 		// The database that sent this state, so a site with no tenant can later
 		// tell its own nodes from nodes another database configured (#569).
@@ -521,12 +529,16 @@ func (e *Execution) Reconcile() D {
 			e.S.SitePut("reconcile", key, D{"revision": revision})
 		}
 		firsts[st.first().Name] = reply
-		if result == nil {
+		sentTo[st.Name] = true
+		if st.Name == home {
 			result = D{"node": reply}
 		}
 	}
-	if firstFailure != nil {
-		panic(firstFailure)
+	if result == nil {
+		if firstFailure != nil {
+			panic(firstFailure)
+		}
+		fail("backend_unavailable", "The home site has no node to reconcile", D{"recovery": "retry_infrastructure"})
 	}
 	e.recordIPv6(result["node"])
 	// The gateway goes after the first node, whose guest firewalls admit it,
@@ -555,10 +567,11 @@ func (e *Execution) Reconcile() D {
 			jump = e.syncJumpResending(keys, certs, gen)
 		}()
 	}
+	// Followers only of the sites whose first node took this state.
 	var rest []nodeRef
-	for _, n := range nodes {
-		if _, isFirst := firsts[n.Name]; !isFirst {
-			rest = append(rest, n)
+	for _, st := range sites {
+		if sentTo[st.Name] {
+			rest = append(rest, st.refs()[1:]...)
 		}
 	}
 	if len(nodes) > 1 {
@@ -592,6 +605,9 @@ func (e *Execution) Reconcile() D {
 		}
 	}
 	gatewayDone.Wait()
+	if firstFailure != nil {
+		panic(firstFailure)
+	}
 	if buildFailure != nil {
 		panic(buildFailure)
 	}
