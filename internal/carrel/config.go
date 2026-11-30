@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -156,6 +157,10 @@ type Config struct {
 	PairingCertFile string `json:"pairing_cert_file,omitempty"`
 	PairingKeyFile  string `json:"pairing_key_file,omitempty"`
 	PairingCAFile   string `json:"pairing_ca_file,omitempty"`
+	// SiteMarksFile keeps the next private site id and octet outside the
+	// store, so a restore of an older store never hands them out again
+	// (#1155). It defaults to site-marks.json next to the database.
+	SiteMarksFile string `json:"site_marks_file,omitempty"`
 	// ServiceEnvKey encrypts services' environment values at rest: 32
 	// bytes in standard base64. Without it service_env is unavailable.
 	ServiceEnvKey string `json:"service_env_key,omitempty"`
@@ -266,6 +271,9 @@ func (c Config) WithDefaults() Config {
 		if *v == 0 {
 			*v = d
 		}
+	}
+	if c.Database != "" && c.Database != ":memory:" {
+		def(&c.SiteMarksFile, filepath.Join(filepath.Dir(c.Database), "site-marks.json"))
 	}
 	def(&c.CloudflareAPI, defaultCloudflareAPI)
 	def(&c.Domain, defaultDomain)

@@ -505,9 +505,12 @@ The agent's certificate is issued when the agent fetches it (#1093, part 2). Unt
 the site is revoked, no agent of it is admitted. A request does not expire; reject one that is no
 longer wanted.
 
-A restore of the store rewinds the site id sequence and the octet mark. After a restore, approve no
-private site until you have checked the audit log for `private_site_approve` rows newer than the
-backup; their ids and octets may still be in use (#1155).
+Approval keeps the next site id and octet in `site_marks_file` too, `site-marks.json` next to the
+database by default, and writes it before the approval commits. A restore of an older store rewinds
+the store's own marks and its audit log, but approval takes the larger of both, so it never hands
+out an id or octet again (#1155). A missing file counts as no marks, so never restore or delete it
+along with the store. With `site_marks_file` unset (an in-memory database), approval refuses with
+`unavailable`.
 
 ### Plugins
 

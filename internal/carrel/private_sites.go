@@ -1,8 +1,13 @@
 package carrel
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
+	"os"
 	"strings"
 )
 
@@ -45,12 +50,65 @@ func privateOctet(v site) (int, bool) {
 	return o, true
 }
 
+// siteMarks are the next site id and octet a private site approval may
+// hand out, kept in a file outside the store: a restore of an older store
+// rewinds the store's own marks and its audit log, never this file (#1155).
+type siteMarks struct {
+	NextSiteID int `json:"next_site_id"`
+	NextOctet  int `json:"next_octet"`
+}
+
+func (e *Execution) readSiteMarks() siteMarks {
+	path := e.P.Config.SiteMarksFile
+	if path == "" {
+		fail("unavailable", "Private site approval needs site_marks_file", D{"recovery": "contact_administrator"})
+	}
+	var m siteMarks
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return m
+	}
+	if err != nil || json.Unmarshal(raw, &m) != nil {
+		slog.Error("site_marks_unreadable", "path", path, "error", err)
+		fail("unavailable", "The private site marks cannot be read", D{"recovery": "contact_administrator"})
+	}
+	return m
+}
+
+// writeSiteMarks replaces the file before the approval commits; a commit
+// that then fails only skips an id and an octet.
+func (e *Execution) writeSiteMarks(m siteMarks) {
+	path := e.P.Config.SiteMarksFile
+	err := func() error {
+		f, err := os.OpenFile(path+".next", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := f.Write(encoded(m)); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		return os.Rename(path+".next", path)
+	}()
+	if err != nil {
+		slog.Error("site_marks_unwritable", "path", path, "error", err)
+		fail("backend_unavailable", "The private site marks cannot be written", D{"recovery": "retry_infrastructure"})
+	}
+}
+
 // peekPrivateOctet is the octet the next approval takes, read only; an
-// empty pool fails with capacity_exhausted. The mark never falls below an
-// octet a private row already holds, so a row written some other way is
-// never handed out twice.
-func (s *Store) peekPrivateOctet(rows []site) int {
-	next := firstPrivateOctet
+// empty pool fails with capacity_exhausted. The mark never falls below the
+// marks file nor an octet a private row already holds, so no octet is
+// handed out twice.
+func (s *Store) peekPrivateOctet(rows []site, m siteMarks) int {
+	next := max(firstPrivateOctet, m.NextOctet)
 	if r := s.SiteGet(privatePoolKind, privatePoolID); r != nil {
 		next = max(next, integer(r["next"]))
 	}
@@ -69,11 +127,24 @@ func (s *Store) peekPrivateOctet(rows []site) int {
 	return next
 }
 
-// nextPrivateOctet takes that octet and moves the mark past it, in the
-// approval's transaction, so a rollback gives it back.
-func (s *Store) nextPrivateOctet(rows []site) int {
-	next := s.peekPrivateOctet(rows)
+// nextPrivateOctet takes that octet and moves the store's mark past it, in
+// the approval's transaction, so a rollback gives it back.
+func (s *Store) nextPrivateOctet(rows []site, m siteMarks) int {
+	next := s.peekPrivateOctet(rows, m)
 	s.SitePut(privatePoolKind, privatePoolID, D{"next": next + 1})
+	return next
+}
+
+// nextSiteID is the id the new site takes: past the store's sequence,
+// every row and the marks file.
+func (s *Store) nextSiteID(rows []site, m siteMarks) int {
+	next := max(1, m.NextSiteID)
+	for _, r := range s.Rows(`SELECT seq FROM sqlite_sequence WHERE name='paired_sites'`) {
+		next = max(next, int(num(r["seq"]))+1)
+	}
+	for _, v := range rows {
+		next = max(next, v.ID+1)
+	}
 	return next
 }
 
@@ -134,7 +205,7 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		fail("conflict", "The request names no usable node; reject it", D{"recovery": "revise_request"})
 	}
 	if dry {
-		e.S.peekPrivateOctet(e.S.pairedSites())
+		e.S.peekPrivateOctet(e.S.pairedSites(), e.readSiteMarks())
 		r["status"] = "planned_approval"
 		return D{"request": publicRequests([]D{r})[0], "dry_run": true,
 			"site": D{"name": e.privateSiteName(str(t["slug"]), n, e.S.pairedSites()), "kind": siteKindPrivate}}
@@ -147,10 +218,12 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		// Read the rows again here: the checks above read the cache.
 		rows := tx.S.queryPairedSites()
 		privateAllowance(rows, n)
-		octet := tx.S.nextPrivateOctet(rows)
+		marks := tx.readSiteMarks()
+		octet := tx.S.nextPrivateOctet(rows, marks)
 		name := tx.privateSiteName(str(t["slug"]), n, rows)
-		id, err := tx.S.insertPairedSite(siteKindPrivate, n, siteActive, name, privatePrefix(octet), nodes)
-		if err != nil {
+		id := tx.S.nextSiteID(rows, marks)
+		if _, err := tx.S.q.ExecContext(context.Background(), `INSERT INTO paired_sites(id,kind,tenant,state,name,prefix,nodes) VALUES(?,?,?,?,?,?,?)`,
+			id, siteKindPrivate, n, siteActive, name, privatePrefix(octet), string(encoded(nodes))); err != nil {
 			fail("backend_unavailable", "The store could not be written", D{"recovery": "retry_infrastructure"})
 		}
 		// storedSites leaves out a row whose carrel node name a config
@@ -162,6 +235,11 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 			taken = append(taken, c.Nodes...)
 		}
 		for _, v := range rows {
+			// As in storedSites, an active row takes precedence over a
+			// pending or revoked one, so only an active row blocks.
+			if v.State != siteActive {
+				continue
+			}
 			for _, vn := range v.Nodes {
 				taken = append(taken, NodeConfig{Name: pairedNodeName(v.ID, vn.Name), Target: vn.Target})
 			}
@@ -171,6 +249,8 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 				fail("conflict", "A lab node already uses the node name "+carrel+"; rename that node or reject the request", D{"recovery": "revise_request"})
 			}
 		}
+		// Last before the commit: a later failure only skips the marks.
+		tx.writeSiteMarks(siteMarks{NextSiteID: id + 1, NextOctet: octet + 1})
 		r["status"], r["decided_by"] = "approved", w["sub"]
 		r["site_id"], r["site"], r["prefix"] = id, name, privatePrefix(octet)
 		tx.Put("requests", r["id"], n, r)

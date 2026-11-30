@@ -79,6 +79,7 @@ func withPairing(t *testing.T, p *Platform) []byte {
 	p.Config.PairingListen, p.Config.PairingURL, p.Config.PairingCertFile, p.Config.PairingKeyFile, p.Config.PairingCAFile =
 		c.PairingListen, c.PairingURL, c.PairingCertFile, c.PairingKeyFile, c.PairingCAFile
 	p.PairingListening()
+	p.Config.SiteMarksFile = filepath.Join(t.TempDir(), "site-marks.json")
 	return ca
 }
 
@@ -570,11 +571,41 @@ func TestPrivateSiteApprovalAndLabRows(t *testing.T) {
 	if r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin); failure(r)["code"] != "conflict" {
 		t.Fatalf("a lab target: %v", r)
 	}
-	p.Store.Exec(`UPDATE paired_sites SET nodes='[{"name":"pve1","target":"gpu-pve1"}]' WHERE id=?`, lab)
-	p.Store.reloadPairedSites()
+	// A revoked lab row does not block: an active row takes precedence,
+	// and its 10.200 prefix never moves the pool.
+	must(p.Store.PairedSiteState(lab, siteRevoked))
 	r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin)
-	if got := obj(r["site"]); got["prefix"] != "10.1.0.0/16" {
-		t.Fatalf("a lab prefix moved the pool: %v", r)
+	if got := obj(r["site"]); got["prefix"] != "10.1.0.0/16" || got["node"] != "s2-pve" {
+		t.Fatalf("a revoked lab target: %v", r)
+	}
+	if len(p.privateSites(siteActive)) != 1 {
+		t.Fatal("the approved site is not usable")
+	}
+}
+
+// A restored older store hands out neither the id nor the octet of a site
+// approved after its backup: the marks file is outside the store (#1155).
+func TestPrivateSiteApprovalAfterARestore(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	admin := person("root", true)
+	first := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)["site"])
+	// The restore: the row, the sequence and the store's mark are gone.
+	p.Store.Exec(`DELETE FROM paired_sites`)
+	p.Store.Exec(`DELETE FROM sqlite_sequence WHERE name='paired_sites'`)
+	p.Store.SiteRemove(privatePoolKind, privatePoolID)
+	p.Store.reloadPairedSites()
+	second := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)["site"])
+	if integer(second["id"]) <= integer(first["id"]) || second["prefix"] != "10.2.0.0/16" {
+		t.Fatalf("after a restore: %v then %v", first, second)
+	}
+	// Without the file, approval refuses rather than guess.
+	must(p.Store.PairedSiteState(integer(second["id"]), siteRevoked))
+	id := fileSite(t, p, client, srv.URL)
+	p.Config.SiteMarksFile = ""
+	if r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin); failure(r)["code"] != "unavailable" {
+		t.Fatalf("no marks file: %v", r)
 	}
 }
 
