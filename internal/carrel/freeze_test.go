@@ -20,6 +20,9 @@ func freezeSite(t *testing.T) (*Platform, *fakeBackend, *[]string) {
 	t.Helper()
 	p, b := fixture(t)
 	reportFreeze(p)
+	// Deliver the gateway config inside the job, so a test that swaps b.call
+	// later does not race the background sender (#1141).
+	p.gateway.inline = true
 	seen := &[]string{}
 	b.call = func(r D, target string) (any, error) {
 		op := str(r["op"])

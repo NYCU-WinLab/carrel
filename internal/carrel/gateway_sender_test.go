@@ -229,6 +229,8 @@ func fastGatewayRetries(t *testing.T) {
 // not hold up the writer (#804).
 func TestReconcileDoesNotWaitForASlowGateway(t *testing.T) {
 	p, b, _ := freezeSite(t)
+	// This test needs the background sender.
+	p.gateway.inline = false
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
 	intercept(b, func(r D) (any, error, bool) {
@@ -311,6 +313,8 @@ func within(t *testing.T, release chan struct{}, what string, f func()) {
 // recovers it receives the latest config only (#800).
 func TestGatewayDownDoesNotHoldTheWriter(t *testing.T) {
 	p, b, _ := freezeSite(t)
+	// This test needs the background sender.
+	p.gateway.inline = false
 	release := make(chan struct{})
 	started, sent := hangGateway(b, release)
 	within(t, release, "a tenant write", func() {
