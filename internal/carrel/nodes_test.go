@@ -276,6 +276,9 @@ func TestReconcileContinuesPastAnUnreachableNode(t *testing.T) {
 	if !equal(r["unreachable_nodes"], []any{"carrel02"}) {
 		t.Fatal(encoded(r))
 	}
+	// The first pass hands the gateway sync to a background sender. Let it
+	// finish before swapping the backend it reads.
+	settleGateway(t, p)
 	b.call = func(r D, target string) (any, error) {
 		if r["op"] == "reconcile" && target == "node-01" {
 			return nil, Failure{D{"ok": false, "error": D{"code": "backend_unavailable"}}}
