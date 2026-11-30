@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,19 @@ func TestSitePairMintsASingleUseCode(t *testing.T) {
 	c := p.Execute(ctx, "site_pair_cancel", D{}, person("alice", false))
 	if num(c["cancelled"]) != 1 || len(p.Store.pairingCodes()) != 0 {
 		t.Fatalf("cancel %v", c)
+	}
+	// A dry run of cancel keeps the code; an expired code is not counted.
+	p.Execute(ctx, "site_pair", D{}, person("alice", false))
+	if c := p.Execute(ctx, "site_pair_cancel", D{"dry_run": true}, person("alice", false)); num(c["cancelled"]) != 1 || len(p.Store.pairingCodes()) != 1 {
+		t.Fatalf("a dry run of cancel removed the code: %v", c)
+	}
+	code := p.Store.pairingCodes()[0]
+	code.ExpiresAt = now() - 1
+	var row D
+	must(json.Unmarshal(encoded(code), &row))
+	p.Store.SitePut(pairingCodeKind, code.SHA256, row)
+	if c := p.Execute(ctx, "site_pair_cancel", D{}, person("alice", false)); num(c["cancelled"]) != 0 || len(p.Store.pairingCodes()) != 0 {
+		t.Fatalf("an expired code was counted or kept: %v", c)
 	}
 	if dry := p.Execute(ctx, "site_pair", D{"dry_run": true}, person("alice", false)); dry["token"] != nil || len(p.Store.pairingCodes()) != 0 {
 		t.Fatalf("a dry run mints nothing: %v", dry)
@@ -105,6 +119,31 @@ func TestPairingCodeRedeemsOnce(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("%d redeems won", count)
+	}
+	// Outside a transaction too: only the delete that removes the row wins.
+	for range 50 {
+		token := str(e.SitePair("site_pair", D{}, D{"sub": "alice"}, D{"n": 1, "subject": "user:alice"})["token"])
+		var outside sync.WaitGroup
+		wins := make(chan bool, 2)
+		for range 2 {
+			outside.Add(1)
+			go func() {
+				defer outside.Done()
+				_, ok := p.Store.takePairingCode(token)
+				wins <- ok
+			}()
+		}
+		outside.Wait()
+		close(wins)
+		won := 0
+		for ok := range wins {
+			if ok {
+				won++
+			}
+		}
+		if won != 1 {
+			t.Fatalf("%d redeems won outside a transaction", won)
+		}
 	}
 	r = e.SitePair("site_pair", D{}, D{"sub": "alice"}, D{"n": 1, "subject": "user:alice"})
 	expired := str(r["token"])

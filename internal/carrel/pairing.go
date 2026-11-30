@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -79,8 +80,9 @@ func (s *Store) dropCodesOf(n int) int {
 
 // takePairingCode redeems a token: the code it names, removed, so a second
 // redeem of the same token finds nothing. An unknown or expired token gives
-// false, and the caller answers both the same way. Run it inside the write
-// transaction.
+// false, and the caller answers both the same way. Only the redeem whose
+// delete removes the row wins, so 2 at once give 1 winner inside a
+// transaction or not.
 func (s *Store) takePairingCode(token string) (pairingCode, bool) {
 	if !strings.HasPrefix(token, pairingTokenPrefix) {
 		return pairingCode{}, false
@@ -92,7 +94,13 @@ func (s *Store) takePairingCode(token string) (pairingCode, bool) {
 	}
 	var c pairingCode
 	must(json.Unmarshal(encoded(r), &c))
-	s.SiteRemove(pairingCodeKind, digest)
+	res, err := s.q.ExecContext(context.Background(), "DELETE FROM site WHERE kind=? AND id=?", pairingCodeKind, digest)
+	if err != nil {
+		fail("backend_unavailable", "The store could not be written", D{"recovery": "retry_infrastructure"})
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return pairingCode{}, false
+	}
 	if c.ExpiresAt <= now() {
 		return pairingCode{}, false
 	}
@@ -109,14 +117,19 @@ func (e *Execution) SitePair(tool string, a, w, t D) D {
 	}
 	if tool == "site_pair_cancel" {
 		count := 0
-		for _, c := range e.S.pairingCodes() {
-			if c.TenantN == n {
-				count++
+		e.Transaction(func(tx *Execution) {
+			// An expired code pairs nothing, so it is not counted.
+			if !dry {
+				tx.S.dropExpiredCodes()
+				count = tx.S.dropCodesOf(n)
+				return
 			}
-		}
-		if !dry {
-			e.S.dropCodesOf(n)
-		}
+			for _, c := range tx.S.pairingCodes() {
+				if c.TenantN == n && c.ExpiresAt > now() {
+					count++
+				}
+			}
+		})
 		return D{"dry_run": dry, "cancelled": count}
 	}
 	for _, v := range e.S.pairedSites() {
