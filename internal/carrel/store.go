@@ -53,7 +53,7 @@ type Store struct {
 	// Schema is what opening did to the schema: the version, and the
 	// version it started from and the copy it took when it migrated.
 	Schema D
-	// paired caches the active paired sites (site_store.go). Sites runs inside
+	// paired caches the paired sites (site_store.go). Sites runs inside
 	// transactions, where the one connection is taken, so it cannot query.
 	paired *pairedCache
 }

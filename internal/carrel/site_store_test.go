@@ -1,42 +1,133 @@
 package carrel
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func TestPairedSitesMergeWithConfigSites(t *testing.T) {
+func pairedFixture(t *testing.T) (*Platform, *Store, int) {
+	t.Helper()
 	s, err := OpenStore(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tn := s.Register("sub", "alice")
-	p := &Platform{Store: s, Config: Config{Site: "b09", Nodes: []NodeConfig{{Name: "pve1", Target: "x"}}}}
-	if got := p.Sites(); len(got) != 1 || got[0].Name != "b09" {
-		t.Fatal("the 1-site list changed", got)
+	tn := int(num(s.Register("sub", "alice")["n"]))
+	p := &Platform{Store: s, Config: Config{Site: "b09", Nodes: []NodeConfig{{Name: "pve1", Target: "x", Transport: "agent"}}}}
+	return p, s, tn
+}
+
+func nodeNames(p *Platform) []string {
+	out := []string{}
+	for _, n := range p.Nodes() {
+		out = append(out, n.Name)
 	}
-	id, err := s.PairedSiteAdd("private", int(num(tn["n"])), "alice", "10.1", []NodeConfig{{Name: "pve1", Target: "y"}})
+	return out
+}
+
+// A private site never joins Sites, so nothing lab-wide (reconcile, plugins,
+// backups, quota, agent routes) reaches its node (PLAN 8.4, #1088).
+func TestPrivateSitesStayOutOfSites(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	// The row asks for the lab node's target and SSH: both are ignored.
+	id, err := s.PairedSiteAdd(siteKindPrivate, tn, "alice", "10.1", []NodeConfig{{Name: "pve1", Target: "x", Transport: "ssh"}})
 	if err != nil || id != 1 {
 		t.Fatal(id, err)
 	}
+	if len(p.privateSites(siteActive)) != 0 || len(p.privateSites(sitePending)) != 1 {
+		t.Fatal("a pending site is active")
+	}
+	if err := s.PairedSiteState(id, siteActive); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Sites(); len(got) != 1 || got[0].Name != "b09" {
+		t.Fatal("a private site is in Sites", got)
+	}
+	if got := nodeNames(p); !slices.Equal(got, []string{"pve1"}) {
+		t.Fatal("a private node is in Nodes", got)
+	}
+	if p.onAgent("s1-pve1") || p.siteOfNode("pve1").Name != "b09" {
+		t.Fatal("a private node routes like a lab node")
+	}
+	got := p.privateSites(siteActive)
+	if len(got) != 1 || got[0].Name != "alice" || got[0].Owner != tn || got[0].Prefix != "10.1" {
+		t.Fatal(got)
+	}
+	want := NodeConfig{Name: "s1-pve1", Target: "s1-pve1", Transport: "agent"}
+	if len(got[0].Nodes) != 1 || got[0].Nodes[0] != want {
+		t.Fatal("the private node keeps what its row asked for", got[0].Nodes)
+	}
+	if err := s.PairedSiteState(id, siteRevoked); err != nil || len(p.privateSites(siteActive)) != 0 || len(p.privateSites(siteRevoked)) != 1 {
+		t.Fatal("a revoked site is active", err)
+	}
+}
+
+// An active stored lab site is a site like a config one, its nodes named by
+// the site id so 2 sites' "pve1" never share a route.
+func TestStoredLabSitesJoinSites(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "10.0.0.9"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(p.Sites()) != 1 {
-		t.Fatal("a pending site is listed")
+		t.Fatal("a pending lab site is listed")
 	}
 	if err := s.PairedSiteState(id, siteActive); err != nil {
 		t.Fatal(err)
 	}
 	got := p.Sites()
-	if len(got) != 2 || got[0].Name != "b09" || got[1].Name != "alice" || got[1].Kind != "private" || got[1].Prefix != "10.1" {
+	if len(got) != 2 || got[1].Name != "gpu" || got[1].Nodes[0].Name != "s1-pve1" || got[1].Nodes[0].Target != "10.0.0.9" {
 		t.Fatal(got)
 	}
-	if n := got[1].Nodes[0].Name; n != "alice.pve1" || p.siteOfNode("alice.pve1").Name != "alice" || p.siteOfNode("pve1").Name != "b09" {
-		t.Fatal("node names collide", n)
+	if p.siteOfNode("s1-pve1").Name != "gpu" || p.siteOfNode("pve1").Name != "b09" {
+		t.Fatal("node names collide")
 	}
-	if err := s.PairedSiteState(id, siteRevoked); err != nil || len(p.Sites()) != 1 {
-		t.Fatal("a revoked site is listed", err)
+}
+
+// A stored row that takes a config site's name or a node target already in
+// use is left out, so it never stands in for a lab site or takes its route.
+func TestStoredSitesThatClashAreLeftOut(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	for _, c := range []struct {
+		kind, name string
+		nodes      []NodeConfig
+	}{
+		{siteKindLab, "b09", []NodeConfig{{Name: "pve2", Target: "y"}}},
+		{siteKindLab, "taker", []NodeConfig{{Name: "pve2", Target: "x"}}},
+		{siteKindLab, "empty", nil},
+		{siteKindPrivate, "nobody", nil},
+	} {
+		id, err := s.PairedSiteAdd(c.kind, tn, c.name, "", c.nodes)
+		if err != nil {
+			continue // refused at the door is fine too
+		}
+		if err := s.PairedSiteState(id, siteActive); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := s.PairedSiteAdd("private", int(num(tn["n"])), "alice", "10.2", nil); err == nil {
-		t.Fatal("a duplicate name was accepted")
+	if got := p.Sites(); len(got) != 1 || len(p.privateSites(siteActive)) != 0 {
+		t.Fatal("a clashing row is used", got)
 	}
-	if _, err := s.PairedSiteAdd("other", 1, "x", "", nil); err == nil {
-		t.Fatal("a bad kind was accepted")
+	if got := nodeNames(p); !slices.Equal(got, []string{"pve1"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestPairedSiteAddRefusesBadRows(t *testing.T) {
+	_, s, tn := pairedFixture(t)
+	if _, err := s.PairedSiteAdd(siteKindPrivate, tn, "alice", "10.1", []NodeConfig{{Name: "pve1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ kind, name, node string }{
+		{siteKindPrivate, "alice", "pve1"}, // the name is taken
+		{"other", "x", "pve1"},
+		{siteKindPrivate, "Bad.Name", "pve1"},
+		{siteKindPrivate, "bob", "a.pve1"},
+		{siteKindPrivate, "bob", ""},
+	} {
+		if _, err := s.PairedSiteAdd(c.kind, tn, c.name, "", []NodeConfig{{Name: c.node}}); err == nil {
+			t.Fatal("accepted", c)
+		}
 	}
 }
 
