@@ -245,21 +245,13 @@ func (p *Platform) UseAgents() {
 	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.nodeConfigs, Stored: p.storedTarget}
 }
 
-// storedTarget reports whether target is a node of a stored site, in any
-// state, and of no config site: a stored row that clashes with a config node
-// is left out of the sites (#1127) and must not take that node's route away.
+// storedTarget reports whether target is a node of a usable stored site,
+// in any state, by the target storedSites builds: a private site's node by
+// the name its site id gives it. storedSites leaves out rows that clash
+// with a config node or name a carrel-* target, so such a row never blocks
+// a config node, the gateway, the jump host or the backup.
 func (p *Platform) storedTarget(target string) bool {
-	if p.Store == nil {
-		return false
-	}
-	for _, s := range p.configSites() {
-		for _, n := range s.Nodes {
-			if n.Target == target {
-				return false
-			}
-		}
-	}
-	for _, s := range p.Store.pairedSites() {
+	for _, s := range p.storedSites() {
 		for _, n := range s.Nodes {
 			if n.Target == target {
 				return true

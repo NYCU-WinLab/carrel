@@ -406,34 +406,59 @@ type RoutedBackend struct {
 	Agents map[string]string
 	Nodes  func() []NodeConfig
 	// Stored reports a target that belongs to a stored site in any state.
-	// Such a target never falls back to SSH: a site that is not active has
-	// no route at all.
+	// Such a target never falls back to SSH when it has no route: a site
+	// that is not active has none.
 	Stored func(target string) bool
+}
+
+// route is the node carrel routes target to now, if any. Like the map it
+// replaces, a target 2 nodes share goes to the last of them.
+func (b *RoutedBackend) route(target string) (NodeConfig, bool) {
+	if b.Nodes == nil {
+		node, ok := b.Agents[target]
+		return NodeConfig{Name: node, Target: target, Transport: "agent"}, ok
+	}
+	var found NodeConfig
+	ok := false
+	for _, n := range b.Nodes() {
+		if n.Target == target {
+			found, ok = n, true
+		}
+	}
+	return found, ok
 }
 
 // agent is the node that serves target through the hub, if any.
 func (b *RoutedBackend) agent(target string) (string, bool) {
-	if b.Nodes == nil {
-		node, ok := b.Agents[target]
-		return node, ok
+	n, ok := b.route(target)
+	if !ok || n.Transport != "agent" {
+		return "", false
 	}
-	for _, n := range b.Nodes() {
-		if n.Target == target && n.Transport == "agent" {
-			return n.Name, true
-		}
-	}
-	return "", false
+	return n.Name, true
 }
 
-// errSiteNotActive refuses a call to a stored site that is not active.
+// unrouted reports a stored site's target that carrel does not route now:
+// its site is pending or revoked. It never falls back to SSH.
+func (b *RoutedBackend) unrouted(target string) bool {
+	_, ok := b.route(target)
+	return !ok && b.Stored != nil && b.Stored(target)
+}
+
+// errSiteNotActive refuses a stream to a stored site's node that has no
+// route or whose agent cannot stream.
 var errSiteNotActive = errors.New("the site of this node is not active")
+
+func siteNotActive(target string) Failure {
+	return Failure{D{"ok": false, "error": D{"code": "backend_unavailable", "message": "The site of this node is not active",
+		"component": "node_adapter", "backend_code": "site_not_active", "target": target, "recovery": "retry_infrastructure"}}}
+}
 
 func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any, error) {
 	if node, ok := b.agent(target); ok {
 		return b.Hub.Call(ctx, request, node, target)
 	}
-	if b.Stored != nil && b.Stored(target) {
-		return nil, errSiteNotActive
+	if b.unrouted(target) {
+		return nil, siteNotActive(target)
 	}
 	return b.SSH.Call(ctx, request, target)
 }
@@ -445,7 +470,10 @@ func (b *RoutedBackend) Stream(ctx context.Context, request D, target string) (i
 	if ok && b.Hub.Capable(node, "stream", time.Now()) {
 		return b.Hub.Stream(ctx, request, node)
 	}
-	if !ok && b.Stored != nil && b.Stored(target) {
+	// A stored site's node has no SSH console: not routed, or on an agent
+	// that cannot stream, it gets none. A config node's older agent still
+	// falls back to SSH.
+	if b.unrouted(target) || (ok && b.Stored != nil && b.Stored(target)) {
 		return nil, errSiteNotActive
 	}
 	s, ok := b.SSH.(Streamer)

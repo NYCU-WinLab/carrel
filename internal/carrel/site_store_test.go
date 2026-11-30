@@ -215,7 +215,7 @@ func TestAgentRoutesFollowStoredSites(t *testing.T) {
 		_, err := p.Backend.Call(ctx, D{"op": "status"}, target)
 		return err
 	}
-	if err := call("gpu-pve1"); err != errSiteNotActive {
+	if err := call("gpu-pve1"); notActive(err) {
 		t.Fatalf("pending: %v", err)
 	}
 	if err := s.PairedSiteState(id, siteActive); err != nil {
@@ -231,7 +231,7 @@ func TestAgentRoutesFollowStoredSites(t *testing.T) {
 	if _, ok := routed.agent("gpu-pve1"); ok {
 		t.Fatal("a revoked site keeps its route")
 	}
-	if err := call("gpu-pve1"); err != errSiteNotActive {
+	if err := call("gpu-pve1"); notActive(err) {
 		t.Fatalf("revoked: %v", err)
 	}
 	if _, err := routed.Stream(context.Background(), D{}, "gpu-pve1"); err != errSiteNotActive {
@@ -267,5 +267,99 @@ func TestAStoredClashDoesNotBlockAConfigNode(t *testing.T) {
 	}
 	if len(ssh.calls) != 1 {
 		t.Fatalf("SSH calls %v", ssh.calls)
+	}
+}
+
+// An active stored site on SSH routes over SSH, as it did before #1133; a
+// pending private site's node, known by its site id, has no route.
+func TestStoredSitesOnSSHAndPrivateNodes(t *testing.T) {
+	for _, transport := range []string{"ssh", ""} {
+		p, s, tn := pairedFixture(t)
+		p.Hub = NewAgentHub()
+		ssh := &countingBackend{}
+		p.Backend = ssh
+		p.UseAgents()
+		id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "gpu-pve1", Transport: transport}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Backend.Call(context.Background(), D{}, "gpu-pve1"); notActive(err) {
+			t.Fatalf("%q pending: %v", transport, err)
+		}
+		if err := s.PairedSiteState(id, siteActive); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Backend.Call(context.Background(), D{}, "gpu-pve1"); err != nil || len(ssh.calls) != 1 || ssh.calls[0] != "gpu-pve1" {
+			t.Fatalf("%q active: %v %v", transport, err, ssh.calls)
+		}
+	}
+	p, s, tn := pairedFixture(t)
+	p.Hub = NewAgentHub()
+	ssh := &countingBackend{}
+	p.Backend = ssh
+	p.UseAgents()
+	id, err := s.PairedSiteAdd(siteKindPrivate, tn, "alice", "", []NodeConfig{{Name: "box"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Backend.Call(context.Background(), D{}, pairedNodeName(id, "box")); notActive(err) || len(ssh.calls) != 0 {
+		t.Fatalf("pending private node: %v %v", err, ssh.calls)
+	}
+	if _, err := p.Backend.Call(context.Background(), D{}, ""); !notActive(err) {
+		t.Fatal("an empty target is not a stored node")
+	}
+}
+
+// notActive is true when err is NOT the site_not_active failure, so a test
+// reads "if notActive(err) { fail }".
+func notActive(err error) bool {
+	f, ok := err.(Failure)
+	return !ok || obj(f.Result["error"])["backend_code"] != "site_not_active"
+}
+
+// carrel-* targets and config aliases are never blocked by a stored row,
+// and a target 2 config nodes share goes to the last, as before #1133.
+func TestRoutesKeepInfrastructureAndConfigPrecedence(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	p.Config.Nodes = []NodeConfig{
+		{Name: "pve1", Target: "carrel-node", Transport: "agent"},
+		{Name: "pve2", Target: "carrel-node", Transport: "agent"},
+	}
+	p.Hub = NewAgentHub()
+	ssh := &countingBackend{}
+	p.Backend = ssh
+	p.UseAgents()
+	routed := p.Backend.(*RoutedBackend)
+	if node, ok := routed.agent("carrel-node"); !ok || node != "pve2" {
+		t.Fatalf("shared alias: %q", node)
+	}
+	for _, target := range []string{"carrel-gateway", "carrel-jump", "carrel-backup"} {
+		s.Exec(`INSERT INTO paired_sites(kind,tenant,state,name,prefix,nodes) VALUES('lab',?,'revoked',?,'',?)`, tn, "old-"+strings.TrimPrefix(target, "carrel-"), `[{"name":"pve9","target":"`+target+`"}]`)
+	}
+	s.reloadPairedSites()
+	for _, target := range []string{"carrel-gateway", "carrel-jump", "carrel-backup"} {
+		if _, err := p.Backend.Call(context.Background(), D{}, target); err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+	}
+	if len(ssh.calls) != 3 {
+		t.Fatalf("SSH calls %v", ssh.calls)
+	}
+}
+
+// An active stored agent node whose agent cannot stream gets no SSH
+// console.
+func TestStoredAgentNodeHasNoSSHConsole(t *testing.T) {
+	p, s, tn := pairedFixture(t)
+	p.Hub = NewAgentHub()
+	p.Backend = &countingBackend{}
+	p.UseAgents()
+	id, err := s.PairedSiteAdd(siteKindLab, tn, "gpu", "", []NodeConfig{{Name: "pve1", Target: "gpu-pve1", Transport: "agent"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(s.PairedSiteState(id, siteActive))
+	if _, err := p.Backend.(*RoutedBackend).Stream(context.Background(), D{}, "gpu-pve1"); err != errSiteNotActive {
+		t.Fatalf("stream: %v", err)
 	}
 }
