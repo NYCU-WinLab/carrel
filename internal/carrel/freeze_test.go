@@ -1331,6 +1331,9 @@ func TestDeletingAStaleFrozenRowKeepsTheThawedMachine(t *testing.T) {
 func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
 	p, b, _ := freezeSite(t)
 	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	// The freeze queued a gateway sync on the background sender. Let it
+	// finish before swapping the backend it reads.
+	settleGateway(t, p)
 	inner := b.call
 	b.call = func(r D, target string) (any, error) {
 		v, err := inner(r, target)
