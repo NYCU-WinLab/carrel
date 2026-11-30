@@ -138,6 +138,16 @@ UPDATE events SET data=json_set(json_remove(data,'$.function'),'$.service',json_
 			return digest(string(encoded([]any{d["tool"], withoutPortalKeys(obj(d["args"]))})))
 		})
 	},
+	// 5 to 6: paired sites beside the config's sites (#1088). A row has a
+	// kind (lab or private), the owner tenant, a state (pending, active or
+	// revoked), the name and address prefix, and the node names, each
+	// namespaced by the site. AUTOINCREMENT keeps an id from ever being
+	// issued twice, even after a row is deleted (PLAN 8.4).
+	func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE paired_sites(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT NOT NULL CHECK(kind IN ('lab','private')),tenant INTEGER NOT NULL REFERENCES tenants(n),state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','active','revoked')),name TEXT NOT NULL UNIQUE,prefix TEXT NOT NULL DEFAULT '',nodes TEXT NOT NULL DEFAULT '[]');
+CREATE INDEX paired_sites_tenant ON paired_sites(tenant);`)
+		return err
+	},
 }
 
 // SchemaVersion is the version this release writes and reads.

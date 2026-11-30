@@ -53,6 +53,9 @@ type Store struct {
 	// Schema is what opening did to the schema: the version, and the
 	// version it started from and the copy it took when it migrated.
 	Schema D
+	// paired caches the active paired sites (site_store.go). Sites runs inside
+	// transactions, where the one connection is taken, so it cannot query.
+	paired *pairedCache
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -66,7 +69,7 @@ func OpenStore(path string) (*Store, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{DB: db, q: db}
+	s := &Store{DB: db, q: db, paired: &pairedCache{}}
 	if _, e = db.Exec(`PRAGMA busy_timeout=10000`); e == nil {
 		e = enableWAL(db)
 	}
@@ -81,6 +84,7 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
+	s.reloadPairedSites()
 	return s, nil
 }
 
@@ -139,7 +143,7 @@ func (s *Store) Transaction(f func(*Store)) {
 	tx, e := s.DB.BeginTx(context.Background(), nil)
 	must(e)
 	defer tx.Rollback()
-	f(&Store{DB: s.DB, q: tx, Schema: s.Schema})
+	f(&Store{DB: s.DB, q: tx, Schema: s.Schema, paired: s.paired})
 	must(tx.Commit())
 }
 func decode(s string) D { var d D; must(json.Unmarshal([]byte(s), &d)); return d }

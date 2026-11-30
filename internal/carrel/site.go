@@ -20,19 +20,41 @@ type site struct {
 	NoGateway     bool
 	ServiceHosts  []ServiceHostConfig
 	IPv6Prefix    string
+	// Kind, Owner and ID are set for a site kept in the store (#1088): its
+	// kind ("lab" or "private"), its owner tenant and its serial id. A config
+	// site leaves them empty.
+	Kind   string
+	Owner  int
+	ID     int
+	Prefix string
 }
 
 // Sites lists the sites the control plane manages: the config's sites, or
-// the one its flat keys describe.
+// the one its flat keys describe, then the active paired sites of the store
+// (#1088). A config site comes first and keeps its name over a stored one,
+// so the first site stays the home site.
 func (p *Platform) Sites() []site {
 	c := p.Config
-	if len(c.Sites) == 0 {
-		return []site{{Name: or(c.Site, unnamedSite), PublicAddress: c.PublicAddress, Nodes: c.Nodes,
-			Fetch: c.Fetch, NoGateway: c.NoGateway, ServiceHosts: c.ServiceHosts, IPv6Prefix: c.IPv6Prefix}}
-	}
 	out := []site{}
+	if len(c.Sites) == 0 {
+		out = append(out, site{Name: or(c.Site, unnamedSite), PublicAddress: c.PublicAddress, Nodes: c.Nodes,
+			Fetch: c.Fetch, NoGateway: c.NoGateway, ServiceHosts: c.ServiceHosts, IPv6Prefix: c.IPv6Prefix})
+	}
 	for _, s := range c.Sites {
-		out = append(out, site(s))
+		out = append(out, site{Name: s.Name, PublicAddress: s.PublicAddress, Nodes: s.Nodes, Fetch: s.Fetch,
+			NoGateway: s.NoGateway, ServiceHosts: s.ServiceHosts, IPv6Prefix: s.IPv6Prefix})
+	}
+	if p.Store == nil {
+		return out
+	}
+	for _, s := range p.Store.activePairedSites() {
+		taken := false
+		for _, o := range out {
+			taken = taken || o.Name == s.Name
+		}
+		if !taken {
+			out = append(out, s)
+		}
 	}
 	return out
 }
