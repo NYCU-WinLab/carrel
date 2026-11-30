@@ -20,6 +20,8 @@ jobs:
       - run: go test ${{ github.event_name == 'push' && '-race' || '' }} ./... -count=1
       # The agent runs goroutines as root on members' machines: race-check it on every pull request.
       - run: go test -race -count=1 ./cmd/carrel-deployd/
+      # The control plane calls nodes in parallel goroutines: race-check it on every pull request (#1130).
+      - run: go test -race -count=1 ./internal/carrel/
       # The latest release's agent against this control plane (#561).
       - run: |
           mkdir -p /tmp/previous

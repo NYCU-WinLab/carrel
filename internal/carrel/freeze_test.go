@@ -13,6 +13,9 @@ import (
 
 // freezeSite is a site with a backup storage and one stopped machine whose
 // adapter calls are listed in order.
+// seenMu guards the calls freezeSite records: a reconcile calls nodes in parallel.
+var seenMu sync.Mutex
+
 func freezeSite(t *testing.T) (*Platform, *fakeBackend, *[]string) {
 	t.Helper()
 	p, b := fixture(t)
@@ -26,7 +29,9 @@ func freezeSite(t *testing.T) (*Platform, *fakeBackend, *[]string) {
 		// The gateway sync runs on the sender's goroutine (#800), so tests
 		// that read seen cannot see it without a race.
 		if op != "sync" {
+			seenMu.Lock()
 			*seen = append(*seen, op)
+			seenMu.Unlock()
 		}
 		switch r["op"] {
 		case "status":
