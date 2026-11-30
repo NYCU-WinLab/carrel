@@ -496,9 +496,9 @@ func (e *Execution) Reconcile() D {
 	}
 	// Each site keeps its own sent state, and its first node applies SDN
 	// there (#1118). A site whose first node fails gets nothing more this
-	// pass; the other sites still get their followers, and the home site its
-	// gateway and jump host. The first failure is raised at the end. A home
-	// first node that fails stops the pass at once, as with 1 site.
+	// pass; the other sites still get their followers. The gateway, the jump
+	// host and IPv6 follow the home site's first node, so they wait for it.
+	// The first failure is raised at the end.
 	var result D
 	var firstFailure any
 	firsts, sentTo := D{}, map[string]bool{}
@@ -534,38 +534,18 @@ func (e *Execution) Reconcile() D {
 			result = D{"node": reply}
 		}
 	}
-	if result == nil {
-		if firstFailure != nil {
-			panic(firstFailure)
+	homeOK := result != nil
+	if !homeOK {
+		if firstFailure == nil {
+			fail("backend_unavailable", "The home site has no node to reconcile", D{"recovery": "retry_infrastructure"})
 		}
-		fail("backend_unavailable", "The home site has no node to reconcile", D{"recovery": "retry_infrastructure"})
+		result = D{}
 	}
-	e.recordIPv6(result["node"])
-	// The gateway goes after the first node, whose guest firewalls admit it,
-	// and together with the other nodes.
-	// The build reads the store, so it stays under the writer. A build failure
-	// (an expired or missing pair) panics only after the other nodes and the
-	// jump host have their state, as before. The send runs off the lock
-	// (#800): Reconcile does not report delivery failures; the maintenance
-	// pass retries them.
 	var gatewayDone sync.WaitGroup
-	var g gatewaySync
-	buildFailure := attempt(func() { g = e.BuildGatewaySync(state) })
-	if buildFailure == nil {
-		e.P.gateway.Submit(g)
-	}
+	var buildFailure any
 	var jump any
-	if e.jumpEnabled() && !e.deferJump {
-		// Store reads stay on this goroutine; only the request runs beside.
-		// jumpMu is taken before the read and released after the send, so an
-		// older map cannot follow a newer one (syncJumpNow).
-		keys, certs, gen := e.lockJumpState()
-		gatewayDone.Add(1)
-		go func() {
-			defer gatewayDone.Done()
-			defer e.P.jumpMu.Unlock()
-			jump = e.syncJumpResending(keys, certs, gen)
-		}()
+	if homeOK {
+		e.homeFollowUps(state, &gatewayDone, &buildFailure, &jump, result)
 	}
 	// Followers only of the sites whose first node took this state.
 	var rest []nodeRef
@@ -615,6 +595,37 @@ func (e *Execution) Reconcile() D {
 		result["jump"] = jump
 	}
 	return result
+}
+
+// homeFollowUps runs what follows the home site's first node: its IPv6
+// record, the gateway (after the first node, whose guest firewalls admit
+// it) and the jump host, beside the other nodes.
+func (e *Execution) homeFollowUps(state D, gatewayDone *sync.WaitGroup, buildFailure, jump *any, result D) {
+	e.recordIPv6(result["node"])
+	// The gateway goes after the first node, whose guest firewalls admit it,
+	// and together with the other nodes.
+	// The build reads the store, so it stays under the writer. A build failure
+	// (an expired or missing pair) panics only after the other nodes and the
+	// jump host have their state, as before. The send runs off the lock
+	// (#800): Reconcile does not report delivery failures; the maintenance
+	// pass retries them.
+	var g gatewaySync
+	*buildFailure = attempt(func() { g = e.BuildGatewaySync(state) })
+	if *buildFailure == nil {
+		e.P.gateway.Submit(g)
+	}
+	if e.jumpEnabled() && !e.deferJump {
+		// Store reads stay on this goroutine; only the request runs beside.
+		// jumpMu is taken before the read and released after the send, so an
+		// older map cannot follow a newer one (syncJumpNow).
+		keys, certs, gen := e.lockJumpState()
+		gatewayDone.Add(1)
+		go func() {
+			defer gatewayDone.Done()
+			defer e.P.jumpMu.Unlock()
+			*jump = e.syncJumpResending(keys, certs, gen)
+		}()
+	}
 }
 
 // RefreshStorage asks each node about the machines it holds and adds a

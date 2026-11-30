@@ -583,6 +583,42 @@ func TestAFailedSiteDoesNotHoldUpTheOthers(t *testing.T) {
 	}
 }
 
+// A home first node that fails holds back only what follows it (gateway,
+// jump host, IPv6): another site's first node and followers still get the
+// state, and the home site's followers do not (#1118).
+func TestAFailedHomeSiteHoldsBackOnlyItsOwn(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	twoSites(p)
+	p.Config.Sites[1].Nodes = append(p.Config.Sites[1].Nodes, NodeConfig{Name: "gpu02", Target: "gpu02"})
+	e := p.execution(context.Background())
+	sites := p.Sites()
+	homeFirst, homeFollower := sites[0].Nodes[0].Target, sites[0].Nodes[1].Target
+	var mu sync.Mutex
+	got := map[string]D{}
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			if target == homeFirst {
+				return nil, errors.New("connection refused")
+			}
+			mu.Lock()
+			got[target] = r
+			mu.Unlock()
+		}
+		return D{}, nil
+	}
+	if attempt(func() { e.Reconcile() }) == nil {
+		t.Fatal("the home site's failed send must be raised")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got[sites[1].Nodes[0].Target] == nil || got["gpu02"] == nil || got["gpu02"]["first"] != false {
+		t.Fatalf("the healthy site must get its state: %v", got)
+	}
+	if got[homeFollower] != nil {
+		t.Fatal("a follower of the failed home site got the state")
+	}
+}
+
 // An empty database asks every site's first node: a site another database
 // configured is not overwritten, even when the home site is new (#1118).
 func TestAnEmptyDatabaseChecksEverySite(t *testing.T) {
