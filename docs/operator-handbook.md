@@ -505,6 +505,10 @@ The agent's certificate is issued when the agent fetches it (#1093, part 2). Unt
 the site is revoked, no agent of it is admitted. A request does not expire; reject one that is no
 longer wanted.
 
+A restore of the store rewinds the site id sequence and the octet mark. After a restore, approve no
+private site until you have checked the audit log for `private_site_approve` rows newer than the
+backup; their ids and octets may still be in use (#1155).
+
 ### Plugins
 
 A plugin is a service on a unix socket, `<name>.sock`, in the agent's `plugin_dir`

@@ -544,11 +544,37 @@ func TestPrivateSiteApproval(t *testing.T) {
 	p.Store.SitePut(privatePoolKind, privatePoolID, D{"next": lastPrivateOctet + 1})
 	id = fileSite(t, p, client, srv.URL)
 	before := len(p.Store.pairedSites())
+	if r := approve(id, true); failure(r)["code"] != "capacity_exhausted" {
+		t.Fatalf("dry run on an empty pool: %v", r)
+	}
 	if r := approve(id, false); failure(r)["code"] != "capacity_exhausted" || obj(failure(r)["details"])["pool"] != "private_site_octets" && failure(r)["pool"] != "private_site_octets" {
 		t.Fatalf("empty pool: %v", r)
 	}
 	if len(p.Store.pairedSites()) != before || p.Store.Get("requests", id)["status"] != "pending" {
 		t.Fatal("a refused approval wrote")
+	}
+}
+
+// A stored lab site's prefix never moves the private pool, and its node
+// target blocks the carrel name it equals.
+func TestPrivateSiteApprovalAndLabRows(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	tn := integer(p.Store.Tenants()[0]["n"])
+	lab, err := p.Store.PairedSiteAdd(siteKindLab, tn, "gpu", "10.200.0.0/16", []NodeConfig{{Name: "pve1", Target: "s2-pve"}})
+	must(err)
+	must(p.Store.PairedSiteState(lab, siteActive))
+	admin := person("root", true)
+	id := fileSite(t, p, client, srv.URL)
+	if r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin); failure(r)["code"] != "conflict" {
+		t.Fatalf("a lab target: %v", r)
+	}
+	p.Store.Exec(`UPDATE paired_sites SET nodes='[{"name":"pve1","target":"gpu-pve1"}]' WHERE id=?`, lab)
+	p.Store.reloadPairedSites()
+	r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin)
+	if got := obj(r["site"]); got["prefix"] != "10.1.0.0/16" {
+		t.Fatalf("a lab prefix moved the pool: %v", r)
 	}
 }
 

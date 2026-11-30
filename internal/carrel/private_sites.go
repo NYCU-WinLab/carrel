@@ -27,30 +27,35 @@ const (
 // privatePrefix is the address pool of the private site with octet o.
 func privatePrefix(o int) string { return fmt.Sprintf("10.%d.0.0/16", o) }
 
-// privateOctet reads the octet back from a stored prefix.
-func privateOctet(prefix string) (int, bool) {
-	p, err := netip.ParsePrefix(prefix)
-	if err != nil || p.Bits() != 16 || !p.Addr().Is4() {
+// privateOctet reads the octet back from a private site's stored prefix:
+// only one of the pool, so a lab row's prefix never moves the mark.
+func privateOctet(v site) (int, bool) {
+	if v.Kind != siteKindPrivate {
+		return 0, false
+	}
+	p, err := netip.ParsePrefix(v.Prefix)
+	if err != nil || !p.Addr().Is4() || p.Bits() < 16 {
 		return 0, false
 	}
 	b := p.Addr().As4()
-	if b[0] != 10 || b[2] != 0 || b[3] != 0 {
+	o := int(b[1])
+	if b[0] != 10 || o < firstPrivateOctet || o > lastPrivateOctet || o == skippedOctet {
 		return 0, false
 	}
-	return int(b[1]), true
+	return o, true
 }
 
-// nextPrivateOctet takes the next octet of the pool and moves the mark past
-// it. It runs in the approval's transaction, so a rollback gives it back.
-// The mark never falls below an octet a row already holds, so a row written
-// some other way is never handed out twice.
-func (s *Store) nextPrivateOctet() int {
+// peekPrivateOctet is the octet the next approval takes, read only; an
+// empty pool fails with capacity_exhausted. The mark never falls below an
+// octet a private row already holds, so a row written some other way is
+// never handed out twice.
+func (s *Store) peekPrivateOctet(rows []site) int {
 	next := firstPrivateOctet
 	if r := s.SiteGet(privatePoolKind, privatePoolID); r != nil {
 		next = max(next, integer(r["next"]))
 	}
-	for _, v := range s.queryPairedSites() {
-		if o, ok := privateOctet(v.Prefix); ok {
+	for _, v := range rows {
+		if o, ok := privateOctet(v); ok {
 			next = max(next, o+1)
 		}
 	}
@@ -61,8 +66,25 @@ func (s *Store) nextPrivateOctet() int {
 		fail("capacity_exhausted", "The private site address pool 10.1 to 10.99 is used up", D{"pool": "private_site_octets",
 			"limit": maxPrivateSites, "recovery": "contact_administrator"})
 	}
+	return next
+}
+
+// nextPrivateOctet takes that octet and moves the mark past it, in the
+// approval's transaction, so a rollback gives it back.
+func (s *Store) nextPrivateOctet(rows []site) int {
+	next := s.peekPrivateOctet(rows)
 	s.SitePut(privatePoolKind, privatePoolID, D{"next": next + 1})
 	return next
+}
+
+// privateAllowance refuses a member who already has a pending or active
+// private site, read from the rows of the approval's transaction.
+func privateAllowance(rows []site, n int) {
+	for _, v := range rows {
+		if v.Kind == siteKindPrivate && v.Owner == n && (v.State == sitePending || v.State == siteActive) {
+			fail("conflict", "The member already has a private site; revoke it first or reject the request", D{"site": v.Name, "recovery": "revise_request"})
+		}
+	}
 }
 
 // privateSiteName is the name of a member's new private site: their slug,
@@ -80,7 +102,7 @@ func (e *Execution) privateSiteName(slug string, n int, rows []site) string {
 	if !sitePattern.MatchString(base) {
 		base = fmt.Sprintf("member-%d", n)
 	}
-	for k := 1; k <= maxPrivateSites+1; k++ {
+	for k := 1; k <= len(taken)+1; k++ {
 		name := base
 		if k > 1 {
 			suffix := fmt.Sprintf("-%d", k)
@@ -102,11 +124,7 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 	if t == nil || t["status"] != "active" || !strings.HasPrefix(str(t["subject"]), "user:") {
 		fail("conflict", "The member's personal tenant is not active; reject the request", D{"recovery": "revise_request"})
 	}
-	for _, v := range e.S.pairedSites() {
-		if v.Kind == siteKindPrivate && v.Owner == n && (v.State == sitePending || v.State == siteActive) {
-			fail("conflict", "The member already has a private site; revoke it first or reject the request", D{"site": v.Name, "recovery": "revise_request"})
-		}
-	}
+	privateAllowance(e.S.pairedSites(), n)
 	_, key, err := checkPairingCSR(str(r["csr"]))
 	if err != nil || !secureEqual(key, str(r["key_sha256"])) {
 		fail("conflict", "The request's certificate request does not match its key; reject it", D{"recovery": "revise_request"})
@@ -116,6 +134,7 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		fail("conflict", "The request names no usable node; reject it", D{"recovery": "revise_request"})
 	}
 	if dry {
+		e.S.peekPrivateOctet(e.S.pairedSites())
 		r["status"] = "planned_approval"
 		return D{"request": publicRequests([]D{r})[0], "dry_run": true,
 			"site": D{"name": e.privateSiteName(str(t["slug"]), n, e.S.pairedSites()), "kind": siteKindPrivate}}
@@ -125,20 +144,31 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 	// committed or rolled back.
 	defer e.S.reloadPairedSites()
 	e.Transaction(func(tx *Execution) {
-		name := tx.privateSiteName(str(t["slug"]), n, tx.S.queryPairedSites())
-		octet := tx.S.nextPrivateOctet()
+		// Read the rows again here: the checks above read the cache.
+		rows := tx.S.queryPairedSites()
+		privateAllowance(rows, n)
+		octet := tx.S.nextPrivateOctet(rows)
+		name := tx.privateSiteName(str(t["slug"]), n, rows)
 		id, err := tx.S.insertPairedSite(siteKindPrivate, n, siteActive, name, privatePrefix(octet), nodes)
 		if err != nil {
 			fail("backend_unavailable", "The store could not be written", D{"recovery": "retry_infrastructure"})
 		}
 		// storedSites leaves out a row whose carrel node name a config
-		// node uses as its name or target; refuse that here instead.
+		// node or a stored lab node uses as its name or target; refuse
+		// that here instead.
 		carrel := pairedNodeName(id, nodes[0].Name)
+		taken := []NodeConfig{}
 		for _, c := range tx.P.configSites() {
-			for _, cn := range c.Nodes {
-				if cn.Name == carrel || cn.Target == carrel {
-					fail("conflict", "A lab node already uses the node name "+carrel+"; rename that node or reject the request", D{"recovery": "revise_request"})
-				}
+			taken = append(taken, c.Nodes...)
+		}
+		for _, v := range rows {
+			for _, vn := range v.Nodes {
+				taken = append(taken, NodeConfig{Name: pairedNodeName(v.ID, vn.Name), Target: vn.Target})
+			}
+		}
+		for _, cn := range taken {
+			if cn.Name == carrel || cn.Target == carrel {
+				fail("conflict", "A lab node already uses the node name "+carrel+"; rename that node or reject the request", D{"recovery": "revise_request"})
 			}
 		}
 		r["status"], r["decided_by"] = "approved", w["sub"]
