@@ -2152,55 +2152,6 @@
       }
     },
     {
-      "name": "site_pair",
-      "description": "Mint a single-use pairing code to join your own Proxmox host as a private site. Only your personal tenant can pair (omit tenant); a project tenant is refused. A member has 1 private site; a second needs a request an admin approves. The result holds the control plane URL, a token of 256 random bits and, when known, the CA fingerprint of the control plane's agent listener. It is shown once: carrel keeps only the token's SHA-256. The code expires after 1 hour and works once. A tenant has 1 pending code: minting again replaces it.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "tenant": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{0,31}$"
-          },
-          "dry_run": {
-            "type": "boolean",
-            "default": false,
-            "description": "Preview only: no resource writes or reservations (audit is recorded). Returns quota_before, delta, quota_after, requirements and ready_to_apply. No follow-up list/quota/key checks are needed to prove it made no changes."
-          }
-        },
-        "additionalProperties": false
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "openWorldHint": false
-      }
-    },
-    {
-      "name": "site_pair_cancel",
-      "description": "Drop your pending pairing code, if any. Use it when a code leaked or is no longer needed.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "tenant": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{0,31}$"
-          },
-          "dry_run": {
-            "type": "boolean",
-            "default": false,
-            "description": "Preview only: no resource writes or reservations (audit is recorded). Returns quota_before, delta, quota_after, requirements and ready_to_apply. No follow-up list/quota/key checks are needed to prove it made no changes."
-          }
-        },
-        "additionalProperties": false
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-      }
-    },
-    {
       "name": "iso_import",
       "description": "Download an installer ISO into this tenant's images, from a public http(s) URL with its SHA-256. carrel's fetch container downloads it (public addresses only, at most 20 GB and the tenant's remaining images_gb, under 2 MB/s for 60 seconds aborts, 3 hours at most), checks the checksum and stores it read-only on the site's shared storage, private to the tenant. One import per tenant and three per site run at once; more wait. Waits up to 55 seconds; follow a longer download with operation_get.",
       "inputSchema": {
@@ -6181,9 +6132,7 @@
       "public_ip_request",
       "public_ip_list",
       "public_ip_bind",
-      "public_ip_release",
-      "site_pair",
-      "site_pair_cancel"
+      "public_ip_release"
     ],
     "apps": [
       "app_link",

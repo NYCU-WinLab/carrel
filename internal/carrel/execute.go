@@ -323,8 +323,6 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		return e.NetworkAction(tool, a, t)
 	case "domain_add", "domain_list", "domain_remove":
 		return e.DomainAction(tool, a, t)
-	case "site_pair", "site_pair_cancel":
-		return e.SitePair(tool, a, t)
 	case "vpn_client_add", "vpn_client_list", "vpn_client_remove":
 		return e.VPNAction(tool, a, t)
 	case "iso_import", "image_import":
