@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.24.0](https://github.com/NYCU-WinLab/carrel/compare/v0.23.0...v0.24.0) (2026-11-30)
+
+
+### Features
+
+* **agent:** public pairing listener and redeem route ([#1148](https://github.com/NYCU-WinLab/carrel/issues/1148)) ([4c5cd2e](https://github.com/NYCU-WinLab/carrel/commit/4c5cd2e763cb87a04ea7fa00abc3ba495b1c75fb))
+* **install:** add a private mode to the site file and skip CT 100 and CT 101 ([#1131](https://github.com/NYCU-WinLab/carrel/issues/1131)) ([57b0a79](https://github.com/NYCU-WinLab/carrel/commit/57b0a799b02119eb1aec62f7e61a660ba7f8998a))
+* **network:** render nft rules for the private-site star ([#1129](https://github.com/NYCU-WinLab/carrel/issues/1129)) ([0a4055b](https://github.com/NYCU-WinLab/carrel/commit/0a4055be45fdb39a8d20c2c799ad1b0c50f221df))
+* **network:** render WireGuard peers for private sites ([#1128](https://github.com/NYCU-WinLab/carrel/issues/1128)) ([d524956](https://github.com/NYCU-WinLab/carrel/commit/d52495628db0a69e227992232cc0c10e17ea36ff))
+* **pairing:** admin approval issues the private site's id, octet and name ([#1154](https://github.com/NYCU-WinLab/carrel/issues/1154)) ([4783492](https://github.com/NYCU-WinLab/carrel/commit/47834925824adec1797e53beea1e05cf3cfefeab))
+* **pairing:** mint a single-use pairing token (site_pair, site_pair_cancel) ([#1134](https://github.com/NYCU-WinLab/carrel/issues/1134)) ([5cf5e34](https://github.com/NYCU-WinLab/carrel/commit/5cf5e340d9eb5c80a026c013e6dc3622331495df))
+* **pairing:** mint a single-use pairing token (site_pair, site_pair_cancel) ([#1135](https://github.com/NYCU-WinLab/carrel/issues/1135)) ([104544b](https://github.com/NYCU-WinLab/carrel/commit/104544b274e1d4384e1b17861f13f37bb6178693))
+* **sites:** keep paired sites in the store beside config sites ([#1125](https://github.com/NYCU-WinLab/carrel/issues/1125)) ([d430e3d](https://github.com/NYCU-WinLab/carrel/commit/d430e3d923aa9af1c1da854c313615591be992fa))
+
+
+### Bug fixes
+
+* **agent:** route agent calls by the sites as they are now ([#1151](https://github.com/NYCU-WinLab/carrel/issues/1151)) ([3c16828](https://github.com/NYCU-WinLab/carrel/commit/3c168281a01cbbe8ee7ba6c8a4653865892eec29))
+* **capabilities:** gate a tool by the target site's features ([#1106](https://github.com/NYCU-WinLab/carrel/issues/1106)) ([a796f29](https://github.com/NYCU-WinLab/carrel/commit/a796f29a391a6ba8d90a6c7027349f77f8eebca9))
+* **sites:** keep private sites out of Sites ([#1127](https://github.com/NYCU-WinLab/carrel/issues/1127)) ([03ca116](https://github.com/NYCU-WinLab/carrel/commit/03ca116b1e46fe5b55bd8ddc858814b6c7e7579c))
+
 ## [0.23.0](https://github.com/NYCU-WinLab/carrel/compare/v0.22.0...v0.23.0) (2026-11-29)
 
 
