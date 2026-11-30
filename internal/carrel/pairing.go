@@ -142,7 +142,7 @@ func (e *Execution) SitePair(tool string, a, w, t D) D {
 	if e.P.Config.PairingURL == "" {
 		fail("unavailable", "Pairing is not set up on this control plane", D{"recovery": "contact_administrator"})
 	}
-	_, ca, err := PairingCA(e.P.Config)
+	_, ca, err := e.P.pairing()
 	if err != nil {
 		slog.Error("pairing_ca_unreadable", "error", err)
 		fail("unavailable", "Pairing is not available right now", D{"recovery": "contact_administrator"})
@@ -162,7 +162,7 @@ func (e *Execution) SitePair(tool string, a, w, t D) D {
 	})
 	return D{"dry_run": false, "token": token, "pairing_url": e.P.Config.PairingURL, "ca_sha256": ca,
 		"expires_at": eventTime(c.ExpiresAt), "replaced_codes": replaced,
-		"next_action": "On the Proxmox host, run carrel-agent -pair and paste the token, the pairing URL and the CA fingerprint when it asks. The token works once and is shown only now."}
+		"next_action": "Give the token, pairing_url and ca_sha256 to the agent on your Proxmox host. The token works once and is shown only now."}
 }
 
 // privateSiteAllowance refuses a member who already has a private site,
@@ -184,19 +184,31 @@ func (e *Execution) privateSiteAllowance(n int) {
 
 // redeemPairing spends a pairing token and files the private site request
 // an admin approves (#1093). The token is taken in the transaction that
-// writes the request, so a refusal after it (a suspended tenant, a second
-// site) rolls the token back. Every token that does not pair fails with
-// code forbidden, which the listener answers in 1 way.
+// writes the request and its audit row, so a refusal after it (a suspended
+// tenant, a second site) rolls the token back. Every token that does not
+// pair fails with code forbidden, which the listener answers in 1 way.
+//
+// A redeem whose answer was lost can be sent again: the same token with the
+// same key gets the same answer while the request is pending. The request
+// keeps the token's SHA-256 for that, as the code did.
 func (p *Platform) redeemPairing(ctx context.Context, token, csr, keySHA256, node string, from netip.Addr) D {
 	p.writer.Lock()
 	defer p.writer.Unlock()
+	if ctx.Err() != nil {
+		// The agent gave up while the writer was busy; spending its token
+		// now would answer nobody.
+		fail("backend_unavailable", "pairing request cancelled")
+	}
 	e := p.execution(ctx)
+	digest := pairingDigest(token)
 	var out D
-	var c pairingCode
 	e.Transaction(func(tx *Execution) {
-		var ok bool
-		c, ok = tx.S.takePairingCode(token)
+		c, ok := tx.S.takePairingCode(token)
 		if !ok {
+			if again := redeemedAs(tx.S, digest, keySHA256); again != nil {
+				out = again
+				return
+			}
 			fail("forbidden", "pairing refused")
 		}
 		t := tx.S.TenantN(c.TenantN)
@@ -205,11 +217,41 @@ func (p *Platform) redeemPairing(ctx context.Context, token, csr, keySHA256, nod
 		}
 		tx.privateSiteAllowance(c.TenantN)
 		r := D{"id": randomID()[:16], "tenant_n": c.TenantN, "kind": privateSiteRequest, "status": "pending", "actor": c.By,
-			"created_at": time.Now().Unix(), "node": node, "csr": csr, "key_sha256": keySHA256, "redeemed_from": from.String()}
+			"created_at": time.Now().Unix(), "node": node, "csr": csr, "key_sha256": keySHA256, "pairing_sha256": digest, "redeemed_from": from.String()}
 		tx.Put("requests", r["id"], c.TenantN, r)
-		out = D{"ok": true, "state": "pending_approval", "request": r["id"], "tenant": t["slug"],
-			"next_action": "An admin approves the site; the agent then fetches its certificate with the same key."}
+		tx.S.Log(c.By, c.TenantN, "site_pair_redeem", D{"request": r["id"], "node": node, "from": from.String()}, "ok")
+		out = redeemAnswer(r, t)
 	})
-	e.S.Log(c.By, c.TenantN, "site_pair_redeem", D{"request": out["request"], "node": node, "from": from.String()}, "ok")
 	return out
+}
+
+func redeemAnswer(r, t D) D {
+	return D{"ok": true, "state": "pending_approval", "request": r["id"], "tenant": t["slug"],
+		"next_action": "An admin approves the site; the agent then fetches its certificate with the same key."}
+}
+
+// redeemedAs is the answer to a redeem already filed with this token and
+// key, while its request is pending, or nil.
+func redeemedAs(s *Store, digest, keySHA256 string) D {
+	for _, r := range s.Objects("requests") {
+		if r["kind"] == privateSiteRequest && r["status"] == "pending" && secureEqual(str(r["pairing_sha256"]), digest) && secureEqual(str(r["key_sha256"]), keySHA256) {
+			return redeemAnswer(r, s.TenantN(integer(r["tenant_n"])))
+		}
+	}
+	return nil
+}
+
+// pairingKnown is the redeem's check before the writer: found is false for
+// a token that names neither a stored code nor a pending request filed with
+// it and this key. A token filed before gets its answer back here, without
+// the writer.
+func (p *Platform) pairingKnown(token, keySHA256 string) (D, bool) {
+	digest := pairingDigest(token)
+	if p.Store.SiteGet(pairingCodeKind, digest) != nil {
+		return nil, true
+	}
+	if again := redeemedAs(p.Store, digest, keySHA256); again != nil {
+		return again, true
+	}
+	return nil, false
 }

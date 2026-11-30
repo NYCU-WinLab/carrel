@@ -15,9 +15,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -33,17 +35,22 @@ import (
 // writes them to dir. It returns the config fields and the CA's DER.
 func pairingFiles(t *testing.T, dir, host string) (Config, []byte) {
 	t.Helper()
+	return pairingFilesAt(t, dir, host, time.Now().Add(-time.Hour), time.Now().Add(24*time.Hour))
+}
+
+func pairingFilesAt(t *testing.T, dir, host string, notBefore, notAfter time.Time) (Config, []byte) {
+	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
 	caTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "carrel agent CA"}, IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-72 * time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
 	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
 	must(err)
 	ca, err := x509.ParseCertificate(caDER)
 	must(err)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
-	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: notBefore, NotAfter: notAfter,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		leafTmpl.IPAddresses = append(leafTmpl.IPAddresses, ip.AsSlice())
@@ -87,21 +94,39 @@ func p256CSR(t *testing.T) string {
 	return testCSR(t, key)
 }
 
-// pairingServer serves p's pairing handler over real TLS with the
-// configured certificate; the client trusts only the pinned CA.
+// pairingServer serves p's pairing handler over real TLS with the listener's
+// own configuration. The client starts with only the URL and the pin
+// site_pair shows, as an agent does.
 func pairingServer(t *testing.T, p *Platform, limit *ipLimiter) (*httptest.Server, *http.Client) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(p.pairingHandler(limit))
-	pair, err := tls.LoadX509KeyPair(p.Config.PairingCertFile, p.Config.PairingKeyFile)
+	cfg, err := p.PairingTLS()
 	must(err)
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS13}
+	srv.TLS = cfg
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	ca, _, err := PairingCA(p.Config)
+	_, pin, err := p.pairing()
 	must(err)
-	roots := x509.NewCertPool()
-	roots.AddCert(ca)
-	return srv, &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}}
+	return srv, pinnedClient(pin, "127.0.0.1")
+}
+
+// pinnedClient trusts a server whose chain holds the CA with this pin and
+// whose leaf chains to that CA for host.
+func pinnedClient(pin, host string) *http.Client {
+	verify := func(raw [][]byte, _ [][]*x509.Certificate) error {
+		for _, der := range raw[1:] {
+			if pairingPin(der) != pin {
+				continue
+			}
+			ca, err := x509.ParseCertificate(der)
+			if err != nil {
+				return err
+			}
+			return verifyPairingChain(raw, ca, host, time.Now())
+		}
+		return errors.New("no certificate in the chain matches the pin")
+	}
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: verify, MinVersion: tls.VersionTLS13}}}
 }
 
 func redeem(t *testing.T, c *http.Client, url string, body any) (int, []byte) {
@@ -138,8 +163,13 @@ func TestPairingConfig(t *testing.T) {
 		"partial":         {PairingListen: good.PairingListen},
 		"bad listen":      merged(good, func(c *Config) { c.PairingListen = "pair" }),
 		"agent listener":  merged(good, func(c *Config) { c.AgentListen = c.PairingListen }),
+		"overlap":         merged(good, func(c *Config) { c.AgentListen = "0.0.0.0:8444" }),
 		"http":            merged(good, func(c *Config) { c.PairingURL = "http://140.113.60.184:8444" }),
 		"path":            merged(good, func(c *Config) { c.PairingURL = "https://140.113.60.184:8444/x" }),
+		"slash":           merged(good, func(c *Config) { c.PairingURL = "https://140.113.60.184:8444/" }),
+		"query":           merged(good, func(c *Config) { c.PairingURL = "https://140.113.60.184:8444?" }),
+		"fragment":        merged(good, func(c *Config) { c.PairingURL = "https://140.113.60.184:8444#" }),
+		"port":            merged(good, func(c *Config) { c.PairingURL = "https://140.113.60.184:99999" }),
 		"user":            merged(good, func(c *Config) { c.PairingURL = "https://u@140.113.60.184:8444" }),
 		"other host":      merged(good, func(c *Config) { c.PairingURL = "https://140.113.60.185:8444" }),
 		"other CA":        merged(good, func(c *Config) { c.PairingCAFile = other.PairingCAFile }),
@@ -226,7 +256,9 @@ func TestPairingRedeem(t *testing.T) {
 	if len(p.Store.pairingCodes()) != 0 {
 		t.Fatal("the token was not spent")
 	}
-	// Replayed, unknown and expired tokens: 1 answer, byte for byte.
+	// Replayed (with another key: the same key gets its answer again),
+	// unknown and expired tokens: 1 answer, byte for byte.
+	csr = p256CSR(t)
 	_, replay := redeem(t, client, srv.URL, D{"token": token, "csr": csr, "node": "pve"})
 	_, unknown := redeem(t, client, srv.URL, D{"token": newPairingToken(), "csr": csr, "node": "pve"})
 	expired := newPairingToken()
@@ -456,4 +488,167 @@ func forgedCSR(t *testing.T) string {
 	block, _ := pem.Decode([]byte(testCSR(t, key)))
 	block.Bytes[len(block.Bytes)-1] ^= 0xff
 	return string(pem.EncodeToMemory(block))
+}
+
+// A lost answer can be fetched again with the same token and key; a body
+// with trailing data or a CSR with text around it spends nothing; a redeem
+// whose caller left while the writer was busy spends nothing.
+func TestPairingRedeemEdges(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	token := str(p.Execute(context.Background(), "site_pair", D{}, person("alice", false))["token"])
+	csr := p256CSR(t)
+	body := encoded(D{"token": token, "csr": csr, "node": "pve"})
+	for name, raw := range map[string][]byte{
+		"trailing object": append(append([]byte{}, body...), []byte(`{"x":1}`)...),
+		"trailing text":   append(append([]byte{}, body...), []byte(`garbage`)...),
+		"leading text":    encoded(D{"token": token, "csr": "note " + csr, "node": "pve"}),
+		"pem headers":     encoded(D{"token": token, "csr": strings.Replace(csr, "-----\n", "-----\nProc-Type: 4,ENCRYPTED\n\n", 1), "node": "pve"}),
+	} {
+		if code, out := redeem(t, client, srv.URL, raw); code != 400 {
+			t.Errorf("%s: %d %s", name, code, out)
+		}
+	}
+	if len(p.Store.pairingCodes()) != 1 {
+		t.Fatal("a refused body spent the token")
+	}
+	// The caller is gone by the time the writer is free.
+	p.writer.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan any)
+	go func() {
+		done <- attempt(func() { p.redeemPairing(ctx, token, csr, "k", "pve", netip.MustParseAddr("192.0.2.1")) })
+	}()
+	cancel()
+	time.Sleep(20 * time.Millisecond)
+	p.writer.Unlock()
+	if <-done == nil || len(p.Store.pairingCodes()) != 1 {
+		t.Fatal("a cancelled redeem spent the token")
+	}
+	code, first := redeem(t, client, srv.URL, D{"token": token, "csr": "\n " + csr + " \n", "node": "pve"})
+	if code != 202 {
+		t.Fatalf("redeem: %d %s", code, first)
+	}
+	reqs := p.Store.Objects("requests", 1)
+	if len(reqs) != 1 || reqs[0]["csr"] != csr {
+		t.Fatalf("the stored CSR is not the canonical one: %q", reqs[0]["csr"])
+	}
+	code, again := redeem(t, client, srv.URL, D{"token": token, "csr": csr, "node": "pve"})
+	var a, b D
+	must(json.Unmarshal(first, &a))
+	must(json.Unmarshal(again, &b))
+	if code != 202 || a["request"] != b["request"] || len(p.Store.Objects("requests", 1)) != 1 {
+		t.Fatalf("retry: %d %s", code, again)
+	}
+	if code, out := redeem(t, client, srv.URL, D{"token": token, "csr": p256CSR(t), "node": "pve"}); code != 403 {
+		t.Fatalf("the same token with another key: %d %s", code, out)
+	}
+	if n := len(p.Store.Rows("SELECT 1 FROM audit WHERE tool='site_pair_redeem'")); n != 1 {
+		t.Fatalf("%d audit rows", n)
+	}
+}
+
+// A client that knows only the URL and a different pin refuses the
+// listener.
+func TestPairingPinIsChecked(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	srv, _ := pairingServer(t, p, unlimited())
+	other, _ := pairingFiles(t, t.TempDir(), "127.0.0.1")
+	_, otherPin, err := loadPairing(other, time.Now())
+	must(err)
+	if _, err := pinnedClient(otherPin, "127.0.0.1").Post(srv.URL+"/sites/v1/pair", "application/json", strings.NewReader("{}")); err == nil {
+		t.Fatal("a client with another pin connected")
+	}
+	_, pin, _ := p.pairing()
+	if _, err := pinnedClient(pin, "127.0.0.2").Post(srv.URL+"/sites/v1/pair", "application/json", strings.NewReader("{}")); err == nil {
+		t.Fatal("a client expecting another host connected")
+	}
+}
+
+func TestListenersOverlap(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"10.200.0.3:8444", "10.200.0.3:8443", false},
+		{"10.200.0.3:8443", "10.200.0.3:8443", true},
+		{"0.0.0.0:8443", "10.200.0.3:8443", true},
+		{"[::]:8443", "10.200.0.3:8443", true},
+		{"10.200.0.4:8443", "10.200.0.3:8443", false},
+	} {
+		if got := listenersOverlap(c.a, c.b); got != c.want {
+			t.Errorf("%s %s: %v", c.a, c.b, got)
+		}
+	}
+}
+
+// LimitListener holds the next Accept until a connection closes.
+func TestLimitListener(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	l := LimitListener(inner, 1)
+	defer l.Close()
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted <- c
+		}
+	}()
+	for range 2 {
+		c, err := net.Dial("tcp", inner.Addr().String())
+		must(err)
+		defer c.Close()
+	}
+	first := <-accepted
+	select {
+	case <-accepted:
+		t.Fatal("a second connection was accepted past the cap")
+	case <-time.After(100 * time.Millisecond):
+	}
+	first.Close()
+	select {
+	case c := <-accepted:
+		c.Close()
+	case <-time.After(2 * time.Second):
+		t.Fatal("closing a connection did not free its slot")
+	}
+}
+
+// An expired listener certificate passes Validate, so carrel and its
+// offline modes start, and turns pairing off.
+func TestExpiredPairingCertificateTurnsPairingOff(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	// Reissue the leaf with a past validity, signed by the same CA.
+	c, _ := pairingFilesAt(t, t.TempDir(), "127.0.0.1", time.Now().Add(-48*time.Hour), time.Now().Add(-24*time.Hour))
+	if err := c.validatePairing(); err != nil {
+		t.Fatalf("an expired certificate stopped Validate: %v", err)
+	}
+	p.Config.PairingCertFile, p.Config.PairingKeyFile, p.Config.PairingCAFile = c.PairingCertFile, c.PairingKeyFile, c.PairingCAFile
+	if _, err := p.PairingTLS(); err == nil {
+		t.Fatal("an expired certificate was served")
+	}
+	if r := p.Execute(context.Background(), "site_pair", D{}, person("alice", false)); failure(r)["code"] != "unavailable" {
+		t.Fatalf("site_pair with an expired certificate: %v", r)
+	}
+}
+
+// A token the store does not know is refused without the writer, so a
+// stranger never waits behind a long operation.
+func TestUnknownTokenSkipsTheWriter(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	p.writer.Lock()
+	defer p.writer.Unlock()
+	client.Timeout = 3 * time.Second
+	if code, out := redeem(t, client, srv.URL, D{"token": newPairingToken(), "csr": p256CSR(t), "node": "pve"}); code != 403 {
+		t.Fatalf("%d %s", code, out)
+	}
 }

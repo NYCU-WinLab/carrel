@@ -96,7 +96,7 @@ func publicRequests(requests []D) []D {
 	for _, r := range requests {
 		// A private site's CSR is long and only #1093's approval reads it;
 		// key_sha256 names its key.
-		out = append(out, without(r, "idempotency_key", "fingerprint", "csr"))
+		out = append(out, without(r, "idempotency_key", "fingerprint", "csr", "pairing_sha256"))
 	}
 	return out
 }

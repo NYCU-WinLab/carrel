@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -228,19 +229,20 @@ func main() {
 	if cfg.PairingListen != "" {
 		// The public pairing listener (#1092): reached through a DNAT from
 		// the lab public address, so its limits are tighter than the agent
-		// listener's. It serves only redeems and stored private sites.
-		pairing := &http.Server{Addr: cfg.PairingListen, Handler: platform.PairingHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
-			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
-		go func() {
-			<-ctx.Done()
-			_ = pairing.Close()
-		}()
-		go func() {
-			if err := pairing.ListenAndServeTLS(cfg.PairingCertFile, cfg.PairingKeyFile); err != nil && err != http.ErrServerClosed {
-				slog.Error("pairing_listener_failed", "error", err)
-				stop()
-			}
-		}()
+		// listener's, and its connections are capped before TLS. It serves
+		// only redeems and stored private sites.
+		// An expired or unreadable certificate turns pairing off, never
+		// the control plane: site_pair then answers unavailable.
+		pairingTLS, err := platform.PairingTLS()
+		var ln net.Listener
+		if err == nil {
+			ln, err = net.Listen("tcp", cfg.PairingListen)
+		}
+		if err != nil {
+			slog.Error("pairing_listener_off", "error", err)
+		} else {
+			servePairing(ctx, stop, platform, ln, pairingTLS)
+		}
 	}
 	slog.Info("carrel_started", "build", carrel.Build())
 	if !cfg.HasDNSProvider() {
@@ -253,4 +255,21 @@ func main() {
 	}
 	platform.Close()
 	telemetry.Close()
+}
+
+// servePairing runs the public pairing listener (#1092) until ctx ends. Its
+// connections are capped before the TLS handshake.
+func servePairing(ctx context.Context, stop context.CancelFunc, platform *carrel.Platform, ln net.Listener, cfg *tls.Config) {
+	pairing := &http.Server{Handler: platform.PairingHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second,
+		WriteTimeout: 45 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	go func() {
+		<-ctx.Done()
+		_ = pairing.Close()
+	}()
+	go func() {
+		if err := pairing.Serve(tls.NewListener(carrel.LimitListener(ln, carrel.PairingConnections), cfg)); err != nil && err != http.ErrServerClosed {
+			slog.Error("pairing_listener_failed", "error", err)
+			stop()
+		}
+	}()
 }
