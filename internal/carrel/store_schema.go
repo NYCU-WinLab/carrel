@@ -148,6 +148,13 @@ UPDATE events SET data=json_set(json_remove(data,'$.function'),'$.service',json_
 CREATE INDEX paired_sites_tenant ON paired_sites(tenant);`)
 		return err
 	},
+	// 6 to 7: single-use pairing tokens (#1091). Only the SHA-256 of a token
+	// is stored. The tenant is the primary key, so a tenant has 1 pending
+	// code; a redeemed or cancelled code is deleted.
+	func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TABLE pairing_tokens(tenant INTEGER PRIMARY KEY REFERENCES tenants(n),hash TEXT NOT NULL UNIQUE,created_at INTEGER NOT NULL,expires_at INTEGER NOT NULL)`)
+		return err
+	},
 }
 
 // SchemaVersion is the version this release writes and reads.

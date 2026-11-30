@@ -674,6 +674,13 @@ func goldenScenario(g *goldenRun) {
 	call("platform", "platform_power", D{"action": "check", "dry_run": true}, admin)
 	call("platform", "platform_power", D{"action": "check"}, admin)
 	call("platform", "platform_power", D{"action": "check"}, alice)
+
+	// Pairing codes (#1091): the personal tenant only, 1 pending code.
+	call("pairing", "site_pair", D{"dry_run": true}, alice)
+	call("pairing", "site_pair", D{}, alice)
+	call("pairing", "site_pair", D{"tenant": "lab"}, alice)
+	call("pairing", "site_pair_cancel", D{}, alice)
+	call("pairing", "site_pair_cancel", D{}, alice)
 }
 
 func machineRow(g *goldenRun, n int, name string) D {
