@@ -3230,7 +3230,7 @@
     },
     {
       "name": "request_approve",
-      "description": "Admin: approve a pending quota, special domain, special port or public address request. A domain or port request is checked again; a name that already has address records needs adopt, which replaces them once carrel serves the name. A public address request takes the first free address of the pool.",
+      "description": "Admin: approve a pending quota, special domain, special port, public address or private site request. A domain or port request is checked again; a name that already has address records needs adopt, which replaces them once carrel serves the name. A public address request takes the first free address of the pool. A private site request gets a new site id, the next octet of 10.1 to 10.99 and the member's slug as its name.",
       "inputSchema": {
         "type": "object",
         "properties": {

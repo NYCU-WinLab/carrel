@@ -85,6 +85,29 @@ func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, node
 	if !sitePattern.MatchString(name) {
 		return 0, fmt.Errorf("site name %q is not a site name", name)
 	}
+	stored, err := pairedNodes(kind, name, nodes)
+	if err != nil {
+		return 0, err
+	}
+	id, err := s.insertPairedSite(kind, tenant, sitePending, name, prefix, stored)
+	s.reloadPairedSites()
+	return id, err
+}
+
+// insertPairedSite writes a row and returns its id. It runs inside a
+// transaction too; the caller reloads the cache once the row is committed.
+func (s *Store) insertPairedSite(kind string, tenant int, state, name, prefix string, nodes []NodeConfig) (int, error) {
+	res, err := s.q.ExecContext(context.Background(), `INSERT INTO paired_sites(kind,tenant,state,name,prefix,nodes) VALUES(?,?,?,?,?,?)`,
+		kind, tenant, state, name, prefix, string(encoded(nodes)))
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	return int(id), err
+}
+
+// pairedNodes checks a site's nodes and returns them as stored.
+func pairedNodes(kind, name string, nodes []NodeConfig) ([]NodeConfig, error) {
 	stored, seen := []NodeConfig{}, map[string]bool{}
 	for _, n := range nodes {
 		// A private node's target is ignored (storedSites), so only a lab
@@ -93,26 +116,19 @@ func (s *Store) PairedSiteAdd(kind string, tenant int, name, prefix string, node
 			n.Target = ""
 		}
 		if seen["n:"+n.Name] || (n.Target != "" && seen["t:"+n.Target]) {
-			return 0, fmt.Errorf("site %s names node %q or target %q twice", name, n.Name, n.Target)
+			return nil, fmt.Errorf("site %s names node %q or target %q twice", name, n.Name, n.Target)
 		}
 		seen["n:"+n.Name], seen["t:"+n.Target] = true, true
 		// The carrel name adds s<id>- in front, so the own name leaves room.
 		if !nodeName.MatchString(n.Name) || len(n.Name) > maxPairedNodeName {
-			return 0, fmt.Errorf("node name %q of site %s is not a node name of at most %d characters", n.Name, name, maxPairedNodeName)
+			return nil, fmt.Errorf("node name %q of site %s is not a node name of at most %d characters", n.Name, name, maxPairedNodeName)
 		}
 		if kind == siteKindLab && !labNodeTarget(n) {
-			return 0, fmt.Errorf("node %s of site %s needs a node-name target that is not carrel's own, over ssh or agent", n.Name, name)
+			return nil, fmt.Errorf("node %s of site %s needs a node-name target that is not carrel's own, over ssh or agent", n.Name, name)
 		}
 		stored = append(stored, n)
 	}
-	res, err := s.q.ExecContext(context.Background(), `INSERT INTO paired_sites(kind,tenant,state,name,prefix,nodes) VALUES(?,?,?,?,?,?)`,
-		kind, tenant, sitePending, name, prefix, string(encoded(stored)))
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
-	s.reloadPairedSites()
-	return int(id), err
+	return stored, nil
 }
 
 // PairedSiteState moves a site to pending, active or revoked.

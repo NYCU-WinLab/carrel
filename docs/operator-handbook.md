@@ -487,8 +487,23 @@ The control plane checks these at start. `site_pair` then shows the token, `pair
 a DNAT from the public port to `pairing_listen`; nothing goes through Caddy.
 
 The listener serves `POST /sites/v1/pair` and the agent routes of stored private sites only. It
-admits no lab node. A redeem files a `private_site` request. An admin can reject it; approval
-arrives with #1093.
+admits no lab node. A redeem files a `private_site` request, which an admin approves or rejects
+with `request_approve` and `request_reject` (`dry_run` previews the site name).
+
+Approval checks the member's personal tenant, their allowance of 1 site and the request's key
+again, then stores the site active in 1 transaction with the request. It issues:
+
+- the site id, a serial that is never reused;
+- the next octet `O` of the pool `10.1` to `10.99` (without `10.10`), as the prefix `10.O.0.0/16`.
+  The pool is a high-water mark, so an octet stays with its site after the site is removed. When it
+  is used up, approval fails with `capacity_exhausted` (`pool: private_site_octets`);
+- the site name: the member's slug, or the slug with `-2`, `-3` and so on when an earlier site holds
+  it;
+- the node name `s<id>-<node>`.
+
+The agent's certificate is issued when the agent fetches it (#1093, part 2). Until then, and while
+the site is revoked, no agent of it is admitted. A request does not expire; reject one that is no
+longer wanted.
 
 ### Plugins
 
