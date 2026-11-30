@@ -3041,3 +3041,51 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
     ):
         with pytest.raises(ValueError):
             module.site_nft([dict(SITE_STAR[0], **bad)])
+
+
+SITE_KEY_A = "A" * 43 + "="
+SITE_KEY_B = "B" * 42 + "E="
+SITE_STATE = {
+    "site_peers": [
+        {"site": 12, "public_key": SITE_KEY_B, "prefix": "10.12.3.0/24"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24"},
+    ]
+}
+
+
+def test_site_wg_conf_matches_golden():
+    module = load("node-agent.py")
+    conf = module.site_wg_conf(SITE_STATE, "PRIVATE-KEY-PLACEHOLDER")
+    assert conf == (Path(__file__).parent / "golden" / "site-wg.conf").read_text()
+
+
+def test_site_wg_conf_without_sites_has_no_peer():
+    module = load("node-agent.py")
+    assert "[Peer]" not in module.site_wg_conf({}, "k")
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [
+        {"site": 5, "public_key": "short", "prefix": "10.5.1.0/24"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.0.0/16"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.6.1.0/24"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.1/32"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "fd00::/64"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24", "dup": True},
+    ],
+)
+def test_site_peers_refuse_bad_entries(peer):
+    module = load("node-agent.py")
+    peers = [{k: v for k, v in peer.items() if k != "dup"}]
+    if peer.get("dup"):
+        peers.append({"site": 5, "public_key": SITE_KEY_B, "prefix": "10.5.1.0/24"})
+    with pytest.raises(ValueError):
+        module.site_peers({"site_peers": peers})
+
+
+def test_site_peers_refuse_overlapping_and_repeated_keys():
+    module = load("node-agent.py")
+    one = {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24"}
+    with pytest.raises(ValueError):
+        module.site_peers({"site_peers": [one, {**one, "site": 6, "prefix": "10.6.1.0/24"}]})
