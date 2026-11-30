@@ -225,6 +225,23 @@ func main() {
 			}
 		}()
 	}
+	if cfg.PairingListen != "" {
+		// The public pairing listener (#1092): reached through a DNAT from
+		// the lab public address, so its limits are tighter than the agent
+		// listener's. It serves only redeems and stored private sites.
+		pairing := &http.Server{Addr: cfg.PairingListen, Handler: platform.PairingHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}}
+		go func() {
+			<-ctx.Done()
+			_ = pairing.Close()
+		}()
+		go func() {
+			if err := pairing.ListenAndServeTLS(cfg.PairingCertFile, cfg.PairingKeyFile); err != nil && err != http.ErrServerClosed {
+				slog.Error("pairing_listener_failed", "error", err)
+				stop()
+			}
+		}()
+	}
 	slog.Info("carrel_started", "build", carrel.Build())
 	if !cfg.HasDNSProvider() {
 		// A config that lost both keys by mistake starts the same way.

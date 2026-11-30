@@ -37,11 +37,19 @@ const maxAgentClaim = 1 << 20
 // Authentication reads the configuration only, before the hub is touched.
 func (p *Platform) AgentHandler() http.Handler {
 	mux := http.NewServeMux()
+	p.agentRoutes(mux, p.agentAllowed)
+	return mux
+}
+
+// agentRoutes adds the agent routes to mux, admitting a request when allowed
+// says so: lab nodes on the agent listener, stored private sites on the
+// pairing listener (#1092).
+func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, string) bool) {
 	mux.HandleFunc("POST /sites/v1/agent/claim", func(w http.ResponseWriter, r *http.Request) {
 		// The node is in the query, so the token is checked before the
 		// body is read.
 		node := r.URL.Query().Get("node")
-		if !p.agentAllowed(r, node) {
+		if !allowed(r, node) {
 			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
 			return
 		}
@@ -95,7 +103,7 @@ func (p *Platform) AgentHandler() http.Handler {
 	})
 	mux.HandleFunc("POST /sites/v1/agent/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		node := r.URL.Query().Get("node")
-		if !p.agentAllowed(r, node) {
+		if !allowed(r, node) {
 			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
 			return
 		}
@@ -113,7 +121,7 @@ func (p *Platform) AgentHandler() http.Handler {
 	// and the connection then carries node-agent.py's stdin and stdout.
 	mux.HandleFunc("GET /sites/v1/agent/streams/{id}", func(w http.ResponseWriter, r *http.Request) {
 		node := r.URL.Query().Get("node")
-		if !p.agentAllowed(r, node) {
+		if !allowed(r, node) {
 			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
 			return
 		}
@@ -159,7 +167,6 @@ func (p *Platform) AgentHandler() http.Handler {
 		}
 		to <- &bufferedConn{Conn: c, r: buffered.Reader}
 	})
-	return mux
 }
 
 // agentStreamUpgrade names the protocol of a console stream's connection:

@@ -13,6 +13,7 @@ import (
 // site_pair_cancel removes it (#1091).
 func TestSitePairMintsASingleUseCode(t *testing.T) {
 	p, _ := fixture(t)
+	withPairing(t, p)
 	ctx := context.Background()
 	r := p.Execute(ctx, "site_pair", D{}, person("alice", false))
 	token := str(r["token"])
@@ -65,6 +66,7 @@ func TestSitePairMintsASingleUseCode(t *testing.T) {
 // private site cannot mint another; a revoked one does not count.
 func TestSitePairRefusals(t *testing.T) {
 	p, _ := fixture(t)
+	withPairing(t, p)
 	e := &Execution{P: p, S: p.Store, Ctx: context.Background()}
 	project := D{"n": 90, "subject": projectSubject + "shared", "slug": "shared"}
 	if code := failure(failureResult(attempt(func() { e.SitePair("site_pair", D{}, D{"sub": "carol"}, project) })))["code"]; code != "forbidden" {
@@ -94,6 +96,7 @@ func TestSitePairRefusals(t *testing.T) {
 // or unknown token is refused the same way.
 func TestPairingCodeRedeemsOnce(t *testing.T) {
 	p, _ := fixture(t)
+	withPairing(t, p)
 	e := &Execution{P: p, S: p.Store, Ctx: context.Background()}
 	r := e.SitePair("site_pair", D{}, D{"sub": "alice"}, D{"n": 1, "subject": "user:alice"})
 	token := str(r["token"])

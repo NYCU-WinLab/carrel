@@ -144,6 +144,18 @@ type Config struct {
 	// step-ca provisioner that issues them (#601).
 	AgentClientCAFile string `json:"agent_client_ca_file,omitempty"`
 	AgentProvisioner  string `json:"agent_provisioner,omitempty"`
+	// PairingListen is the public pairing listener (#1092): the agent of a
+	// member's private site redeems its pairing token there, reached through
+	// a DNAT from the lab public address, never through the gateway.
+	// PairingURL is what that agent dials, such as https://140.113.60.184:8444.
+	// The listener serves PairingCertFile, which must chain to PairingCAFile
+	// and name PairingURL's host; the pairing code pins that CA by its
+	// SHA-256. All 5 are set together or not at all.
+	PairingListen   string `json:"pairing_listen,omitempty"`
+	PairingURL      string `json:"pairing_url,omitempty"`
+	PairingCertFile string `json:"pairing_cert_file,omitempty"`
+	PairingKeyFile  string `json:"pairing_key_file,omitempty"`
+	PairingCAFile   string `json:"pairing_ca_file,omitempty"`
 	// ServiceEnvKey encrypts services' environment values at rest: 32
 	// bytes in standard base64. Without it service_env is unavailable.
 	ServiceEnvKey string `json:"service_env_key,omitempty"`
@@ -503,6 +515,9 @@ func (c Config) Validate() error {
 		if _, err := netip.ParseAddrPort(c.AgentListen); err != nil {
 			return fmt.Errorf("agent_listen must be an address and port, such as 10.200.0.3:8443")
 		}
+	}
+	if err := c.validatePairing(); err != nil {
+		return err
 	}
 	if len(c.ServiceEnvOldKeys) > 0 && c.ServiceEnvKey == "" {
 		return fmt.Errorf("service_env_old_keys needs service_env_key")

@@ -470,6 +470,26 @@ The CA keeps no revocation list for these certificates: a stolen agent key works
 certificate expires, at most 7 days. To cut one node off at once, remove it from `agent_nodes`
 and deploy, then enrol it again with a new key before adding it back.
 
+### Pairing listener
+
+A member's private site pairs over a public listener of its own (PLAN 8.4, #1092). It is off
+until all 5 keys are set in `config.json`:
+
+| Key | Value |
+|---|---|
+| `pairing_listen` | the address it binds, such as `10.200.0.3:8444`; never the same as `agent_listen` |
+| `pairing_url` | what the site's agent dials, `https://<lab public address>:<port>` with no path |
+| `pairing_cert_file`, `pairing_key_file` | the certificate it serves, which must name the host of `pairing_url` |
+| `pairing_ca_file` | exactly 1 CA certificate that the listener certificate chains to |
+
+The control plane checks these at start. `site_pair` then shows the token, `pairing_url` and
+`ca_sha256` (the SHA-256 of the CA certificate's DER), which the agent pins. The lab gateway needs
+a DNAT from the public port to `pairing_listen`; nothing goes through Caddy.
+
+The listener serves `POST /sites/v1/pair` and the agent routes of stored private sites only. It
+admits no lab node. A redeem files a `private_site` request. An admin can reject it; approval
+arrives with #1093.
+
 ### Plugins
 
 A plugin is a service on a unix socket, `<name>.sock`, in the agent's `plugin_dir`

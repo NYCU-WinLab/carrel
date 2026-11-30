@@ -5785,7 +5785,7 @@
     },
     {
       "name": "site_pair",
-      "description": "Mint a single-use pairing code for your private site: a Proxmox host you own that joins carrel as a site of your personal tenant only. Run carrel-agent -pair on the host and paste the token; an admin then approves the site. The token is shown only in this answer, works once and expires after 1 hour; minting again replaces a code not yet used. A member has 1 private site; an admin can allow another.",
+      "description": "Mint a single-use pairing code for your private site: a Proxmox host you own that joins carrel as a site of your personal tenant only. Run carrel-agent -pair on the host and give it the token, the pairing URL and the CA fingerprint from this answer; an admin then approves the site. Fails with unavailable when this control plane has no pairing listener. The token is shown only in this answer, works once and expires after 1 hour; minting again replaces a code not yet used. A member has 1 private site; an admin can allow another.",
       "inputSchema": {
         "type": "object",
         "properties": {

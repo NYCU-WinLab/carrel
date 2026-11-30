@@ -521,6 +521,7 @@ func goldenScenario(g *goldenRun) {
 	call("apps", "env_trust", D{"app": "site", "fingerprint": "SHA256:" + strings.Repeat("A", 43)}, alice)
 	call("apps", "env_remove", D{"set": "shared", "confirm": "shared"}, alice)
 	// A pairing token is random, so only previews run here.
+	withPairing(g.t, g.p)
 	call("core", "site_pair", D{"dry_run": true}, alice)
 	call("core", "site_pair_cancel", D{"dry_run": true}, alice)
 	// No agent polls here: the request times out at once.

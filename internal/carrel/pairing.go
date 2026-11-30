@@ -7,7 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
+	"net/netip"
 	"strings"
+	"time"
 )
 
 // A pairing code lets a member's Proxmox host pair with the control plane
@@ -21,6 +24,9 @@ const (
 	// pairingTokenPrefix marks a pairing token, so a leaked one is easy to
 	// recognise in a log or a paste.
 	pairingTokenPrefix = "cpt_"
+	// maxPrivateSites is how many private sites there can ever be: the
+	// octets 10.1 to 10.99 without 10.10 (PLAN 8.4).
+	maxPrivateSites = 98
 )
 
 type pairingCode struct {
@@ -132,10 +138,14 @@ func (e *Execution) SitePair(tool string, a, w, t D) D {
 		})
 		return D{"dry_run": dry, "cancelled": count}
 	}
-	for _, v := range e.S.pairedSites() {
-		if v.Kind == siteKindPrivate && v.Owner == n && (v.State == sitePending || v.State == siteActive) {
-			fail("quota_exceeded", "You already have a private site; an admin can allow another", D{"site": v.Name, "limit": 1, "recovery": "contact_administrator"})
-		}
+	e.privateSiteAllowance(n)
+	if e.P.Config.PairingURL == "" {
+		fail("unavailable", "Pairing is not set up on this control plane", D{"recovery": "contact_administrator"})
+	}
+	_, ca, err := PairingCA(e.P.Config)
+	if err != nil {
+		slog.Error("pairing_ca_unreadable", "error", err)
+		fail("unavailable", "Pairing is not available right now", D{"recovery": "contact_administrator"})
 	}
 	if dry {
 		return D{"dry_run": true, "expires_in_seconds": pairingCodeTTL}
@@ -150,6 +160,56 @@ func (e *Execution) SitePair(tool string, a, w, t D) D {
 		must(json.Unmarshal(encoded(c), &row))
 		tx.S.SitePut(pairingCodeKind, c.SHA256, row)
 	})
-	return D{"dry_run": false, "token": token, "expires_at": eventTime(c.ExpiresAt), "replaced_codes": replaced,
-		"next_action": "On the Proxmox host, run carrel-agent -pair and paste this token when it asks. The token works once and is shown only now."}
+	return D{"dry_run": false, "token": token, "pairing_url": e.P.Config.PairingURL, "ca_sha256": ca,
+		"expires_at": eventTime(c.ExpiresAt), "replaced_codes": replaced,
+		"next_action": "On the Proxmox host, run carrel-agent -pair and paste the token, the pairing URL and the CA fingerprint when it asks. The token works once and is shown only now."}
+}
+
+// privateSiteAllowance refuses a member who already has a private site,
+// pending or active, or a redeemed pairing waiting for approval: 1 per
+// member (decided 2026-11-30). It runs at mint and again at redeem, inside
+// the redeem's transaction, since an hour can pass between them.
+func (e *Execution) privateSiteAllowance(n int) {
+	for _, v := range e.S.pairedSites() {
+		if v.Kind == siteKindPrivate && v.Owner == n && (v.State == sitePending || v.State == siteActive) {
+			fail("quota_exceeded", "You already have a private site; an admin can allow another", D{"site": v.Name, "limit": 1, "recovery": "contact_administrator"})
+		}
+	}
+	for _, r := range e.S.Objects("requests", n) {
+		if r["kind"] == privateSiteRequest && r["status"] == "pending" {
+			fail("quota_exceeded", "Your private site is waiting for an admin's approval", D{"request": r["id"], "limit": 1, "recovery": "wait_for_approval"})
+		}
+	}
+}
+
+// redeemPairing spends a pairing token and files the private site request
+// an admin approves (#1093). The token is taken in the transaction that
+// writes the request, so a refusal after it (a suspended tenant, a second
+// site) rolls the token back. Every token that does not pair fails with
+// code forbidden, which the listener answers in 1 way.
+func (p *Platform) redeemPairing(ctx context.Context, token, csr, keySHA256, node string, from netip.Addr) D {
+	p.writer.Lock()
+	defer p.writer.Unlock()
+	e := p.execution(ctx)
+	var out D
+	var c pairingCode
+	e.Transaction(func(tx *Execution) {
+		var ok bool
+		c, ok = tx.S.takePairingCode(token)
+		if !ok {
+			fail("forbidden", "pairing refused")
+		}
+		t := tx.S.TenantN(c.TenantN)
+		if t == nil || t["status"] != "active" || !strings.HasPrefix(str(t["subject"]), "user:") {
+			fail("forbidden", "pairing refused")
+		}
+		tx.privateSiteAllowance(c.TenantN)
+		r := D{"id": randomID()[:16], "tenant_n": c.TenantN, "kind": privateSiteRequest, "status": "pending", "actor": c.By,
+			"created_at": time.Now().Unix(), "node": node, "csr": csr, "key_sha256": keySHA256, "redeemed_from": from.String()}
+		tx.Put("requests", r["id"], c.TenantN, r)
+		out = D{"ok": true, "state": "pending_approval", "request": r["id"], "tenant": t["slug"],
+			"next_action": "An admin approves the site; the agent then fetches its certificate with the same key."}
+	})
+	e.S.Log(c.By, c.TenantN, "site_pair_redeem", D{"request": out["request"], "node": node, "from": from.String()}, "ok")
+	return out
 }

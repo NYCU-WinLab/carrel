@@ -188,6 +188,13 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		if r["kind"] == "port" {
 			return e.approvePort(tool, a, w, r, t)
 		}
+		if r["kind"] == privateSiteRequest {
+			if tool == "request_approve" {
+				fail("unavailable", "Approving a private site is not built yet (#1093); reject it or leave it pending", D{"recovery": "revise_request"})
+			}
+			e.decideRequest(tool, dry, w, r, nil)
+			return D{"request": publicRequests([]D{r})[0], "dry_run": dry}
+		}
 		dim := str(r["dimension"])
 		site := str(r["site"])
 		if tool == "request_approve" {
