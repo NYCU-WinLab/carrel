@@ -92,20 +92,27 @@ func (e *Execution) maintenanceReconciles() bool {
 	if !e.originAwaitsGateway() {
 		return false
 	}
-	var held any
-	if err := attempt(func() {
-		held = obj(obj(e.Call(D{"op": "inventory"}, e.P.home().first().Target))["desired"])["revision"]
-	}); err != nil {
-		return false
+	// Every site's first node is asked: an empty database must not send its
+	// empty state to a site another database configured (#1118).
+	for _, st := range e.P.Sites() {
+		if len(st.Nodes) == 0 {
+			continue
+		}
+		var held any
+		if err := attempt(func() {
+			held = obj(obj(e.Call(D{"op": "inventory"}, st.first().Target))["desired"])["revision"]
+		}); err != nil {
+			return false
+		}
+		// The revision sent, or while a send is unacknowledged the one the node
+		// acknowledged before it (#806).
+		sent := obj(e.S.SiteGet("reconcile", e.P.reconcileKey(st)))
+		if held != nil && held != "" && str(held) != str(sent["revision"]) && (sent["previous"] == nil || str(held) != str(sent["previous"])) {
+			slog.Error("origin_reconcile_refused", "type", "maintenance", "site", st.Name, "reason", "the first node holds state this database did not send")
+			return false
+		}
 	}
-	// The revision sent, or while a send is unacknowledged the one the node
-	// acknowledged before it (#806).
-	sent := obj(e.S.SiteGet("reconcile", "sent"))
-	if held == nil || held == "" || str(held) == str(sent["revision"]) || (sent["previous"] != nil && str(held) == str(sent["previous"])) {
-		return true
-	}
-	slog.Error("origin_reconcile_refused", "type", "maintenance", "reason", "the first node holds state this database did not send")
-	return false
+	return true
 }
 
 // MaintainOrigin keeps the origin certificate fresh and moves carrel's record

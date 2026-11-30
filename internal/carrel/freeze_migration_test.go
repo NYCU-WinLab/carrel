@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -239,9 +240,12 @@ func TestTheSweepHoldsOrphansPerSite(t *testing.T) {
 		putFrozen(p.Store, 1, f)
 	}
 	var sweeps []D
+	var sweepMu sync.Mutex
 	intercept(b, func(r D) (any, error, bool) {
 		if r["op"] == "backup_sweep" {
+			sweepMu.Lock()
 			sweeps = append(sweeps, r)
+			sweepMu.Unlock()
 			return D{"orphans": []string{}, "removed": []string{}}, nil, true
 		}
 		return nil, nil, false

@@ -34,6 +34,9 @@ func TestGoldenSpecialDomains(t *testing.T) {
 	}
 	rec := &recorder{fakeBackend: b, p: p}
 	p.Backend = rec
+	// The record of a grant moves once the gateway confirms its certificate;
+	// deliver the config inside the job so that point is not a race (#1136).
+	p.gateway.inline = true
 	rec.startGuests(t)
 	runQueue(p)
 	g := &goldenRun{t: t, p: p, app: NewApp(p, nil), rec: rec, tools: map[string]bool{}}

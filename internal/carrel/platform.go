@@ -47,6 +47,9 @@ func validateKeys(keys any) {
 }
 
 type Platform struct {
+	// refusedSites are the stored site ids already logged as refused
+	// (storedSites), so a bad row is logged once, not on every lookup.
+	refusedSites sync.Map
 	// lastAlumni is when the maintenance pass last asked Keycloak about
 	// tenants (alumni.go). The writer lock guards it.
 	lastAlumni time.Time
