@@ -37,6 +37,9 @@ type gatewaySender struct {
 	lastErr   error
 	sentGen   uint64
 	wake      chan struct{}
+	// inline makes Submit deliver before it returns. A golden test sets it so
+	// the point where the gateway holds a config does not depend on timing.
+	inline bool
 }
 
 func newGatewaySender(send func(gatewaySync) error, delivered *atomic.Value) *gatewaySender {
@@ -50,6 +53,14 @@ func (s *gatewaySender) Submit(g gatewaySync) uint64 {
 	defer s.mu.Unlock()
 	s.gen++
 	s.pending, s.pendingAt = &g, s.gen
+	if s.inline && !s.running {
+		s.pending = nil
+		gen := s.gen
+		s.mu.Unlock()
+		s.deliver(g, gen)
+		s.mu.Lock()
+		return gen
+	}
 	if s.running {
 		select {
 		case s.wake <- struct{}{}:

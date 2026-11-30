@@ -264,16 +264,29 @@ def site_layout(node, site):
     if node not in addresses:
         raise SystemExit(f"{node} is not in the site file")
     macs = node_macs(site)
-    exits = site["exit_nodes"]
-    if not exits or any(e not in addresses for e in exits):
-        raise SystemExit("exit nodes must be site nodes")
-    cidr = ipaddress.IPv4Interface(site["public"]["address"])
-    if any(cidr.ip in ipaddress.IPv4Network(n) for n in NOT_PUBLIC):
-        raise SystemExit(f"public.address {cidr.ip} is in a private, tenant, loopback or link-local range")
-    public = str(cidr.ip) + "/32"
-    protected = [a + "/32" for a in addresses.values()] + [public]
+    private = site.get("private", False)
+    if type(private) is not bool:
+        raise SystemExit("private in the site file must be true or false")
+    if private:
+        # A private site has no exit nodes and no public address (CT 100 and CT 101 are not installed).
+        # Present at all, even empty: a private site file never names them.
+        # No IPv6 for private sites yet (PLAN 8.4, decided 2026-11-30).
+        if any(k in site for k in ("exit_nodes", "public", "public_entries", "ipv6")):
+            raise SystemExit("a private site must not set exit_nodes, public, public_entries or ipv6")
+        exits, cidr = [], None
+        protected = [a + "/32" for a in addresses.values()]
+        entries = []
+    else:
+        exits = site["exit_nodes"]
+        if not exits or any(e not in addresses for e in exits):
+            raise SystemExit("exit nodes must be site nodes")
+        cidr = ipaddress.IPv4Interface(site["public"]["address"])
+        if any(cidr.ip in ipaddress.IPv4Network(n) for n in NOT_PUBLIC):
+            raise SystemExit(f"public.address {cidr.ip} is in a private, tenant, loopback or link-local range")
+        public = str(cidr.ip) + "/32"
+        protected = [a + "/32" for a in addresses.values()] + [public]
+        entries = [{"address": public, "port": 443}]
     protected += [str(ipaddress.IPv4Network(p)) for p in site.get("protected_addresses", [])]
-    entries = [{"address": public, "port": 443}]
     # Another protected host's public HTTPS (such as the lab host's gateway): the
     # internet reaches it, so tenants may too. Its other ports stay dropped.
     for entry in site.get("public_entries", []):
@@ -293,7 +306,7 @@ def site_layout(node, site):
             "public": {"interface": f'{site["underlay_interface"]}.{int(site["public"]["vlan"])}',
                        "cidr": str(cidr), "address": str(cidr.ip),
                        "gateway": str(ipaddress.IPv4Address(site["public"]["gateway"]))}
-            if node == exits[0] else None,
+            if exits and node == exits[0] else None,
             "ipv6": site_ipv6(site)}
 
 
@@ -346,6 +359,7 @@ def main():
     # the marker survives the failure, and the rerun applies.
     pending = Path("/var/lib/carrel/sdn-pending")
     sdn_changed = pending.exists()
+    zone_exit_args = ["--exitnodes", exits, "--exitnodes-local-routing", "1"] if exits else []
     for path, key, ident, args in [
         ("controllers", "controller", "carrel", ["--type", "evpn", "--asn", str(site.get("evpn_asn", 65009)), "--peers", peers]),
         (
@@ -361,10 +375,7 @@ def main():
                 str(site.get("vrf_vxlan", 99999)),
                 "--mtu",
                 "1450",
-                "--exitnodes",
-                exits,
-                "--exitnodes-local-routing",
-                "1",
+                *zone_exit_args,
                 "--advertise-subnets",
                 "1",
             ],

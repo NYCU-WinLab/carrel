@@ -119,3 +119,46 @@ def test_templates_are_built_with_a_prepared_dir(tmp_path):
         and "build-templates.py --prepared-dir /srv/img --image debian-13-minimal --vmid-base 9030"
         in r.stdout
     )
+
+
+def test_private_site_skips_bootstrap_and_needs_no_admin_key(tmp_path):
+    global SITE
+    saved = SITE
+    SITE = {k: v for k, v in saved.items() if k != "exit_nodes"} | {"private": True}
+    try:
+        r = install(tmp_path, "n1")
+    finally:
+        SITE = saved
+    assert r.returncode == 0, r.stderr
+    assert "install-network.py" in r.stdout
+    assert "bootstrap-platform.py" not in r.stdout
+    assert "CT 100" not in r.stdout.split("install.sh:")[-1]
+
+
+def test_private_site_with_exit_nodes_is_refused(tmp_path):
+    global SITE
+    saved = SITE
+    SITE = saved | {"private": True}
+    try:
+        r = install(tmp_path, "n1")
+    finally:
+        SITE = saved
+    assert r.returncode != 0 and "must not set exit_nodes, public, public_entries or ipv6" in r.stderr
+
+
+def test_private_site_other_node_still_needs_join(tmp_path):
+    # The first listed node founds a private cluster; another node outside a
+    # cluster must still give --join, and a join still tells the operator to
+    # refresh the other nodes' carrel_tenant_host table.
+    global SITE
+    saved = SITE
+    SITE = {k: v for k, v in saved.items() if k != "exit_nodes"} | {"private": True}
+    try:
+        r = install(tmp_path, "n2")
+        joined = install(tmp_path, "n2", "--join", "n1")
+    finally:
+        SITE = saved
+    assert r.returncode != 0 and "--join" in r.stderr
+    assert joined.returncode == 0, joined.stderr
+    assert "run scripts/install.sh --site <site file> again" in joined.stdout
+    assert "bootstrap-platform.py --firewall" not in joined.stdout

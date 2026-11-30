@@ -415,6 +415,15 @@ func nextNIC(nics []D) int {
 	return 0
 }
 
+// reconcileKey is the store key of a site's sent state: the home site keeps
+// the key it always had, another site adds its name (#1118).
+func (p *Platform) reconcileKey(s site) string {
+	if s.Name == p.home().Name {
+		return "sent"
+	}
+	return "sent:" + s.Name
+}
+
 func (e *Execution) Reconcile() D {
 	state := e.S.Desired()
 	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S))
@@ -467,30 +476,131 @@ func (e *Execution) Reconcile() D {
 	// at boot (#603); inventory reports it back.
 	revision := digest(string(encoded(request["state"])))
 	request["revision"] = revision
-	nodes := e.P.Nodes()
+	sites := []site{}
+	for _, st := range e.P.Sites() {
+		if len(st.Nodes) > 0 {
+			sites = append(sites, st)
+		}
+	}
+	// One snapshot of the sites for the whole pass, so a site that changes
+	// meanwhile is neither half sent nor sent as a follower only.
+	nodes := []nodeRef{}
+	for _, st := range sites {
+		nodes = append(nodes, st.refs()...)
+	}
+	home := e.P.home().Name
 	// Recorded before sending: a node whose reconcile fails keeps an older
 	// revision and shows as lagging.
 	for _, n := range nodes {
 		e.P.desired.Store(n.Name, revision)
 	}
-	// The database that sent this state, so a site with no tenant can later
-	// tell its own nodes from nodes another database configured (#569).
-	// Recorded before sending, beside the last revision the first node
-	// acknowledged: a lost reply leaves the node at the new revision, a
-	// failed send leaves it at the previous one, and both stay accepted
-	// (#806). previous holds until a reply acknowledges a revision.
-	sent := obj(e.S.SiteGet("reconcile", "sent"))
-	if str(sent["revision"]) != revision {
-		previous, pending := sent["previous"]
-		if !pending {
-			previous = sent["revision"]
+	// Each site keeps its own sent state, and its first node applies SDN
+	// there (#1118). A site whose first node fails gets nothing more this
+	// pass; the other sites still get their followers. The gateway, the jump
+	// host and IPv6 follow the home site's first node, so they wait for it.
+	// The first failure is raised at the end.
+	var result D
+	var firstFailure any
+	firsts, sentTo := D{}, map[string]bool{}
+	for _, st := range sites {
+		// The database that sent this state, so a site with no tenant can later
+		// tell its own nodes from nodes another database configured (#569).
+		// Recorded before sending, beside the last revision the first node
+		// acknowledged: a lost reply leaves the node at the new revision, a
+		// failed send leaves it at the previous one, and both stay accepted
+		// (#806). previous holds until a reply acknowledges a revision.
+		key := e.P.reconcileKey(st)
+		sent := obj(e.S.SiteGet("reconcile", key))
+		if str(sent["revision"]) != revision {
+			previous, pending := sent["previous"]
+			if !pending {
+				previous = sent["revision"]
+			}
+			e.S.SitePut("reconcile", key, D{"revision": revision, "previous": previous})
 		}
-		e.S.SitePut("reconcile", "sent", D{"revision": revision, "previous": previous})
+		var reply any
+		if failure := attempt(func() { reply = e.Call(request, st.first().Target) }); failure != nil {
+			if firstFailure == nil {
+				firstFailure = failure
+			}
+			continue
+		}
+		if _, pending := obj(e.S.SiteGet("reconcile", key))["previous"]; pending {
+			e.S.SitePut("reconcile", key, D{"revision": revision})
+		}
+		firsts[st.first().Name] = reply
+		sentTo[st.Name] = true
+		if st.Name == home {
+			result = D{"node": reply}
+		}
 	}
-	result := D{"node": e.Call(request, nodes[0].Target)}
-	if _, pending := obj(e.S.SiteGet("reconcile", "sent"))["previous"]; pending {
-		e.S.SitePut("reconcile", "sent", D{"revision": revision})
+	homeOK := result != nil
+	if !homeOK {
+		if firstFailure == nil {
+			fail("backend_unavailable", "The home site has no node to reconcile", D{"recovery": "retry_infrastructure"})
+		}
+		result = D{}
 	}
+	var gatewayDone sync.WaitGroup
+	var buildFailure any
+	var jump any
+	if homeOK {
+		e.homeFollowUps(state, &gatewayDone, &buildFailure, &jump, result)
+	}
+	// Followers only of the sites whose first node took this state.
+	var rest []nodeRef
+	for _, st := range sites {
+		if sentTo[st.Name] {
+			rest = append(rest, st.refs()[1:]...)
+		}
+	}
+	if len(nodes) > 1 {
+		// The other nodes reconcile at once and catch up on the next pass: one
+		// node down for an upgrade (PLAN 8.3) must not stop every change.
+		results, failures := make([]any, len(rest)), make([]any, len(rest))
+		var wg sync.WaitGroup
+		for i, n := range rest {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				// Not first: the site's first node already applied this pass's SDN.
+				failures[i] = attempt(func() { results[i] = e.Call(merge(request, D{"first": false}), n.Target) })
+			}()
+		}
+		wg.Wait()
+		each, unreachable := firsts, []any{}
+		for i, n := range rest {
+			if f := failures[i]; f != nil {
+				if _, ok := f.(Failure); !ok {
+					panic(f)
+				}
+				unreachable = append(unreachable, n.Name)
+				continue
+			}
+			each[n.Name] = results[i]
+		}
+		result["nodes"] = each
+		if len(unreachable) > 0 {
+			result["unreachable_nodes"] = unreachable
+		}
+	}
+	gatewayDone.Wait()
+	if firstFailure != nil {
+		panic(firstFailure)
+	}
+	if buildFailure != nil {
+		panic(buildFailure)
+	}
+	if jump != nil {
+		result["jump"] = jump
+	}
+	return result
+}
+
+// homeFollowUps runs what follows the home site's first node: its IPv6
+// record, the gateway (after the first node, whose guest firewalls admit
+// it) and the jump host, beside the other nodes.
+func (e *Execution) homeFollowUps(state D, gatewayDone *sync.WaitGroup, buildFailure, jump *any, result D) {
 	e.recordIPv6(result["node"])
 	// The gateway goes after the first node, whose guest firewalls admit it,
 	// and together with the other nodes.
@@ -499,13 +609,11 @@ func (e *Execution) Reconcile() D {
 	// jump host have their state, as before. The send runs off the lock
 	// (#800): Reconcile does not report delivery failures; the maintenance
 	// pass retries them.
-	var gatewayDone sync.WaitGroup
 	var g gatewaySync
-	buildFailure := attempt(func() { g = e.BuildGatewaySync(state) })
-	if buildFailure == nil {
+	*buildFailure = attempt(func() { g = e.BuildGatewaySync(state) })
+	if *buildFailure == nil {
 		e.P.gateway.Submit(g)
 	}
-	var jump any
 	if e.jumpEnabled() && !e.deferJump {
 		// Store reads stay on this goroutine; only the request runs beside.
 		// jumpMu is taken before the read and released after the send, so an
@@ -515,47 +623,9 @@ func (e *Execution) Reconcile() D {
 		go func() {
 			defer gatewayDone.Done()
 			defer e.P.jumpMu.Unlock()
-			jump = e.syncJumpResending(keys, certs, gen)
+			*jump = e.syncJumpResending(keys, certs, gen)
 		}()
 	}
-	if len(nodes) > 1 {
-		// The other nodes reconcile at once and catch up on the next pass: one
-		// node down for an upgrade (PLAN 8.3) must not stop every change.
-		results, failures := make([]any, len(nodes)), make([]any, len(nodes))
-		var wg sync.WaitGroup
-		for i, n := range nodes[1:] {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				// Not first: the first node already applied this pass's SDN.
-				failures[i+1] = attempt(func() { results[i+1] = e.Call(merge(request, D{"first": false}), n.Target) })
-			}()
-		}
-		wg.Wait()
-		each, unreachable := D{nodes[0].Name: result["node"]}, []any{}
-		for i, n := range nodes[1:] {
-			if f := failures[i+1]; f != nil {
-				if _, ok := f.(Failure); !ok {
-					panic(f)
-				}
-				unreachable = append(unreachable, n.Name)
-				continue
-			}
-			each[n.Name] = results[i+1]
-		}
-		result["nodes"] = each
-		if len(unreachable) > 0 {
-			result["unreachable_nodes"] = unreachable
-		}
-	}
-	gatewayDone.Wait()
-	if buildFailure != nil {
-		panic(buildFailure)
-	}
-	if jump != nil {
-		result["jump"] = jump
-	}
-	return result
 }
 
 // RefreshStorage asks each node about the machines it holds and adds a
