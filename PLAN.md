@@ -2246,7 +2246,9 @@ adoption (section 6.10). Both gateways draw on the same `winlab.tw` certificate 
 2. Run `machine_import` with the guest's names and ports attached (section 10.6).
 3. Switch each record and check from outside the campus (check-host or `curl --resolve`), never
    only from inside.
-4. Keep the source stopped on the old host for 14 days as a rollback.
+4. Keep the source stopped on the old host for 14 days as a rollback. Proxmox leaves it with
+   `lock: migrate`, so nobody starts both copies; a rollback stops the carrel copy first, then runs
+   `pct unlock` or `qm unlock` on the source.
 
 **Checks before a guest with outside dependencies moves**:
 

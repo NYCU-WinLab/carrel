@@ -977,7 +977,8 @@ private ranges, so a source on a private address goes in the site file
 the imports are done. On `import_target_node`, the storage named by
 `import_hop_storage` (default `local`) must accept `images` and `rootdir`; a stock `local` does
 not, and the migration then fails after the guest was shut down. Revoke both tokens after the
-imports.
+imports. The source guest stays stopped with `lock: migrate`, which keeps it from starting next to
+the imported copy; remove the lock (`pct unlock` or `qm unlock`) only to roll back or to delete it.
 
 The guest's existing names and public ports come over in the same call with `grants` (PLAN 10.6):
 `{"domains": [{"name": "old.winlab.tw", "adopt": true}], "ports": [{"public_port": 25565}]}`.
