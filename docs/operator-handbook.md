@@ -266,6 +266,10 @@ To restore the control plane (rehearsed on staging, #571):
    `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
    Create `/var/lib/carrel/restore-in-progress`: the installer then accepts operations the archive
    caught midway, which only the restored service can finish, and removes the file once healthy.
+   Jobs that had changed nothing are cancelled instead (their owner may have cancelled them since);
+   the installer lists them under `cancelled_by_restore`, and their owners submit them again.
+   An installer older than this file refuses any active operation: restore with this checkout's
+   scripts, or from an archive with none.
    If the install fails, delete the file by hand before any later upgrade.
 4. A node that lost its own files takes `nodes/<name>/{node.json,templates.json,site.json}` back
    under `/etc/carrel`, mode 0644 root, before the service starts: a node without its `site.json`
@@ -274,8 +278,9 @@ To restore the control plane (rehearsed on staging, #571):
    aside for now. The restored database shows a site revoked after the archive as active, and
    with the CA its nodes would sign in again. Without it they get `403 Invalid agent token`.
    The deploy makes a new CA in its place, which step 7 replaces. Keeping the old CA aside does not
-   stop the owner of such a site from redeeming a new certificate: until step 7, keep the pairing
-   listener's port closed at the exit node.
+   stop the owner of such a site from redeeming a new certificate, and the service puts the site's
+   WireGuard peer back: until step 7, keep the pairing listener's port and the private sites'
+   WireGuard port closed at the exit node.
    An archive from before #571 has no `files/`; its private sites must pair again.
 6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
    at the archive's date); a newer one migrates the database. It starts the service on the
@@ -287,8 +292,8 @@ To restore the control plane (rehearsed on staging, #571):
      frozen after the archive shows as not frozen, and its freeze backup is its only copy. List
      the protected backups on the site's backup storage, and copy each one that no frozen machine
      names before the first `reconcile_run`.
-   - Find guests that no machine names: a `tenant-<n>` tag on a VMID that `machine_list` does not
-     show. Those were made after the archive. Let the owner save what they need, then remove them
+   - Find guests that no machine names: a `tenant-<n>` tag on a VMID that no machine of tenant `<n>`
+     has (`machine_list` with that tenant and `detail=full`, which shows each `vmid`). Those were made after the archive. Let the owner save what they need, then remove them
      (`pct destroy` or `qm destroy`). A new machine can take such a VMID, and on the same tenant and
      node carrel would take the old guest for the new machine.
 8. Then run `reconcile_run`, check that `node_list` shows every node connected and that a member's

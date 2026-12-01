@@ -148,19 +148,60 @@ def ct_setup():
     os.chmod("/etc/carrel/config.json", 0o640)
 
 
+# The phases in which operation_cancel may still end a waiting job
+# (cancelPhases in internal/carrel/operations.go).
+CANCEL_PHASES = ("waiting_for_priority_operation", "waiting_for_machine_operation", "waiting_for_import_slot",
+                 "waiting_for_migration_slot", "waiting_for_plugin")
+
+
+def cancel_restored(db):
+    """End the archived jobs that had changed nothing, as operation_cancel would.
+
+    Its owner may have cancelled such a job after the archive was made, and a
+    restore must not run it again (a machine_delete would remove a machine
+    the owner kept). The owner submits it again if it is still wanted.
+    """
+    cancelled = []
+    for (data,) in db.execute("SELECT data FROM objects WHERE kind='operations'").fetchall():
+        op = json.loads(data)
+        reserved = db.execute(
+            "SELECT 1 FROM objects WHERE kind != 'operations' AND json_extract(data,'$.operation_id') = ? LIMIT 1",
+            (op["id"],)).fetchone()
+        fresh = op["state"] == "queued" and not op.get("attempts") and op.get("tool") != "tenant_suspend"
+        waiting = (op["state"] == "waiting" and op.get("phase") in CANCEL_PHASES and op.get("dispatched") is False
+                   and op.get("resource_changes") is False and op.get("prepared_result") is None and not reserved)
+        if not fresh and not waiting:
+            continue
+        op.update(state="failed", phase="cancelled", cancelled_by="restore",
+                  error={"code": "cancelled", "recovery": "retry",
+                         "message": "Cancelled by a restore of the control plane; submit it again if still wanted"})
+        for k in ("ready_at", "waiting_for"):
+            op.pop(k, None)
+        db.execute("UPDATE objects SET data = ? WHERE kind='operations' AND id = ?", (json.dumps(op), op["id"]))
+        cancelled.append(op["id"])
+    db.commit()
+    return cancelled
+
+
 def ct_preflight():
     import sqlite3
 
     if not DATABASE.exists():
         print(json.dumps({"active_operations": 0, "first_install": True}))
         return
+    cancelled = []
+    if RESTORING.exists():
+        rw = sqlite3.connect(DATABASE)
+        cancelled = cancel_restored(rw)
+        rw.close()
     db = sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)
     rows = db.execute("SELECT data FROM objects WHERE kind='operations'").fetchall()
     active = [json.loads(v)["id"] for (v,) in rows if json.loads(v)["state"] not in TERMINAL]
     if active and not RESTORING.exists():
         raise SystemExit("Active operations; retry deployment after completion")
     clients = db.execute("SELECT count(*) FROM oauth WHERE kind='client'").fetchone()[0]
-    print(json.dumps({"active_operations": len(active), "oauth_clients": clients, "restoring": RESTORING.exists()}))
+    print(json.dumps({"active_operations": len(active), "oauth_clients": clients, "restoring": RESTORING.exists(),
+                      "cancelled_by_restore": cancelled}))
 
 
 def ct_backup(stamp):

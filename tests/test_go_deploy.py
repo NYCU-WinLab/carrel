@@ -555,9 +555,48 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     # A restore from the nightly archive lets the service finish them (#571).
     monkeypatch.setattr(module, "RESTORING", tmp_path / "restore-in-progress")
     (tmp_path / "restore-in-progress").touch()
+    # A job that changed nothing may have been cancelled after the archive: it is not run again.
+    db.execute(
+        "INSERT INTO objects VALUES('operations','c',1,?)",
+        (json.dumps({"id": "c", "state": "queued", "attempts": 0, "tool": "machine_delete"}),),
+    )
+    db.execute(
+        "INSERT INTO objects VALUES('operations','d',1,?)",
+        (
+            json.dumps(
+                {
+                    "id": "d",
+                    "state": "waiting",
+                    "phase": "waiting_for_machine_operation",
+                    "dispatched": False,
+                    "resource_changes": False,
+                }
+            ),
+        ),
+    )
+    db.execute(
+        "INSERT INTO objects VALUES('operations','e',1,?)",
+        (
+            json.dumps(
+                {
+                    "id": "e",
+                    "state": "waiting",
+                    "phase": "waiting_for_machine_operation",
+                    "dispatched": False,
+                    "resource_changes": False,
+                }
+            ),
+        ),
+    )
+    db.execute("INSERT INTO objects VALUES('machines','100',1,?)", (json.dumps({"operation_id": "e"}),))
+    db.commit()
     module.ct_preflight()
     out = json.loads(capsys.readouterr().out)
-    assert out["active_operations"] == 1 and out["restoring"]
+    assert out["active_operations"] == 2 and out["restoring"]
+    assert sorted(out["cancelled_by_restore"]) == ["c", "d"]
+    state = {i: json.loads(v) for i, v in db.execute("SELECT id, data FROM objects WHERE kind='operations'")}
+    assert state["c"]["state"] == "failed" and state["c"]["phase"] == "cancelled"
+    assert state["b"]["state"] == "running" and state["e"]["state"] == "waiting"
 
 
 def test_a_binary_of_another_version_stops_the_install(monkeypatch, tmp_path):
