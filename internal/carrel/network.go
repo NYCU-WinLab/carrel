@@ -653,6 +653,9 @@ func (e *Execution) RefreshStorage() {
 		for _, n := range e.P.Nodes() {
 			name := e.P.siteOfNode(n.Name).Name
 			machines := filter(e.S.Objects("machines"), func(m D) bool { return e.P.nodeOf(m).Name == n.Name })
+			if e.P.storedKind(n.Target) == siteKindPrivate {
+				machines = usageMachines(machines)
+			}
 			for _, sample := range dicts(e.Call(D{"op": "storage_usage", "machines": machines}, n.Target)) {
 				k := key{integer(sample["tenant_n"]), name}
 				samples[k] = add(samples[k], sample)
@@ -667,4 +670,23 @@ func (e *Execution) RefreshStorage() {
 			e.Put("storage_usage", e.P.storageKey(k.tenant, k.site), k.tenant, sample)
 		}
 	})
+}
+
+// usageFields are the machine fields a private node gets with storage_usage
+// (#1121): enough to find and name its disks, nothing its owner should not see.
+var usageFields = []string{"vmid", "tenant_n", "host", "name", "kind", "ip", "mac"}
+
+// usageMachines keeps only usageFields of each machine.
+func usageMachines(machines []D) []D {
+	out := []D{}
+	for _, m := range machines {
+		r := D{}
+		for _, k := range usageFields {
+			if v, ok := m[k]; ok {
+				r[k] = v
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }

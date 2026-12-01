@@ -1,0 +1,52 @@
+package carrel
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// No lab-wide pass reaches a private node: reconcile, storage usage, the
+// node files of a backup, the gateway and the jump host (#1121).
+func TestLabWorkNeverCallsAPrivateNode(t *testing.T) {
+	p, s, alice := pairedFixture(t)
+	id, err := s.PairedSiteAdd(siteKindPrivate, alice, "alice", privatePrefix(1), []NodeConfig{{Name: "pve1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PairedSiteState(id, siteActive); err != nil {
+		t.Fatal(err)
+	}
+	s.Put("machines", 10110, alice, D{"vmid": 10110, "tenant_n": alice, "node": "s1-pve1", "ip": "10.1.1.10"})
+	b := &countingBackend{}
+	p.Backend = b
+	e := &Execution{P: p, S: s, Ctx: context.Background()}
+	_ = attempt(func() { e.Reconcile() })
+	e.RefreshStorage()
+	// Backup asks p.Nodes() for node files; the gateway and the jump host
+	// have fixed targets no stored node can take (labNodeTarget).
+	for _, n := range p.Nodes() {
+		if strings.HasPrefix(n.Target, "s1-") {
+			t.Fatal("a private node is in Nodes")
+		}
+	}
+	if labNodeTarget(NodeConfig{Name: "s1-pve1", Target: jumpTarget}) || labNodeTarget(NodeConfig{Name: "s1-pve1", Target: "carrel-gateway"}) {
+		t.Fatal("a stored node may take the jump or gateway target")
+	}
+	if len(b.calls) == 0 {
+		t.Fatal("the lab node was not called")
+	}
+	for _, target := range b.calls {
+		if strings.HasPrefix(target, "s1-") {
+			t.Fatal("a lab-wide pass called the private node", b.calls)
+		}
+	}
+}
+
+func TestAPrivateNodeGetsOnlyUsageFields(t *testing.T) {
+	got := usageMachines([]D{{"vmid": 10110, "tenant_n": 1, "host": 10, "name": "home", "kind": "vm", "ip": "10.1.1.10",
+		"mac": "02:ca", "readiness_token": "TOKEN", "disk_volume": "local:vm-1", "ca_principals": []any{"x"}}})
+	if len(got) != 1 || len(got[0]) != len(usageFields) || strings.Contains(string(encoded(got)), "TOKEN") {
+		t.Fatal(got)
+	}
+}

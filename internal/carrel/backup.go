@@ -126,6 +126,8 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 	}
 	// Node files a reconcile cannot derive (PLAN 15.15 gap 8). A node that
 	// does not answer is reported; the backup of everything else still lands.
+	// Lab nodes only: a private site's reply is untrusted and its owner keeps
+	// its own data (#1121).
 	missing := []any{}
 	for _, n := range p.Nodes() {
 		// A hung node costs at most a minute of the nightly backup.
