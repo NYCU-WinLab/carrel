@@ -236,8 +236,15 @@ unit by hand and restart its dependents: a unit that failed on a dependency at b
 
 The `carrel-backup.timer` makes a consistent SQLite backup with config, SSH keys and certificates
 each day and sends it off the cluster to the SSH target `carrel-backup`: `scripts/backup-target.py`,
-a forced command on spawner (the old PVE), keeps 14 daily archives under `/var/lib/carrel-backups`,
-mode 0600.
+a forced command on a host outside the cluster, keeps 14 daily archives under
+`/var/lib/carrel-backups`, mode 0600. The site file names that host, as
+`"backup_target": {"address": "192.0.2.9", "port": 22, "host_key": "ssh-ed25519 AAAA..."}` (the
+host's `/etc/ssh/ssh_host_ed25519_key.pub`); `configure-nodes.py` writes its `carrel-backup` entry
+and pins the key, and replaces a hand-written entry. On a private address, run
+`bootstrap-platform.py --firewall` too. On the host, install the script as
+`/usr/local/lib/carrel/backup-target.py` and give root's `authorized_keys` the line
+`restrict,command="/usr/local/lib/carrel/backup-target.py" <CT 100's /etc/carrel/service_key.pub>`.
+A site without `backup_target` has no backup: each night logs `backup_failed`.
 These are sensitive archives. They do not contain tenant disks and are not a replacement for PBS.
 For restoration, stop the control service, restore `carrel.db` (remove stale `-wal`/`-shm` files),
 `etc/carrel/`, and `certificates/` to their original locations, set the documented ownership,

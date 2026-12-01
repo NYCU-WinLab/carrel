@@ -192,6 +192,22 @@ def import_sources(config):
     return rules
 
 
+def backup_target(config):
+    """The control plane sends its nightly backup over SSH to the site file's
+    backup_target (scripts/backup-target.py); one on a private address needs
+    the same opening as an import source."""
+    entry = config.get("backup_target")
+    if not entry:
+        return []
+    address = ipaddress.ip_address(entry["address"])
+    port = int(entry.get("port", 22))
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"backup_target: bad port {port}")
+    if address.version != 4 or not address.is_private:
+        return []
+    return [f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {address} tcp dport {port} accept']
+
+
 def peer_agent(config, node):
     # The other nodes' carrel-agent reaches the agent listener over the underlay,
     # routed (not masqueraded) so the control plane sees each node's own address.
@@ -454,7 +470,7 @@ PEER_AGENT
     rules = rules.replace("MANAGEMENT", config.get("management_interface", config["underlay_interface"]))
     rules = rules.replace("UNDERLAY", "\n".join("  " + rule for rule in underlay(config, host)))
     rules = rules.replace("PEER_SSH\n", "".join("  " + rule + "\n" for rule in peer_ssh(config, host)))
-    rules = rules.replace("IMPORT_SOURCES\n", "".join("  " + rule + "\n" for rule in import_sources(config)))
+    rules = rules.replace("IMPORT_SOURCES\n", "".join("  " + rule + "\n" for rule in [*import_sources(config), *backup_target(config)]))
     rules = rules.replace("PEER_AGENT\n", "".join("  " + rule + "\n" for rule in peer_agent(config, host)))
     return rules
 

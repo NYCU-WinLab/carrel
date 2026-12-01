@@ -54,6 +54,25 @@ JUMP = {"name": "carrel-jump", "target": "carrel-jump", "host": "10.200.0.4", "i
 # The backup target is outside the cluster; its address stays in the hand-written
 # part of ssh_config, and only its key is managed here.
 BACKUP = {"target": "carrel-backup", "identity": SERVICE_KEY}
+
+
+def backup_target(site):
+    """The SSH target of the nightly backup (scripts/backup-target.py), from the
+    site file's backup_target: address, port (22 unless given) and the host's
+    ed25519 key, pinned like the nodes'. Without it, ssh_config names the alias
+    only and a hand-written entry must say where it goes."""
+    entry = site.get("backup_target")
+    if not entry:
+        return dict(BACKUP), None
+    address = str(ipaddress.ip_address(entry["address"]))
+    port = int(entry.get("port", 22))
+    if not 1 <= port <= 65535:
+        raise SystemExit(f"backup_target: bad port {port}")
+    key = str(entry.get("host_key", "")).split()
+    if len(key) < 2 or key[0] != "ssh-ed25519":
+        raise SystemExit("backup_target: host_key is the host's ssh-ed25519 public key")
+    pinned = address if port == 22 else f"[{address}]:{port}"
+    return {**BACKUP, "host": address, "port": port}, (pinned, " ".join(key[:2]))
 JUMP_SYNC = "/usr/local/lib/carrel/jump-sync.py"
 JUMP_CERT = "/usr/local/lib/carrel/jump-cert.py"
 # Lab certificates on the jump host, for the user ca: jump-cert.py turns a certificate's
@@ -957,22 +976,33 @@ def ssh_config(existing, nodes):
         block.append(f"Host {n['target']}")
         if n.get("host"):
             block.append(f"  HostName {n['host']}")
+        if n.get("port", 22) != 22:
+            block.append(f"  Port {n['port']}")
         if n.get("identity"):
             # ssh offers the node key of "Host *" first, then this one; once
             # the node key goes (#604), this one is left.
             block.append(f"  IdentityFile {n['identity']}")
     block.append(END)
+    # A hand-written entry for a target the managed block now places would win
+    # (ssh takes the first value it finds), so it goes.
+    placed = {n["target"] for n in nodes if n.get("host")}
+
+    def unmanaged(text):
+        lines, skip = [], False
+        for line in text.splitlines():
+            if line.startswith("Host "):
+                skip = line.split()[1] in placed
+            if not skip:
+                lines.append(line)
+        return lines
+
     if BEGIN in existing and END in existing:
         head, rest = existing.split(BEGIN, 1)
         tail = rest.split(END, 1)[1]
-        return head + "\n".join(block) + tail
+        kept = unmanaged(head)
+        return "\n".join(kept) + ("\n" if kept else "") + "\n".join(block) + tail
     # Older files carry a hand-written carrel-node block; the managed block replaces it.
-    lines, skip = [], False
-    for line in existing.splitlines():
-        if line.startswith("Host "):
-            skip = line.split()[1] in {n["target"] for n in nodes if n.get("host")}
-        if not skip:
-            lines.append(line)
+    lines = unmanaged(existing)
     if not lines:
         lines = ["Host *", "  User root", NODE_IDENTITY, "  IdentitiesOnly yes",
                  "  BatchMode yes", "  StrictHostKeyChecking yes", "  UserKnownHostsFile /etc/carrel/known_hosts",
@@ -1134,7 +1164,8 @@ def main():
                                               authorized_line(key, me["address"]) if key else None, key), 0o600)
     # The service key goes into ssh_config before CT 101 and CT 102 take it.
     current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
-    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, BACKUP]))
+    backup, backup_key = backup_target(site)
+    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, backup]))
     # 3. The gateway's forced command in CT 101.
     keys = [service, *([key] if key else [])]
     gateway_key = gateway(*keys)
@@ -1150,6 +1181,8 @@ def main():
     entries.append((GATEWAY["host"], gateway_key))
     if jump_key:
         entries.append((JUMP["host"], jump_key))
+    if backup_key:
+        entries.append(backup_key)
     current = ct("sh", "-c", "cat /etc/carrel/known_hosts 2>/dev/null || true")
     ct("sh", "-c", "umask 022 && cat > /etc/carrel/known_hosts.next && chmod 644 /etc/carrel/known_hosts.next && mv /etc/carrel/known_hosts.next /etc/carrel/known_hosts", input=known_hosts(current, entries))
     # The agent listener's keys are in config.json only while a node uses it.

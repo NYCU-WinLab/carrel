@@ -16,5 +16,8 @@
     "address": "198.18.61.10/24",
     "gateway": "198.18.61.1",
     "vlan": 61
-  }
+  },
+  "pairing_listener": true,
+  "backup_target": {"address": "10.10.11.112",
+                    "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDfi0jmLoWN6gbNVlwexNr2qYZo5rUmEXa1EXQZFX79x"}
 }

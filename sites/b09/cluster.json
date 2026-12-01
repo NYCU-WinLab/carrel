@@ -42,5 +42,7 @@
      "url": "https://github.com/NYCU-WinLab/carrel/releases/download/freeze-v0.2.0/freeze.tar.gz",
      "sha256": "e433ae7be0f3d16109b5dde08acc1dca3c66a5ab0a6115b943d2b573f13550fa",
      "network": true, "env_file": true}
-  ]
+  ],
+  "backup_target": {"address": "140.113.194.229", "port": 1121,
+                    "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDyOT+4UajQtbTAWpOj2tg2drEgAXYNrsdqCjNqTcJta"}
 }

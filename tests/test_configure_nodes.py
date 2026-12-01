@@ -655,6 +655,56 @@ def test_ssh_config_gives_the_gateway_jump_and_backup_the_service_key():
     assert module.ssh_config(config, [*nodes, module.GATEWAY, module.JUMP, module.BACKUP]) == config
 
 
+def test_the_site_file_places_the_backup_target():
+    module = load("configure-nodes.py")
+    nodes = module.targets(SITE, "carrel01")
+    host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBackupHost comment"
+    bare = {k: v for k, v in SITE.items() if k != "backup_target"}
+    assert module.backup_target(bare) == (module.BACKUP, None)
+    # B09's site file names its target.
+    assert module.backup_target(SITE)[0]["port"] == 1121
+    site = {**SITE, "backup_target": {"address": "140.113.194.229", "port": 1121, "host_key": host_key}}
+    backup, pinned = module.backup_target(site)
+    assert pinned == ("[140.113.194.229]:1121", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBackupHost")
+    assert (
+        module.backup_target({**site, "backup_target": {"address": "10.10.11.112", "host_key": host_key}})[1][
+            0
+        ]
+        == "10.10.11.112"
+    )
+    # The hand-written entry above the managed block goes, as it would win.
+    legacy = "Host *\n  User root\nHost carrel-backup\n  HostName 192.0.2.9\n  Port 2222\nHost other\n  HostName 192.0.2.1\n"
+    config = module.ssh_config(module.ssh_config(legacy, [*nodes, module.BACKUP]), [*nodes, backup])
+    assert config.count("Host carrel-backup\n") == 1 and "192.0.2.9" not in config
+    assert (
+        "Host carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n  IdentityFile /etc/carrel/service_key\n"
+        in config
+    )
+    assert "Host other\n  HostName 192.0.2.1\n" in config
+    assert module.ssh_config(config, [*nodes, backup]) == config
+    for bad in (
+        {"address": "backup.example", "host_key": host_key},
+        {"address": "10.0.0.1", "port": 0, "host_key": host_key},
+        {"address": "10.0.0.1", "host_key": "ssh-rsa AAAA"},
+        {"address": "10.0.0.1"},
+    ):
+        with pytest.raises((SystemExit, ValueError)):
+            module.backup_target({**SITE, "backup_target": bad})
+
+
+def test_infra_firewall_lets_the_control_plane_reach_a_private_backup_target():
+    module = load("bootstrap-platform.py")
+    # B09's target has a public address: no opening.
+    assert module.backup_target(SITE) == []
+    assert module.backup_target({**SITE, "backup_target": {"address": "140.113.194.229", "port": 1121}}) == []
+    site = {**SITE, "backup_target": {"address": "10.10.11.112"}}
+    assert module.backup_target(site) == [
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 10.10.11.112 tcp dport 22 accept'
+    ]
+    rules = module.infra_nft(site, "carrel01")
+    assert rules.index("ip daddr 10.10.11.112 tcp dport 22 accept") < rules.index("ip daddr { 10.0.0.0/8,")
+
+
 def test_the_jump_host_takes_both_keys_as_a_forced_command(monkeypatch):
     module = load("configure-nodes.py")
     calls = []
