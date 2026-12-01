@@ -67,10 +67,17 @@ func (p *Platform) home() site { return p.Sites()[0] }
 // siteOf is the site of a machine record, through its node.
 func (p *Platform) siteOf(m D) site { return p.siteOfNode(str(m["node"])) }
 
-// siteOfNode is the site a node belongs to; a node no site lists belongs to
-// the first, as every node did before sites had names.
+// siteOfNode is the site a node belongs to. A private site's node belongs
+// to its site in every state, so its machines never count on the lab
+// (#1098). Any other node no site lists belongs to the first, as every node
+// did before sites had names.
 func (p *Platform) siteOfNode(node string) site {
 	for _, s := range p.Sites() {
+		if s.has(node) {
+			return s
+		}
+	}
+	for _, s := range p.privateSites(sitePending, siteActive, siteRevoked) {
 		if s.has(node) {
 			return s
 		}

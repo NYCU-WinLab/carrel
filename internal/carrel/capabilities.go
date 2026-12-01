@@ -61,6 +61,16 @@ var features = []feature{
 	}, false},
 }
 
+// reason is why site s lacks f, or "". A private site has none of these
+// yet (PLAN 8.4, #1098): each needs a node plugin, a gateway or a fetcher
+// that only the lab runs, and its host is its owner's.
+func (f feature) reason(p *Platform, s site) string {
+	if s.Kind == siteKindPrivate {
+		return "A private site does not offer this"
+	}
+	return f.check(p, s)
+}
+
 // noDNSProvider is why a site cannot publish names under its own domain.
 const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare_token), so it cannot publish a name under its own domain"
 
@@ -71,7 +81,7 @@ func (p *Platform) sites() []D {
 	for _, s := range p.Sites() {
 		out := D{}
 		for _, f := range features {
-			if reason := f.check(p, s); reason != "" {
+			if reason := f.reason(p, s); reason != "" {
 				out[f.name] = D{"available": false, "reason": reason, "tools": f.tools}
 			} else {
 				out[f.name] = D{"available": true, "tools": f.tools}
@@ -122,12 +132,12 @@ func (p *Platform) require(f feature, at ...site) {
 		s = at[0]
 	} else if f.onMachine {
 		for _, each := range p.Sites() {
-			if f.check(p, each) == "" {
+			if f.reason(p, each) == "" {
 				return
 			}
 		}
 	}
-	reason := f.check(p, s)
+	reason := f.reason(p, s)
 	if reason == "" {
 		return
 	}

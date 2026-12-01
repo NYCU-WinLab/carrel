@@ -60,11 +60,23 @@ func (p *Platform) nodeNameOf(target string) string {
 	return target
 }
 
+// lookupNode finds the node that holds a machine: a lab node, or a node of
+// an active private site that belongs to the machine's tenant (#1098). A
+// pending or revoked site's node has no route, so its machines have none.
 func (p *Platform) lookupNode(m D) (nodeRef, bool) {
 	name := str(m["node"])
 	for _, n := range p.Nodes() {
 		if n.Name == name {
 			return n, true
+		}
+	}
+	for _, s := range p.privateSites(siteActive) {
+		if s.Owner == integer(m["tenant_n"]) && s.has(name) {
+			for _, n := range s.refs() {
+				if n.Name == name {
+					return n, true
+				}
+			}
 		}
 	}
 	return nodeRef{}, false
