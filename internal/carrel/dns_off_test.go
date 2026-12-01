@@ -10,9 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // dnsOffFixture is a site with neither cloudflare_zone nor cloudflare_token.
@@ -343,5 +346,56 @@ func TestResumedDeploymentStopsWithoutDNSProvider(t *testing.T) {
 	}
 	if got := p.Store.Get("machines", "1001"); got["state"] != "queued" {
 		t.Fatalf("machine state %v", got["state"])
+	}
+}
+
+// With no DNS provider the operator places the origin pair in
+// certificate_dir/live/_origin, a plain directory; the gateway serves it on
+// the next build, with no tenant too, and the maintenance pass warns once a
+// day while it is missing or due for replacement (#994).
+func TestPlacedOriginPairWithoutDNSProvider(t *testing.T) {
+	p, hits := dnsOffFixture(t)
+	p.Config.Origin = "https://carrel.winlab.tw"
+	e := p.execution(context.Background())
+	logs := captureLog(t)
+	e.MaintainOrigin()
+	if !strings.Contains(logs.String(), "origin_certificate_missing") {
+		t.Fatalf("no warning for a missing pair: %s", logs.String())
+	}
+
+	dir := filepath.Join(p.Config.CertificateDir, "live", originLineage)
+	place := func(crt, key []byte) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "fullchain.pem"), crt, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "privkey.pem"), key, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	place(testPair(t, "carrel.winlab.tw"))
+	// A state with no tenant at all.
+	sync := e.BuildGatewaySync(D{})
+	if !strings.Contains(sync.caddy, "https://carrel.winlab.tw {") || sync.pairs["_origin"] == nil {
+		t.Fatalf("the gateway does not serve the placed pair:\n%s", sync.caddy)
+	}
+
+	// Fresh: no warning. Due: one warning a day.
+	p.originWarned = time.Time{}
+	logs = captureLog(t)
+	e.MaintainOrigin()
+	if strings.Contains(logs.String(), "origin_certificate") {
+		t.Fatalf("warned about a fresh pair: %s", logs.String())
+	}
+	place(testPairUntil(t, time.Now().Add(10*24*time.Hour), "carrel.winlab.tw"))
+	e.MaintainOrigin()
+	e.MaintainOrigin()
+	if n := strings.Count(logs.String(), "msg=origin_certificate_expiring"); n != 1 || !strings.Contains(logs.String(), "days_left=9") {
+		t.Fatalf("%d warnings: %s", n, logs.String())
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("%d provider calls", hits.Load())
 	}
 }

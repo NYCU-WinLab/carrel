@@ -76,6 +76,9 @@ type Platform struct {
 	backfillMu   sync.Mutex
 	snapshotting sync.Mutex
 	originRetry  backoff
+	// originWarned is when the placed origin pair was last reported
+	// missing or expiring on a site with no DNS provider (#994).
+	originWarned time.Time
 	certificates sync.Mutex
 	registration sync.Mutex
 	delivered    atomic.Value

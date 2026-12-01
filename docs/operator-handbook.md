@@ -139,8 +139,14 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    `service_link` with `previews`, a request for a name in the site's zone) fail with
    `unsupported` before anything is written, and carrel logs `dns_provider_off` when it starts. A
    zone added with `zone_add` brings its own token and keeps working. Carrel then neither issues
-   nor renews the certificate of its own name and writes no record for it; how such a site
-   serves its control plane over HTTPS is open (issue #994). Setting only one of the two keys is
+   nor renews the certificate of its own name and writes no record for it. The operator points the
+   name at `public_address` and places a certificate for it (from any certificate authority) as
+   `<certificate_dir>/live/_origin/fullchain.pem` and `privkey.pem` (default `certificate_dir`
+   `/var/lib/carrel/certificates`; owner `carrel`, mode 0600 for the key). The next reconcile gives
+   the pair to the gateway, which then serves the origin, with or without tenants (#994). To
+   replace it, write the new files and run `reconcile_run`. The maintenance pass logs
+   `origin_certificate_missing` while there is no pair and `origin_certificate_expiring` (with
+   `days_left`) once fewer than 30 days remain, at most once a day. Setting only one of the two keys is
    a mistake: registration stays paused, as before. Decide before the first tenant registers:
    with no provider the slug of a new tenant is not checked against the records of the zone, so
    turning a provider on later can meet a slug that an existing record already uses. Do not

@@ -2,7 +2,10 @@ package carrel
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
+	"errors"
 	"log/slog"
 	"os"
 	"time"
@@ -122,6 +125,9 @@ func (e *Execution) MaintainOrigin() {
 	// certificate authority nor write its record: both are the operator's.
 	// With no gateway nothing would hold the certificate either (#991).
 	if e.P.Config.dnsOff() || e.P.home().NoGateway {
+		if e.P.Config.dnsOff() && !e.P.home().NoGateway {
+			e.warnPlacedOrigin(time.Now())
+		}
 		return
 	}
 	crt, _, ok := e.originFiles()
@@ -196,4 +202,46 @@ func (b *backoff) try(now time.Time, fn func()) any {
 	}
 	b.wait, b.next = 0, time.Time{}
 	return nil
+}
+
+// warnPlacedOrigin reports, at most once a day, an origin pair the operator
+// must place or replace on a site with no DNS provider (#994): carrel cannot
+// renew it there. The gateway serves the pair in live/_origin as it is.
+func (e *Execution) warnPlacedOrigin(now time.Time) {
+	if !e.P.originWarned.IsZero() && now.Sub(e.P.originWarned) < 24*time.Hour {
+		return
+	}
+	crt, _, ok := e.originFiles()
+	if !ok {
+		e.P.originWarned = now
+		slog.Warn("origin_certificate_missing", "event", "origin_certificate_missing", "type", "maintenance", "host", e.P.Config.OriginHost())
+		return
+	}
+	// 30 days, or a third of its lifetime: an operator replaces it by hand.
+	notAfter, err := certificateNotAfter(crt)
+	if err != nil || renewalDue(crt) || time.Until(notAfter) < 30*24*time.Hour {
+		e.P.originWarned = now
+		days := -1
+		if err == nil {
+			days = int(time.Until(notAfter).Hours() / 24)
+		}
+		slog.Warn("origin_certificate_expiring", "event", "origin_certificate_expiring", "type", "maintenance", "host", e.P.Config.OriginHost(), "days_left", days)
+	}
+}
+
+// certificateNotAfter reads the end of the first certificate in path.
+func certificateNotAfter(path string) (time.Time, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return time.Time{}, errors.New("no certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return cert.NotAfter, nil
 }
