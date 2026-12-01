@@ -65,6 +65,15 @@ def test_the_site_brings_up_its_tunnel_to_the_lab(link):
     assert (tmp / "wg" / "site.pub").read_text() == "PUBLIC\n"
 
 
+def test_the_jump_host_route_survives_cleanup(link):
+    # iproute2 prints a host route without /32: it must not be deleted as stale.
+    module, calls, _, routes, _, _ = link
+    routes.extend([{"dst": "10.200.0.4"}, {"dst": "10.200.3.0/24"}])
+    assert module.site_link({"lab_peer": PEER}) == {"linked": True}
+    order = [" ".join(map(str, c)) for c in calls]
+    assert not [c for c in order if c.startswith("ip route del")]
+
+
 def test_before_the_lab_answers_the_key_exists_and_no_link(link):
     module, calls, _, _, net, tmp = link
     module.site_link({"lab_peer": PEER})
