@@ -272,6 +272,18 @@ OUT DROP -dest +guest/tenant-gateways
 # Tenant machines: SSH (issue #98) and the declared ports of machines without
 # SSH (issue #94); sshd's permitopen and each guest's firewall decide which.
 OUT ACCEPT -dest 10.200.0.0/16 -p tcp
+# Private sites' machines (PLAN 8.4, #1102), 10.1 to 10.99 without 10.10:
+# SSH only, which is all the exit node's carrel_site table admits from here.
+OUT ACCEPT -dest 10.1.0.0/16 -p tcp -dport 22
+OUT ACCEPT -dest 10.2.0.0/15 -p tcp -dport 22
+OUT ACCEPT -dest 10.4.0.0/14 -p tcp -dport 22
+OUT ACCEPT -dest 10.8.0.0/15 -p tcp -dport 22
+OUT ACCEPT -dest 10.11.0.0/16 -p tcp -dport 22
+OUT ACCEPT -dest 10.12.0.0/14 -p tcp -dport 22
+OUT ACCEPT -dest 10.16.0.0/12 -p tcp -dport 22
+OUT ACCEPT -dest 10.32.0.0/11 -p tcp -dport 22
+OUT ACCEPT -dest 10.64.0.0/11 -p tcp -dport 22
+OUT ACCEPT -dest 10.96.0.0/14 -p tcp -dport 22
 OUT DROP -dest 10.0.0.0/8
 OUT DROP -dest 172.16.0.0/12
 OUT DROP -dest 192.168.0.0/16
