@@ -36,6 +36,13 @@ func (p *Platform) recordSiteKey(node, key string) {
 		if !p.writer.TryLock() {
 			return
 		}
+		for _, other := range p.privateSites(siteActive) {
+			if other.ID != s.ID && str(p.Store.SiteGet(siteKeysKind, str(other.ID))["key"]) == key {
+				p.writer.Unlock()
+				slog.Warn("site_key_taken", "site", s.Name)
+				return
+			}
+		}
 		p.Store.SitePut(siteKeysKind, str(s.ID), D{"key": key})
 		p.writer.Unlock()
 		slog.Info("site_key_recorded", "site", s.Name)
@@ -48,14 +55,17 @@ func (p *Platform) recordSiteKey(node, key string) {
 // /24 in the site's pool and the owner's lab /24. A pending or revoked
 // site, or one with no key yet, has none. No IPv6 for private sites.
 func (e *Execution) sitePeers() []D {
-	out := []D{}
+	out, keys := []D{}, map[string]bool{}
 	for _, s := range e.P.privateSites(siteActive) {
 		key := str(e.S.SiteGet(siteKeysKind, str(s.ID))["key"])
 		prefix := privateTenantPrefix(s.Prefix, s.Owner)
 		p, err := netip.ParsePrefix(s.Prefix)
-		if key == "" || prefix == "" || err != nil {
+		// A repeated key would fail the exit node's whole star, so only the
+		// first site keeps it.
+		if key == "" || prefix == "" || err != nil || keys[key] || !e.ownerActive(s) {
 			continue
 		}
+		keys[key] = true
 		out = append(out, D{"site": int(p.Addr().As4()[1]), "public_key": key, "prefix": prefix,
 			"owner_lab_prefix": fmt.Sprintf("10.200.%d.0/24", s.Owner)})
 	}

@@ -249,3 +249,87 @@ func TestAnOwnAddressIsOnlyRecorded(t *testing.T) {
 		t.Fatal("a record outlived its machine")
 	}
 }
+
+// Review of #568 step 4: an approval names the machine's allocation, a
+// numeric string in a site's reply gets the number checks, a suspended
+// owner's site keeps no tunnel peer and no entry, and a private site gets
+// no lab public address.
+func TestReviewFindingsOfPrivateSites(t *testing.T) {
+	p, app, st, alice := entryFixture(t)
+	ctx, member, admin := context.Background(), person("alice", false), person("root", true)
+	e := p.execution(ctx)
+	r := app.Call(ctx, "port_request", D{"machine": "home", "port": 22, "reason": "ssh from outside"}, member)
+	home := p.Store.Get("machines", "10190")
+	// Another machine at the same VMID and name before the approval.
+	p.Store.Put("machines", 10190, alice, merge(home, D{"allocation_id": "another"}))
+	if out := app.Call(ctx, "request_approve", D{"id": obj(r["request"])["id"]}, admin); obj(out["error"])["code"] != "conflict" {
+		t.Fatal("approved for a replaced machine:", string(encoded(out)))
+	}
+	p.Store.Put("machines", 10190, alice, home)
+	if out := app.Call(ctx, "request_approve", D{"id": obj(r["request"])["id"]}, admin); out["ok"] == false {
+		t.Fatal("approve:", string(encoded(out)))
+	}
+	// After it, too.
+	p.Store.Put("machines", 10190, alice, merge(home, D{"allocation_id": "another"}))
+	if code := failCode(func() { e.entryGrant(alice, 10190, 22, "tcp", 0) }); code != "forbidden" {
+		t.Fatal("a replaced machine took the approval:", code)
+	}
+	p.Store.Put("machines", 10190, alice, home)
+
+	own := map[int]bool{10190: true}
+	for _, bad := range []any{
+		D{"status": D{"memory": D{"total": "NaN"}}},
+		D{"storage": D{"used": "-50"}},
+		D{"cpuinfo": D{"cpus": "Inf"}},
+		D{"vmid": "10200"},
+		D{"vmid": "abc"},
+		D{"vmid": 10190.5},
+		D{"snapshot_bytes": "1e999"},
+		D{"thin_snapshots": []any{D{"bytes": "-1e999"}}},
+	} {
+		if badReport(bad, own, "") == "" {
+			t.Fatal("accepted", bad)
+		}
+	}
+	if why := badReport(D{"vmid": "10190", "status": D{"memory": D{"total": "1024"}}, "name": "home"}, own, ""); why != "" {
+		t.Fatal("refused a good reply:", why)
+	}
+
+	p.Store.SitePut("site_hub", "exit", D{"public_key": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "port": sitePort})
+	if len(e.sitePeers()) != 1 || len(e.liveSiteMachines()) != 1 {
+		t.Fatal("the live site before the suspension")
+	}
+	p.Store.Exec("UPDATE tenants SET status='suspended' WHERE n=?", alice)
+	if len(e.sitePeers()) != 0 || len(e.liveSiteMachines()) != 0 {
+		t.Fatal("a suspended owner's site kept its peer or entries")
+	}
+	p.Store.Exec("UPDATE tenants SET status='active' WHERE n=?", alice)
+
+	p.Store.Put("public_ips", "203.0.113.10", alice, D{"address": "203.0.113.10", "tenant_n": alice, "vmid": 10191})
+	if _, ok := e.siteState(D{}, st)["public_ips"]; ok {
+		t.Fatal("a private site got the lab's public addresses")
+	}
+}
+
+// Two sites that report one key: the second is refused, and the exit node
+// never gets the key twice.
+func TestASiteKeyIsHeldOnce(t *testing.T) {
+	p, _, st, _ := entryFixture(t)
+	key := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	other, err := p.Store.PairedSiteAdd(siteKindPrivate, st.Owner, "alice-2", privatePrefix(2), []NodeConfig{{Name: "pve2"}})
+	must(err)
+	must(p.Store.PairedSiteState(other, siteActive))
+	p.Store.SitePut(siteKeysKind, strconv.Itoa(other), D{"key": key})
+	if len(p.execution(context.Background()).sitePeers()) != 1 {
+		t.Fatal("a repeated key reached the exit node twice")
+	}
+	p.Store.SitePut(siteKeysKind, strconv.Itoa(other), D{})
+	for _, s := range p.privateSites(siteActive) {
+		if s.ID == other {
+			p.recordSiteKey(s.first().Name, key)
+		}
+	}
+	if str(p.Store.SiteGet(siteKeysKind, strconv.Itoa(other))["key"]) == key {
+		t.Fatal("the second site took a key in use")
+	}
+}

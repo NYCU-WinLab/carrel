@@ -523,12 +523,19 @@ func (e *Execution) Reconcile() D {
 	// back. Recorded before sending: a node whose reconcile fails keeps an
 	// older revision and shows as lagging.
 	requests := map[string]D{}
-	for _, st := range sites {
+	siteRequest := func(st site) {
 		request := D{"op": "reconcile", "state": without(e.siteState(state, st), "certificates", "domain_grants", "delegated_names")}
 		request["revision"] = digest(string(encoded(request["state"])))
 		requests[st.Name] = request
 		for _, n := range st.refs() {
 			e.P.desired.Store(n.Name, str(request["revision"]))
+		}
+	}
+	for _, st := range sites {
+		// A private site's state holds the exit node's hub key, which the
+		// home site's reply may change: built after it (below).
+		if st.Kind != siteKindPrivate {
+			siteRequest(st)
 		}
 	}
 	// Each site keeps its own sent state, and its first node applies SDN
@@ -539,7 +546,12 @@ func (e *Execution) Reconcile() D {
 	var result D
 	var firstFailure any
 	firsts, sentTo := D{}, map[string]bool{}
+	var private []site
 	for _, st := range sites {
+		if st.Kind == siteKindPrivate {
+			private = append(private, st)
+			continue
+		}
 		// The database that sent this state, so a site with no tenant can later
 		// tell its own nodes from nodes another database configured (#569).
 		// Recorded before sending, beside the last revision the first node
@@ -558,10 +570,6 @@ func (e *Execution) Reconcile() D {
 		}
 		var reply any
 		if failure := attempt(func() { reply = e.Call(request, st.first().Target) }); failure != nil {
-			if st.Kind == siteKindPrivate {
-				slog.Warn("private_site_reconcile_failed", "site", st.Name, "node", st.first().Name)
-				continue
-			}
 			if firstFailure == nil {
 				firstFailure = failure
 			}
@@ -579,6 +587,21 @@ func (e *Execution) Reconcile() D {
 			e.recordSiteHub(reply)
 		}
 	}
+	// The private sites after the lab's first nodes, off the pass: an
+	// owner's host that answers slowly or never must not hold the lab.
+	for _, st := range private {
+		siteRequest(st)
+	}
+	privateDone := e.reconcilePrivateSites(private, requests)
+	// A private site that answers at once is done within the pass, on
+	// every way out of it; a slow one finishes in the background.
+	defer func() {
+		select {
+		case <-privateDone:
+		case <-time.After(privateSiteGrace):
+			slog.Info("private_site_reconcile_continues", "sites", len(private))
+		}
+	}()
 	homeOK := result != nil
 	if !homeOK {
 		if firstFailure == nil {

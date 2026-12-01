@@ -276,7 +276,16 @@ func (e *Execution) Admin(tool string, a, w D) D {
 	case "tenant_suspend":
 		if !dry {
 			for _, m := range e.S.Objects("machines", integer(t["n"])) {
-				e.Call(D{"op": "action", "machine": m, "action": "stop"})
+				stop := func() { e.Call(D{"op": "action", "machine": m, "action": "stop"}) }
+				if e.P.siteOf(m).Kind == siteKindPrivate {
+					// Its owner's host may be off or revoked: the suspension
+					// stands, and the site loses its tunnel and entries.
+					if err := attempt(stop); err != nil {
+						slog.Warn("suspend_private_stop_failed", "tenant", t["n"], "vmid", m["vmid"], "error", describe(err))
+					}
+				} else {
+					stop()
+				}
 				m = merge(m, D{"state": "stopped", "power_state": "stopped", "onboot": false, "ssh_ready": false})
 				e.Put("machines", m["vmid"], integer(t["n"]), m)
 				e.P.notifyReport(integer(m["vmid"]))

@@ -1,8 +1,11 @@
 package carrel
 
 import (
+	"errors"
 	"log/slog"
 	"math"
+	"strconv"
+	"strings"
 )
 
 // The bounds on what an agent says of itself (#1097).
@@ -68,6 +71,22 @@ func mergeVMIDs(own map[int]bool, id int) map[int]bool {
 // badReport walks a reply and names the first rule it breaks, or "".
 // Inside an inventory's resources a foreign VMID is dropped, not refused.
 func badReport(v any, own map[int]bool, key string) string {
+	if s, ok := v.(string); ok {
+		// num and integer read a numeric string as its number, so it gets
+		// the same checks; under a numeric key, any other string is wrong.
+		n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if errors.Is(err, strconv.ErrRange) {
+			// "1e999": num reads it as ±Inf whatever the key.
+			return "number out of range: " + key
+		}
+		if err != nil {
+			if key == "vmid" || capacityKeys[key] {
+				return "not a number: " + key
+			}
+			return ""
+		}
+		v = n
+	}
 	switch x := v.(type) {
 	case string:
 		if (key == "user" || key == "network") && len(x) > maxCloudInitFile {
@@ -80,7 +99,7 @@ func badReport(v any, own map[int]bool, key string) string {
 		if x < 0 && capacityKeys[key] {
 			return "negative capacity: " + key
 		}
-		if key == "vmid" && !own[int(x)] {
+		if key == "vmid" && (x != math.Trunc(x) || !own[int(x)]) {
 			return "foreign vmid"
 		}
 	case map[string]any:

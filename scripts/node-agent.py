@@ -786,6 +786,9 @@ def public_bindings(state, protected=()):
     if not state.get("public_ips"):
         return []
     s = site()
+    if "public" not in s:
+        # A private site has no lab uplink; its state carries no bindings.
+        return []
     shared = ipaddress.IPv4Interface(s["public"]["address"])
     gateway = ipaddress.IPv4Address(s["public"]["gateway"])
     active = {t["n"] for t in state["tenants"] if t.get("status", "active") == "active"}

@@ -50,6 +50,9 @@ type Platform struct {
 	// refusedSites are the stored site ids already logged as refused
 	// (storedSites), so a bad row is logged once, not on every lookup.
 	refusedSites sync.Map
+	// privateSending holds the private sites a reconcile send is still
+	// running for (site_reconcile.go).
+	privateSending sync.Map
 	// lastAlumni is when the maintenance pass last asked Keycloak about
 	// tenants (alumni.go). The writer lock guards it.
 	lastAlumni time.Time
