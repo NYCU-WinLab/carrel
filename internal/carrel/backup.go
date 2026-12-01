@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"log/slog"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -102,18 +103,40 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 			return nil, e
 		}
 	}
-	// Files a reinstall makes anew, so a restore without them breaks what
-	// they sign or name (#571): the private site CA (a new one refuses every
-	// paired node) and the telemetry token. They go under files/ with their
-	// full path.
+	// Files a restore cannot make again (#571): the private site CA (a new
+	// one refuses every paired node) and the telemetry token the operator
+	// was given. Each goes under files/<absolute path>, read through a link,
+	// as a small regular file; another kind is left out with a warning so
+	// the rest of the backup still lands.
 	for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.TelemetryTokenFile} {
 		if path == "" {
 			continue
 		}
-		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(absolute)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if e = add(path, "files"+filepath.ToSlash(filepath.Clean(path))); e != nil {
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+			slog.Warn("backup_file_skipped", "path", absolute, "reason", "not a regular file of at most 64 KiB")
+			continue
+		}
+		data, err := os.ReadFile(absolute)
+		if err != nil {
+			return nil, err
+		}
+		header := &tar.Header{Name: "files" + filepath.ToSlash(absolute), Mode: int64(info.Mode().Perm()), Size: int64(len(data)),
+			ModTime: info.ModTime(), Typeflag: tar.TypeReg, Uname: "carrel", Gname: "carrel"}
+		if e = archive.WriteHeader(header); e != nil {
+			return nil, e
+		}
+		if _, e = archive.Write(data); e != nil {
 			return nil, e
 		}
 	}

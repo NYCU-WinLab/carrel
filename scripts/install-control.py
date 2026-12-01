@@ -55,6 +55,10 @@ RETIRE_TIMEOUT = 120
 TERMINAL = ("succeeded", "failed", "rolled_back", "cleanup_failed")
 KEEP = 5
 DATABASE = Path("/var/lib/carrel/carrel.db")
+# A restore from the nightly archive (handbook) leaves this file: the archive
+# may hold operations that only the restored service can finish, so the
+# active-operation guard lets them through once, and a healthy install removes it.
+RESTORING = Path("/var/lib/carrel/restore-in-progress")
 # Upgrade stages on the first exit node, and control plane archives in CT 100.
 STAGES = Path("/var/lib/carrel")
 ROLLBACK = Path("/opt/carrel/rollback")
@@ -153,10 +157,10 @@ def ct_preflight():
     db = sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)
     rows = db.execute("SELECT data FROM objects WHERE kind='operations'").fetchall()
     active = [json.loads(v)["id"] for (v,) in rows if json.loads(v)["state"] not in TERMINAL]
-    if active:
+    if active and not RESTORING.exists():
         raise SystemExit("Active operations; retry deployment after completion")
     clients = db.execute("SELECT count(*) FROM oauth WHERE kind='client'").fetchone()[0]
-    print(json.dumps({"active_operations": 0, "oauth_clients": clients}))
+    print(json.dumps({"active_operations": len(active), "oauth_clients": clients, "restoring": RESTORING.exists()}))
 
 
 def ct_backup(stamp):
@@ -559,6 +563,7 @@ def install(stage, version):
         ct("systemctl", "enable", "--now", "carrel")
         health = healthy(version, host_name)
         ct("systemctl", "is-active", "carrel")
+        ct("rm", "-f", str(RESTORING))
         print(json.dumps({"health": health, "node_backup": str(stage),
                           "control_backup": f"/opt/carrel/rollback/go-{stamp}.tar.gz"}))
     except BaseException:

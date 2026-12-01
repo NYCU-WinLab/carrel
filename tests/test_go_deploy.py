@@ -552,6 +552,12 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     db.commit()
     with pytest.raises(SystemExit, match="Active operations"):
         module.ct_preflight()
+    # A restore from the nightly archive lets the service finish them (#571).
+    monkeypatch.setattr(module, "RESTORING", tmp_path / "restore-in-progress")
+    (tmp_path / "restore-in-progress").touch()
+    module.ct_preflight()
+    out = json.loads(capsys.readouterr().out)
+    assert out["active_operations"] == 1 and out["restoring"]
 
 
 def test_a_binary_of_another_version_stops_the_install(monkeypatch, tmp_path):
