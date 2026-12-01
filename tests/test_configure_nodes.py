@@ -1527,7 +1527,9 @@ def test_the_pairing_certificate_names_the_public_address_and_chains_to_the_agen
     run_sh(module.AGENT_CERTIFICATES.replace(str(module.AGENT_CA), str(d)))
     monkeypatch.setattr(module, "AGENT_CA", d)
     run_sh(module.pairing_certificate("140.113.60.184"))
-    subprocess.run(["openssl", "verify", "-CAfile", d / "ca.pem", d / "pairing.pem"], check=True, capture_output=True)
+    subprocess.run(
+        ["openssl", "verify", "-CAfile", d / "ca.pem", d / "pairing.pem"], check=True, capture_output=True
+    )
     text = openssl_text(d / "pairing.pem")
     assert "IP Address:140.113.60.184" in text and "TLS Web Server Authentication" in text
     assert "CA:FALSE" in text and "IP Address:10.200.0.3" not in text
@@ -1584,13 +1586,24 @@ def test_the_pairing_listener_sets_its_keys_only_when_the_site_turns_it_on(monke
     # The agent CA's key never goes to CT 100.
     assert not any("ca.key" in str(x) for a in pushes for x in a)
     assert any(a[-1] == module.PRIVATE_SITE_CA_CERTIFICATE for a in calls)
-    assert ("pct", "exec", "100", "--", "chown", "-R", "carrel:carrel", "/etc/carrel/private-site-ca") in calls
+    assert (
+        "pct",
+        "exec",
+        "100",
+        "--",
+        "chown",
+        "-R",
+        "carrel:carrel",
+        "/etc/carrel/private-site-ca",
+    ) in calls
 
 
 def test_the_infra_firewall_admits_the_pairing_dnat_to_the_control_plane_only(monkeypatch):
     module = load("bootstrap-platform.py")
     written = {}
-    monkeypatch.setattr(module, "write", lambda path, data, mode=0o644: written.__setitem__(path, data) or True)
+    monkeypatch.setattr(
+        module, "write", lambda path, data, mode=0o644: written.__setitem__(path, data) or True
+    )
     monkeypatch.setattr(module, "run", lambda *a, **k: None)
     module.infra_firewall(SITE, "carrel01")
     rules = [line.strip() for line in written["/etc/carrel/infra.nft"].splitlines()]
