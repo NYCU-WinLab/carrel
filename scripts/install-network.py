@@ -218,6 +218,8 @@ table inet carrel_public {{
   iifname "{interface}" meta nfproto ipv4 icmp type echo-request limit rate 10/second accept
   # The tenants' client VPN endpoints (PLAN 6.11): WireGuard on 31000 + N.
   iifname "{interface}" udp dport 31001-31254 accept
+  # The private sites' tunnel (PLAN 8.4): WireGuard on 31300 (node-agent SITE_PORT).
+  iifname "{interface}" udp dport 31300 accept
   iifname "{interface}" counter drop
  }}
  chain forward {{

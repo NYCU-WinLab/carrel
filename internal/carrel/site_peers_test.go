@@ -76,3 +76,11 @@ func TestReconcileSendsSitePeersToTheLab(t *testing.T) {
 		}
 	}
 }
+
+// The private sites' tunnel port is never a special port grant: a DNAT
+// there would take the exit node's site traffic (PLAN 8.4).
+func TestTheSiteTunnelPortIsNeverGranted(t *testing.T) {
+	if !neverGranted(sitePort) || neverGranted(sitePort+1) || neverGranted(sitePort-1) {
+		t.Fatal("31300 must be reserved, its neighbours not")
+	}
+}

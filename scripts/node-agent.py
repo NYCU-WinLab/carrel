@@ -879,8 +879,14 @@ NEVER_PORTS = {22, 25, 53, 80, 111, 443, 3128, 8006, PAIRING_PORT}
 
 
 def grantable(public):
-    """A special public port: none of the site's own, no tenant block, no client VPN port."""
-    return public not in NEVER_PORTS and not 20000 <= public <= 22549 and not VPN_PORT_BASE <= public <= VPN_PORT_BASE + 254
+    """A special public port: none of the site's own, no tenant block, no client VPN
+    port, not the private sites' tunnel."""
+    return (
+        public not in NEVER_PORTS
+        and not 20000 <= public <= 22549
+        and not VPN_PORT_BASE <= public <= VPN_PORT_BASE + 254
+        and public != SITE_PORT
+    )
 
 
 def ports_nft(state, address, bindings=()):

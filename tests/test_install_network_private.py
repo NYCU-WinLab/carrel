@@ -114,3 +114,10 @@ def test_private_resolver_golden():
     # The tenant vnets only: never the uplink, tailscale0 or the guests' taps.
     listens = [line for line in mod.private_resolver_conf().splitlines() if line.startswith("interface=")]
     assert listens == [f"interface=t{d}*" for d in range(10)]
+
+
+def test_the_exit_node_takes_the_private_site_tunnel():
+    # The sites dial the exit node's public address on 31300 (PLAN 8.4).
+    nft = mod.public_nft("vmbr0.10", "203.0.113.5")
+    assert 'iifname "vmbr0.10" udp dport 31300 accept' in nft
+    assert nft.index("udp dport 31300 accept") < nft.index('iifname "vmbr0.10" counter drop')
