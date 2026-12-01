@@ -200,3 +200,18 @@ func TestPairStopsOnARefusedToken(t *testing.T) {
 		t.Fatalf("refused token: %v", err)
 	}
 }
+
+// A key other users can read is refused, not bound to the site.
+func TestPairRefusesAnExposedKey(t *testing.T) {
+	dir := t.TempDir()
+	key := filepath.Join(dir, "private-site.key")
+	if _, err := pairKey(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(key, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pairKey(key); err == nil {
+		t.Fatal("a 0644 key was used")
+	}
+}

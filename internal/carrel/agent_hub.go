@@ -203,6 +203,14 @@ func (h *AgentHub) Claim(ctx context.Context, node, session string, seq uint64, 
 	}
 }
 
+// maxAgentSession bounds a claim's session id; the agent sends 26
+// characters (rand.Text). maxRetiredSessions bounds the sessions a node
+// remembers as replaced.
+const (
+	maxAgentSession    = 64
+	maxRetiredSessions = 256
+)
+
 // accept records a poll: it is from the current process and newer than its
 // last one, or it is refused. It fails what the agent lost and marks the
 // agent alive.
@@ -218,6 +226,12 @@ func (h *AgentHub) accept(node, session string, seq uint64, held []string) bool 
 		return false
 	}
 	if session != n.session && n.session != "" {
+		// Bounded: an agent that restarts in a loop, or a private agent
+		// that sends a new session each poll, cannot grow it without end.
+		// A session retired that long ago belongs to a process long gone.
+		if len(n.retired) >= maxRetiredSessions {
+			clear(n.retired)
+		}
 		n.retired[n.session] = true
 	}
 	n.session, n.seq, n.seen = session, seq, time.Now()

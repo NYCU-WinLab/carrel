@@ -32,7 +32,7 @@ func privateCAFiles(t *testing.T, dir string) (string, string) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "carrel private site CA"}, IsCA: true, BasicConstraintsValid: true,
-		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(365 * 24 * time.Hour)}
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-30 * 24 * time.Hour), NotAfter: time.Now().Add(365 * 24 * time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	must(err)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
@@ -248,5 +248,89 @@ func TestPrivateSiteCAConfig(t *testing.T) {
 		if err := tc.c.validatePrivateSiteCA(); (err == nil) != tc.ok {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A private site whose carrel node name a lab node took later is dropped
+// from the usable sites, and its agent no longer signs in: the hub knows
+// agents by name, so it would take the lab node's jobs.
+func TestPrivateSiteClashingWithALabNodeDoesNotSignIn(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	withPrivateCA(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	token, key, node := pairedAgent(t, p, client, srv.URL)
+	_, got := fetchCert(t, client, srv.URL, token, key)
+	leaf := leafOf(t, str(got["certificate"]))
+	pairing := p.pairingHandler(unlimited())
+	if c := claimAs(pairing, node, leaf); c != 200 {
+		t.Fatalf("before the clash: %d", c)
+	}
+	p.Config.Nodes = append(p.Config.Nodes, NodeConfig{Name: node, Target: "carrel-node", Transport: "agent", AgentTokenSHA256: digest("cat_lab"), AgentSource: "10.200.0.1"})
+	if c := claimAs(pairing, node, leaf); c != 403 {
+		t.Fatalf("a lab node holds the name: %d", c)
+	}
+}
+
+// An expired private CA signs nothing: the fetch is told to retry.
+func TestPrivateSiteCertificateFromAnExpiredCA(t *testing.T) {
+	p, _ := fixture(t)
+	withPairing(t, p)
+	withPrivateCA(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	token, key, _ := pairedAgent(t, p, client, srv.URL)
+	ca := p.privateSiteCA()
+	if _, _, err := ca.issue(testCSR(t, key), 1, "pve", ca.cert.NotAfter.Add(time.Minute)); err == nil {
+		t.Fatal("an expired CA signed")
+	}
+	if code, _ := fetchCert(t, client, srv.URL, token, key); code != 200 {
+		t.Fatalf("a valid CA: %d", code)
+	}
+}
+
+// A CA reissued for the pairing CA's key is refused as the private CA.
+func TestPrivateSiteCASharingAKey(t *testing.T) {
+	dir := t.TempDir()
+	cert, key := privateCAFiles(t, dir)
+	pair, err := tls.LoadX509KeyPair(cert, key)
+	must(err)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(99), Subject: pkix.Name{CommonName: "reissued"}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
+	signer := pair.PrivateKey.(*ecdsa.PrivateKey)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &signer.PublicKey, signer)
+	must(err)
+	other := filepath.Join(dir, "reissued.pem")
+	must(os.WriteFile(other, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
+	if err := (Config{PrivateSiteCACertFile: cert, PrivateSiteCAKeyFile: key, PairingCAFile: other}).validatePrivateSiteCA(); err == nil {
+		t.Fatal("a CA sharing the pairing CA's key was accepted")
+	}
+}
+
+// A claim's session id is bounded, and so are the sessions a node
+// remembers as replaced.
+func TestAgentSessionsAreBounded(t *testing.T) {
+	h := NewAgentHub()
+	for i := range maxRetiredSessions * 3 {
+		h.accept("n", fmt.Sprintf("session-%d", i), 1, nil)
+	}
+	h.mu.Lock()
+	retired := len(h.node("n").retired)
+	h.mu.Unlock()
+	if retired > maxRetiredSessions {
+		t.Fatalf("%d retired sessions", retired)
+	}
+	p, _ := fixture(t)
+	withPairing(t, p)
+	withPrivateCA(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	token, key, node := pairedAgent(t, p, client, srv.URL)
+	_, got := fetchCert(t, client, srv.URL, token, key)
+	body := `{"protocol":"v1","session":"` + strings.Repeat("x", maxAgentSession+1) + `","seq":1,"held":[],"drain":true}`
+	req := httptest.NewRequest("POST", "https://140.113.60.184:8444/sites/v1/agent/claim?node="+node, strings.NewReader(body))
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leafOf(t, str(got["certificate"]))}}
+	w := httptest.NewRecorder()
+	p.pairingHandler(unlimited()).ServeHTTP(w, req)
+	if w.Code != 400 {
+		t.Fatalf("a long session: %d", w.Code)
 	}
 }

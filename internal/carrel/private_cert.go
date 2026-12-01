@@ -82,6 +82,9 @@ func loadPrivateCA(c Config) (*x509.Certificate, crypto.Signer, error) {
 	if !ok {
 		return nil, nil, errors.New("private_site_ca_key_file must hold a signing key")
 	}
+	// Another CA's certificate, or one reissued for its key, is refused:
+	// a key shared with the pairing CA or the lab root would join the
+	// trust domains.
 	for name, path := range map[string]string{"pairing_ca_file": c.PairingCAFile, "agent_client_ca_file": c.AgentClientCAFile} {
 		if path == "" {
 			continue
@@ -95,8 +98,9 @@ func loadPrivateCA(c Config) (*x509.Certificate, crypto.Signer, error) {
 			if block, rest = pem.Decode(rest); block == nil {
 				break
 			}
-			if bytes.Equal(block.Bytes, ca.Raw) {
-				return nil, nil, fmt.Errorf("private_site_ca_cert_file must not be the CA in %s", name)
+			other, err := x509.ParseCertificate(block.Bytes)
+			if bytes.Equal(block.Bytes, ca.Raw) || err == nil && bytes.Equal(other.RawSubjectPublicKeyInfo, ca.RawSubjectPublicKeyInfo) {
+				return nil, nil, fmt.Errorf("private_site_ca_cert_file must not be, or share a key with, the CA in %s", name)
 			}
 		}
 	}
@@ -151,6 +155,10 @@ func (ca *privateCA) issue(csr string, site int, node string, now time.Time) (st
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return "", time.Time{}, err
+	}
+	// An expired or not yet valid CA signs nothing an agent could use.
+	if now.Before(ca.cert.NotBefore) || !now.Before(ca.cert.NotAfter) {
+		return "", time.Time{}, errors.New("the private site CA is not valid now")
 	}
 	expires := now.Add(privateCertLifetime)
 	if expires.After(ca.cert.NotAfter) {
@@ -247,8 +255,11 @@ func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, n
 	if !ok || pairedNodeName(id, raw) != node {
 		return time.Time{}, false
 	}
-	v, ok := privateSiteOf(p.Store.pairedSites(), id)
-	if !ok || v.State != siteActive || len(v.Nodes) != 1 || v.Nodes[0].Name != raw {
+	// The usable sites only: storedSites drops a row whose carrel node name
+	// a lab node already uses, and the hub knows agents by that name, so a
+	// dropped row signing in would take the lab node's jobs.
+	v, ok := privateSiteOf(p.privateSites(siteActive), id)
+	if !ok || len(v.Nodes) != 1 || v.Nodes[0].Name != node {
 		return time.Time{}, false
 	}
 	key := pairingPin(leaf.RawSubjectPublicKeyInfo)

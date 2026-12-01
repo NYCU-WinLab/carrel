@@ -67,7 +67,7 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 			// Plugins: the plugins the agent found on the node (#660).
 			Plugins []PluginInfo `json:"plugins"`
 		}
-		if json.NewDecoder(io.LimitReader(r.Body, maxAgentClaim)).Decode(&in) != nil || in.Session == "" || in.Seq == 0 {
+		if json.NewDecoder(io.LimitReader(r.Body, maxAgentClaim)).Decode(&in) != nil || in.Session == "" || len(in.Session) > maxAgentSession || in.Seq == 0 {
 			jsonResponse(w, 400, D{"ok": false, "error": D{"code": "invalid", "message": "The body must be JSON with session and seq"}})
 			return
 		}

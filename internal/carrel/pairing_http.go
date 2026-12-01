@@ -465,6 +465,12 @@ func (p *Platform) pairingHandler(limit *ipLimiter) http.Handler {
 		// token already filed, goes on to the writer; the rest are refused
 		// on a read, so a stranger never queues behind a long operation.
 		if out, found := p.pairingKnown(in.Token, key); !found {
+			// An approval may have committed between the 2 lookups: look
+			// for the certificate once more before refusing.
+			if out, code := p.privateSiteCertificate(in.Token, key, time.Now()); code != 0 {
+				jsonResponse(w, code, out)
+				return
+			}
 			jsonResponse(w, 403, pairingRefused)
 			return
 		} else if out != nil {

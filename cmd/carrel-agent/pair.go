@@ -106,6 +106,9 @@ func pinnedTransport(pin, host string, ca *[]byte) *http.Transport {
 // pairKey reads the key -pair made before, so a redeem sent again uses the
 // same key, or makes and writes a new one.
 func pairKey(path string) (*ecdsa.PrivateKey, error) {
+	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0) {
+		return nil, fmt.Errorf("%s must be a regular file only its owner can read (0600)", path)
+	}
 	if raw, err := os.ReadFile(path); err == nil {
 		block, _ := pem.Decode(raw)
 		if block == nil {
@@ -188,11 +191,8 @@ func pair(ctx context.Context, p pairing) error {
 	if !strings.HasPrefix(p.Token, "cpt_") {
 		return errors.New("the token on stdin must be the cpt_ token site_pair showed")
 	}
-	if raw, err := os.ReadFile(p.Config); err == nil {
-		var c config
-		if json.Unmarshal(raw, &c) != nil || c.PairingTokenFile == "" {
-			return fmt.Errorf("%s exists and is not a private site's configuration; move it away first", p.Config)
-		}
+	if err := p.mayWrite(); err != nil {
+		return err
 	}
 	key, err := pairKey(p.file("private-site.key"))
 	if err != nil {
@@ -232,8 +232,29 @@ func pair(ctx context.Context, p pairing) error {
 	}
 }
 
+// mayWrite refuses to replace an agent.json that is not a private site's,
+// or one it cannot read.
+func (p pairing) mayWrite() error {
+	raw, err := os.ReadFile(p.Config)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.Config, err)
+	}
+	var c config
+	if json.Unmarshal(raw, &c) != nil || c.PairingTokenFile == "" {
+		return fmt.Errorf("%s exists and is not a private site's configuration; move it away first", p.Config)
+	}
+	return nil
+}
+
 // finish writes what the approved site needs to sign in.
 func (p pairing) finish(out pairAnswer, ca []byte) error {
+	// Approval can take days: check again that nothing else took the file.
+	if err := p.mayWrite(); err != nil {
+		return err
+	}
 	if out.Node == "" || out.Certificate == "" || len(ca) == 0 {
 		return errors.New("the control plane's answer has no certificate")
 	}
@@ -277,6 +298,9 @@ func (a *agent) renewPrivate(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A listener that stops answering must not hold renewal forever.
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	code, out, _, err := postRedeem(ctx, a.client, a.cfg.Control, strings.TrimSpace(string(token)), csr, a.cfg.PairingNode)
 	if err != nil {
 		return err
