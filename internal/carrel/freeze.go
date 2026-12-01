@@ -848,6 +848,7 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 			e.freezeAdmin(e.siteFreezeNode(e.P.frozenSite(f)), "frozen-delete", params)
 		}
 		e.removeApps(filter(e.S.Objects("apps", n), func(x D) bool { return integer(x["vmid"]) == integer(f["vmid"]) }))
+		e.releaseMachineNames(n, f)
 		e.Transaction(func(tx *Execution) {
 			tx.removeRunners(n, f["vmid"])
 			tx.forgetMachine(n, f)

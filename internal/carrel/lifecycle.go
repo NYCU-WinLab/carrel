@@ -537,10 +537,30 @@ func (e *Execution) CollectCloudInit() int {
 	return added
 }
 
+// releaseMachineNames gives back the names approved for a private site's
+// machine (#1213), through the grant release path so the DNS record goes
+// too. It runs before the machine's transaction, as the release calls the
+// DNS provider. A release that fails is left to the unused-grant timer: the
+// machine's record must still go.
+func (e *Execution) releaseMachineNames(n int, m D) {
+	if m["allocation_id"] == nil || str(m["allocation_id"]) == "" {
+		return
+	}
+	for _, g := range e.grants(n) {
+		if g.Target == "" || g.Target != str(m["allocation_id"]) || g.VMID != integer(m["vmid"]) {
+			continue
+		}
+		if err := attempt(func() { e.releaseGrant(g, "machine deleted") }); err != nil {
+			slog.Warn("machine_name_not_released", "grant", g.ID, "vmid", m["vmid"], "error", describe(err))
+		}
+	}
+}
+
 // removeMachineRecord drops a deleted machine's apps, runners and record with
 // everything that hangs off its VMID, which frees its quota and reservation.
 func (e *Execution) removeMachineRecord(n int, m D) {
 	e.removeApps(filter(e.S.Objects("apps", n), func(a D) bool { return integer(a["vmid"]) == integer(m["vmid"]) }))
+	e.releaseMachineNames(n, m)
 	e.Transaction(func(tx *Execution) {
 		tx.removeRunners(n, m["vmid"])
 		tx.forgetMachine(n, m)

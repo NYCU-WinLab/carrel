@@ -188,6 +188,29 @@ func TestAPrivateMachineTakesALabNameOnlyAfterApproval(t *testing.T) {
 	}
 }
 
+// A name approved for a private machine goes back with the machine (#1213).
+func TestANameApprovalLeavesWithItsMachine(t *testing.T) {
+	p, app, _, alice := nameFixture(t)
+	ctx, member, admin := context.Background(), person("alice", false), person("root", true)
+	r := app.Call(ctx, "domain_request", D{"name": "home.winlab.tw", "machine": "home", "target_port": 8080, "reason": "my home page"}, member)
+	req := obj(r["request"])
+	if out := app.Call(ctx, "request_approve", D{"id": req["id"]}, admin); out["ok"] == false {
+		t.Fatal("approve:", string(encoded(out)))
+	}
+	e := p.execution(ctx)
+	if len(e.grants(alice)) != 1 {
+		t.Fatal("no grant after approval")
+	}
+	home := p.Store.Get("machines", "10190")
+	e.removeMachineRecord(alice, home)
+	if len(e.grants(alice)) != 0 {
+		t.Fatal("the name outlived its machine")
+	}
+	if got := p.Store.Get("requests", str(req["id"])); got == nil || got["status"] != "released" {
+		t.Fatal("the request stayed:", got)
+	}
+}
+
 // failCode is the code f fails with, or "" when it returns.
 func failCode(f func()) (code any) {
 	defer func() {
