@@ -269,6 +269,7 @@ func (e *Execution) peerAllow(a, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	var peer peerGrant
 	m := e.Machine(t, a["machine"])
+	e.refusePrivateEntry(m)
 	source := find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["from_tenant"] })
 	if source == nil || source["status"] != "active" {
 		fail("not_found", "Source tenant not found")
@@ -342,7 +343,9 @@ func (e *Execution) VIPAction(tool string, a, t D) D {
 		}
 		holders, seen := []int{}, map[int]bool{}
 		for _, name := range arr(a["machines"]) {
-			id := integer(e.Machine(t, name)["vmid"])
+			holder := e.Machine(t, name)
+			e.refusePrivateEntry(holder)
+			id := integer(holder["vmid"])
 			if seen[id] {
 				fail("invalid", "A machine is listed twice", D{"recovery": "revise_request"})
 			}

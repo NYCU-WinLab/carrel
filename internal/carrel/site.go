@@ -160,9 +160,32 @@ func (c Config) HomeSite() string { return (&Platform{Config: c}).home().Name }
 // had a site reads as home (#1037).
 func recordSite(o pluginObject, home string) string { return or(o.Site, home) }
 
-// usableSites are the sites tenant t may place machines on: every site,
-// until sites have access rules (#217).
-func (e *Execution) usableSites(D) []site { return e.P.Sites() }
+// usableSites are the sites tenant t may place machines on: every lab site,
+// and the tenant's own active private site (PLAN 8.4, #1098). A private
+// site's owner is a personal tenant, so a group tenant never has one, and
+// a call with no tenant (capacity_get) sees the lab only.
+func (e *Execution) usableSites(t D) []site {
+	out := e.P.Sites()
+	if t == nil {
+		return out
+	}
+	for _, s := range e.P.privateSites(siteActive) {
+		if s.Owner == integer(t["n"]) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// refusePrivateEntry fails a call that would publish a machine of a private
+// site: a port, a name, a virtual or public address or another tenant's
+// peer. The lab's public address must not lead to a host its owner
+// controls, and a private site's own entry is #1102.
+func (e *Execution) refusePrivateEntry(m D) {
+	if m != nil && str(m["node"]) != "" && e.P.siteOf(m).Kind == siteKindPrivate {
+		fail("invalid", "A machine on a private site cannot be published yet", D{"machine": m["name"], "site": e.P.siteOf(m).Name, "recovery": "revise_request"})
+	}
+}
 
 // siteFor is the site a call that places machines uses (PLAN 8.4): the one
 // it names, or the only one the tenant can use. Naming none while the
@@ -170,10 +193,17 @@ func (e *Execution) usableSites(D) []site { return e.P.Sites() }
 // site it chose, so a retry places on the same one; the arguments stay as
 // sent, so an idempotency key still matches them.
 func (e *Execution) siteFor(t, a D) site {
+	usable := e.usableSites(t)
 	if e.Op != nil && e.Op["site"] != nil {
+		// A private site is found among the tenant's own sites only; a lab
+		// site the configuration dropped is refused as before.
+		for _, s := range usable {
+			if s.Kind == siteKindPrivate && s.Name == str(e.Op["site"]) {
+				return s
+			}
+		}
 		return e.P.savedSite(str(e.Op["site"]))
 	}
-	usable := e.usableSites(t)
 	names := []string{}
 	for _, s := range usable {
 		names = append(names, s.Name)

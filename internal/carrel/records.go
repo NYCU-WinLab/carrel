@@ -201,6 +201,7 @@ func (e *Execution) publishTarget(t, a D) (vmid int, ip string, vip vipRecord) {
 	}
 	if a["machine"] != nil {
 		m := e.Machine(t, a["machine"])
+		e.refusePrivateEntry(m)
 		return integer(m["vmid"]), str(m["ip"]), vip
 	}
 	vip = e.VIP(t, a["vip"])

@@ -49,6 +49,7 @@ func (e *Execution) PlanAccess(t, a D, machines map[string]D) ([]D, []D, D) {
 			target = "vip:" + vip.Name
 		} else {
 			m = machine(r["machine"])
+			e.refusePrivateEntry(m)
 			target = str(m["name"])
 		}
 		proto, port := str(r["protocol"]), integer(r["port"])
@@ -191,6 +192,9 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 	if len(machines) > 0 || a["site"] != nil {
 		s = e.siteFor(t, a)
 		siteName = s.Name
+		if s.Kind == siteKindPrivate && len(dicts(a["publications"])) > 0 {
+			fail("invalid", "A deployment on a private site cannot publish a machine yet", D{"site": s.Name, "recovery": "revise_request"})
+		}
 	}
 	// The new machines are admitted against their site's limits.
 	before, after := e.Quota(t, siteName), e.Quota(t, siteName, delta)

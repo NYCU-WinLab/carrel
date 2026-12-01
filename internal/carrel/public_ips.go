@@ -208,6 +208,7 @@ func (e *Execution) PublicIPAction(tool string, a, t D) D {
 		return D{"public_ip": out, "dry_run": dry}
 	}
 	m := e.Machine(t, a["machine"])
+	e.refusePrivateEntry(m)
 	if m["state"] == "deleting" {
 		fail("conflict", "The machine is being deleted", D{"recovery": "revise_request"})
 	}
