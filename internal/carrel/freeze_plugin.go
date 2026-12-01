@@ -15,12 +15,17 @@ import (
 // freezeNode is the node that runs a freeze plugin operation: prefer when it
 // reports the plugin, else the first undrained node that does, else "".
 func (e *Execution) freezeNode(prefer string) string {
+	nodes := e.P.nodeConfigs()
+	// Only a lab node: a private site's node never runs a freeze, even when
+	// a machine there names it (#1122).
+	if prefer != "" && !slices.ContainsFunc(nodes, func(n NodeConfig) bool { return n.Name == prefer }) {
+		return ""
+	}
 	if prefer != "" {
 		if _, ok := e.P.pluginInfo(prefer, frozenPlugin); ok {
 			return prefer
 		}
 	}
-	nodes := e.P.nodeConfigs()
 	if prefer != "" {
 		// Its backup storage is the site's own.
 		nodes = e.P.siteOfNode(prefer).Nodes

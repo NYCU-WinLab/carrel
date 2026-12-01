@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 // No lab-wide pass reaches a private node: reconcile, storage usage, the
@@ -48,5 +49,40 @@ func TestAPrivateNodeGetsOnlyUsageFields(t *testing.T) {
 		"mac": "02:ca", "readiness_token": "TOKEN", "disk_volume": "local:vm-1", "ca_principals": []any{"x"}}})
 	if len(got) != 1 || len(got[0]) != len(usageFields) || strings.Contains(string(encoded(got)), "TOKEN") {
 		t.Fatal(got)
+	}
+}
+
+// A plugin a private node reports is no tool for anyone, and a freeze never
+// runs on a private node, not even when asked for it by name (#1122).
+func TestAPrivateNodesPluginsStayItsOwn(t *testing.T) {
+	p, s, alice := pairedFixture(t)
+	p.Hub = NewAgentHub()
+	id, err := s.PairedSiteAdd(siteKindPrivate, alice, "alice", privatePrefix(1), []NodeConfig{{Name: "pve1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PairedSiteState(id, siteActive); err != nil {
+		t.Fatal(err)
+	}
+	freeze := PluginInfo{Name: frozenPlugin, Version: "0.2.0", Contract: 1, Supported: true}
+	now := uint64(time.Now().UnixNano())
+	p.Hub.Hello("s1-pve1", "s", AgentProtocol, "test", append(testPlugin(), freeze))
+	p.Hub.Heartbeat("s1-pve1", "s", now, nil)
+	tools, _ := p.pluginRegistry()
+	if len(tools) != 0 {
+		t.Fatal("a private node's plugin became a tool", tools)
+	}
+	e := &Execution{P: p, S: s, Ctx: context.Background()}
+	if got := e.freezeNode(""); got != "" {
+		t.Fatal("freeze picked", got)
+	}
+	if got := e.freezeNode("s1-pve1"); got != "" {
+		t.Fatal("freeze took the private node it was asked for", got)
+	}
+	// The lab node still serves both once it reports them.
+	p.Hub.Hello("pve1", "s", AgentProtocol, "test", append(testPlugin(), freeze))
+	p.Hub.Heartbeat("pve1", "s", now, nil)
+	if tools, _ := p.pluginRegistry(); len(tools) == 0 || e.freezeNode("") != "pve1" {
+		t.Fatal("the lab node lost its plugins", tools)
 	}
 }
