@@ -109,7 +109,7 @@ def main():
     report = collect(config)
     report["principals"] = current_principals()
     request = urllib.request.Request(
-        "http://10.200.0.3:8080/internal/guest-status",
+        config.get("report_base", "http://10.200.0.3:8080") + "/internal/guest-status",
         data=json.dumps(report).encode(),
         headers={"Content-Type": "application/json"},
     )

@@ -256,6 +256,36 @@ def inventory_read(storage):
     }
 
 
+def report_base(m):
+    """Where a guest of a private site reports: its own gateway, where the
+    site's agent relays it (#1099). A lab guest keeps the control plane."""
+    base = m.get("report_base")
+    if base is None:
+        return {}
+    if not isinstance(base, str) or not re.fullmatch(r"http://10\.([1-9]|[1-9][0-9])\.([1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\.1:8080", base):
+        raise ValueError("invalid report base")
+    return {"report_base": base}
+
+
+def probe_ssh(m):
+    """Whether a guest's SSH answers, dialed from this node inside the tenant
+    VRF: a private site's guests are behind its owner's NAT (#1099)."""
+    if not isinstance(m, dict):
+        raise TypeError("invalid machine")
+    integer(m.get("vmid"), 10000, 99999)
+    ip = ipaddress.IPv4Address(m.get("ip"))
+    if ip not in ipaddress.IPv4Network("10.0.0.0/8") or ip in ipaddress.IPv4Network("10.200.0.0/16"):
+        raise ValueError("invalid address")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"vrf_tenants")
+            s.settimeout(3)
+            s.connect((str(ip), 22))
+            return {"open": s.recv(4).startswith(b"SSH-")}
+    except OSError:
+        return {"open": False}
+
+
 def vmids_present(vmids):
     # A per-VM ACL can hide a guest from /cluster/resources while the parent-path
     # VM.Audit check passes. /etc/pve is cluster-wide and not ACL-filtered.
@@ -2138,7 +2168,7 @@ def cloud_init(m, *, prepared=False, environment="development"):
         commands += "p.write_text(json.dumps({'state':'complete'}))\n"
         data["write_files"] += [
             {"path": "/usr/local/lib/carrel/guest-report.py", "content": reporter, "permissions": "0755"},
-            {"path": "/etc/carrel/guest.json", "content": json.dumps({"vmid": m["vmid"], "token": m["readiness_token"], "health_checks": m.get("health_checks", [])}), "permissions": "0600"},
+            {"path": "/etc/carrel/guest.json", "content": json.dumps({"vmid": m["vmid"], "token": m["readiness_token"], "health_checks": m.get("health_checks", []), **report_base(m)}), "permissions": "0600"},
             {"path": "/usr/local/lib/carrel/bootstrap.py", "content": commands, "permissions": "0700"},
             {"path": "/etc/systemd/system/carrel-guest-report.service", "content": "[Unit]\nAfter=cloud-final.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 /usr/local/lib/carrel/guest-report.py\n"},
             {"path": "/etc/systemd/system/carrel-guest-report.timer", "content": "[Unit]\nDescription=Carrel boot and application status\n[Timer]\nOnBootSec=1s\nOnUnitActiveSec=15s\n[Install]\nWantedBy=timers.target\n"},
@@ -3675,7 +3705,7 @@ def main():
     long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify")
     lock_path = STATE / (f"vm-{integer(req['vmid'], 10000, 99999999) if op == 'import_finish' else machine(req['machine'])}.lock" if long else "node.lock")
     with lock_path.open("w") as lock:
-        if op not in ("inventory", "guest_memory", "status", "metrics", "node_files", "cloud_init_read", "disk_volume", "fetch_status", "fetch_store", "vmids_present"):
+        if op not in ("inventory", "guest_memory", "status", "metrics", "node_files", "cloud_init_read", "disk_volume", "fetch_status", "fetch_store", "vmids_present", "probe_ssh"):
             fcntl.flock(lock, fcntl.LOCK_EX)
         journal = None
         if req.get("request_id") and op in ("create", "action"):
@@ -3726,6 +3756,8 @@ def main():
                 out["thin_snapshots"] = thin_snapshots(definition)
         elif op == "vmids_present":
             out = vmids_present(req["vmids"])
+        elif op == "probe_ssh":
+            out = probe_ssh(req["machine"])
         elif op == "guest_memory":
             out = guest_memory()
         elif op == "storage_usage":

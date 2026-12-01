@@ -393,10 +393,7 @@ func (e *Execution) verifyImported(m D, target string) D {
 	if !found {
 		reasons = append(reasons, "The guest does not report the address "+ip+"; check its network setup on the console")
 	}
-	probe := probeSSH
-	if e.P.sshProbe != nil {
-		probe = e.P.sshProbe
-	}
+	probe := e.sshProbe()
 	open := false
 	for deadline := time.Now().Add(time.Duration(importVerifySeconds) * time.Second); ; {
 		if open = probe(e.Ctx, m); open || !time.Now().Before(deadline) || !sleep(e.Ctx, importVerifyPoll) {

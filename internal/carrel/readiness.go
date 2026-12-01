@@ -106,10 +106,7 @@ func (e *Execution) ObserveSSH(m D) {
 		r["ssh_status"] = "unavailable"
 		return
 	}
-	probe := probeSSH
-	if e.P.sshProbe != nil {
-		probe = e.P.sshProbe
-	}
+	probe := e.sshProbe()
 	ready := probe(e.Ctx, m)
 	m["ssh_ready"], r["ssh_ready"] = ready, ready
 	r["ssh_checked_at"] = now()

@@ -1591,6 +1591,69 @@
         }
       }
     },
+    "/sites/v1/agent/guest/{kind}": {
+      "post": {
+        "x-carrel-audience": "internal",
+        "security": [
+          {
+            "agentToken": []
+          }
+        ],
+        "summary": "A private site's agent relays one guest request: kind status (a readiness report) or keys (a key pull), with the guest address it saw",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status",
+                "keys"
+              ]
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "body"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/plugins/v1/tools/{tool}": {
       "post": {
         "x-carrel-audience": "member",

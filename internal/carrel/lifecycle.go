@@ -58,6 +58,11 @@ func (e *Execution) AllocateMachine(t, spec D) (D, portGrant) {
 	}
 	at := e.P.siteOfNode(str(spec["node"]))
 	m := merge(spec, D{"vmid": vmid, "tenant_n": n, "ip": machineAddress(at, n, 10+slot), "host": 10 + slot, "mac": fmt.Sprintf("02:ca:%02x:%02x:00:01", n, slot), "state": "provisioning", "created_at": time.Now().Unix(), "allocation_id": randomID(), "nics": []D{}, "operation_id": op})
+	if at.Kind == siteKindPrivate {
+		// The guest reports to its own gateway, where the site's agent
+		// relays it (#1099); a lab guest reports to the control plane.
+		m["report_base"] = "http://" + machineAddress(at, n, 1) + ":8080"
+	}
 	e.Put("machines", vmid, n, m)
 	// A private site has no public entry yet (#1102): its machines get no
 	// SSH port on the lab's address.
@@ -213,10 +218,7 @@ func (e *Execution) WaitReady(original D, previousBoot string) {
 			fail("conflict", "Machine allocation changed while waiting for readiness")
 		}
 		e.RequireActive(integer(m["tenant_n"]))
-		probe := probeSSH
-		if e.P.sshProbe != nil {
-			probe = e.P.sshProbe
-		}
+		probe := e.sshProbe()
 		ssh := probe(e.Ctx, m)
 		r := e.S.guestReport(id)
 		var reportedAt float64
@@ -381,6 +383,27 @@ func probeServicePort(ctx context.Context, m D) bool {
 	}
 	conn.Close()
 	return true
+}
+
+// sshProbe is how carrel checks that a machine's SSH answers: dialed from
+// the control plane on a lab site, and by the node on a private site, which
+// sits behind its owner's NAT (#1099).
+func (e *Execution) sshProbe() func(context.Context, D) bool {
+	if e.P.sshProbe != nil {
+		return e.P.sshProbe
+	}
+	return func(ctx context.Context, m D) bool {
+		if e.P.siteOf(m).Kind != siteKindPrivate {
+			return probeSSH(ctx, m)
+		}
+		var out any
+		if attempt(func() {
+			out = e.Call(D{"op": "probe_ssh", "machine": pick(m, "vmid", "ip")}, e.P.nodeOf(m).Target)
+		}) != nil {
+			return false
+		}
+		return obj(out)["open"] == true
+	}
 }
 
 func probeSSH(ctx context.Context, m D) bool {

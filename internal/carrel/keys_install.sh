@@ -47,7 +47,7 @@ TARGET = "$dir/" + USER
 LINE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,3} carrel:[A-Za-z0-9._-]{1,64}\$")
 
 config = json.load(open("/etc/carrel/guest.json"))
-request = urllib.request.Request("http://10.200.0.3:8080/internal/guest-keys",
+request = urllib.request.Request(config.get("report_base", "http://10.200.0.3:8080") + "/internal/guest-keys",
                                  data=json.dumps({"vmid": config["vmid"], "token": config["token"]}).encode(),
                                  headers={"Content-Type": "application/json"})
 try:
