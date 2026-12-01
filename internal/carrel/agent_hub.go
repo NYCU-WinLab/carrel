@@ -342,6 +342,14 @@ func (h *AgentHub) Certificate(node string, expires time.Time) {
 // running out: the agent renews it with two thirds of its life left.
 const agentCertificateWarn = 48 * time.Hour
 
+// Live reports whether a node's agent polled within agentSilence.
+func (h *AgentHub) Live(node string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := h.nodes[node]
+	return n != nil && !n.seen.IsZero() && now.Sub(n.seen) < agentSilence
+}
+
 // Capable reports whether a node's agent polls now and said it can do
 // something, such as "stream".
 func (h *AgentHub) Capable(node, capability string, now time.Time) bool {

@@ -31,10 +31,17 @@ func (b *recordingBackend) Call(_ context.Context, r D, target string) (any, err
 
 // A reconcile with alice's private site beside the lab sends the lab node the
 // lab state and the private node only alice's rows (#1123).
+// livePrivateAgent makes s1-pve1's agent poll once, so reconcile sends to it.
+func livePrivateAgent(e *Execution) {
+	e.P.Hub = NewAgentHub()
+	e.P.Hub.Claim(context.Background(), "s1-pve1", "s", 1, nil, 0)
+}
+
 func TestReconcileSendsAPrivateSiteOnlyItsOwnersState(t *testing.T) {
 	e, _, _, _ := privateStateFixture(t)
 	b := &recordingBackend{}
 	e.P.Backend = b
+	livePrivateAgent(e)
 	_ = attempt(func() { e.Reconcile() })
 	lab, private := b.sent["x"], b.sent["s1-pve1"]
 	if len(lab) == 0 || len(private) != 1 {
@@ -65,6 +72,7 @@ func TestAPrivateSiteThatIsOffDoesNotFailTheLab(t *testing.T) {
 	e, _, _, _ := privateStateFixture(t)
 	b := &recordingBackend{down: map[string]bool{"s1-pve1": true}}
 	e.P.Backend = b
+	livePrivateAgent(e)
 	if failure := attempt(func() { e.Reconcile() }); failure != nil && strings.Contains(string(encoded(failure)), "node_adapter") {
 		t.Fatal("the lab reconcile failed with the private site", failure)
 	}
@@ -101,5 +109,18 @@ func TestOnlyActivePrivateNodesAreRouted(t *testing.T) {
 	}
 	if got := strings.Join(names(), ","); got != "pve1" {
 		t.Fatal("a revoked site is routed", got)
+	}
+}
+
+// A private site whose agent is not polling costs the pass nothing: it is
+// skipped, not called and waited for.
+func TestReconcileSkipsAPrivateSiteWhoseAgentIsAway(t *testing.T) {
+	e, _, _, _ := privateStateFixture(t)
+	b := &recordingBackend{}
+	e.P.Backend = b
+	e.P.Hub = NewAgentHub()
+	_ = attempt(func() { e.Reconcile() })
+	if len(b.sent["x"]) == 0 || len(b.sent["s1-pve1"]) != 0 {
+		t.Fatal(b.sent)
 	}
 }

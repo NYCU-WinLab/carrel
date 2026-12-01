@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"time"
 )
 
 func (e *Execution) sameOperation(o D) bool { return e.Op != nil && o["operation_id"] == e.Op["id"] }
@@ -476,10 +477,16 @@ func (e *Execution) Reconcile() D {
 	// The lab sites, then each active private site with its owner's rows
 	// (#1123). A private site that fails is logged and left for the next
 	// pass: its owner's computer may be off, and the lab must not wait for it.
+	// A private site whose agent is not polling is skipped, not waited for:
+	// the pass holds the writer (#1170 follow-up).
 	for _, st := range append(e.P.Sites(), e.P.privateSites(siteActive)...) {
-		if len(st.Nodes) > 0 {
-			sites = append(sites, st)
+		if len(st.Nodes) == 0 {
+			continue
 		}
+		if st.Kind == siteKindPrivate && (e.P.Hub == nil || !e.P.Hub.Live(st.first().Name, time.Now())) {
+			continue
+		}
+		sites = append(sites, st)
 	}
 	// One snapshot of the sites for the whole pass, so a site that changes
 	// meanwhile is neither half sent nor sent as a follower only.
