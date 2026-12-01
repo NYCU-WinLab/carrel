@@ -73,3 +73,20 @@ func TestTheRelayCarriesAGuestRequest(t *testing.T) {
 		t.Fatal(code)
 	}
 }
+
+// A private site's agent reports the WireGuard public key the install made,
+// and nothing before it exists (#1108).
+func TestTheAgentReportsItsSiteKey(t *testing.T) {
+	dir := t.TempDir()
+	a := &agent{cfg: config{SiteKeyFile: dir + "/site.pub"}}
+	if a.siteKey() != "" {
+		t.Fatal("a key before the install made one")
+	}
+	writeFile(t, dir, "site.pub", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n")
+	if a.siteKey() != "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" {
+		t.Fatal(a.siteKey())
+	}
+	if (&agent{}).siteKey() != "" {
+		t.Fatal("a lab agent reported a key")
+	}
+}

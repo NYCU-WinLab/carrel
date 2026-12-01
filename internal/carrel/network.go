@@ -431,6 +431,11 @@ func (p *Platform) reconcileKey(s site) string {
 
 func (e *Execution) Reconcile() D {
 	state := e.withoutPrivateMachines(e.S.Desired())
+	// Left out when empty: node-agent reads a missing list as none, and
+	// a lab with no private site sends what it sent before.
+	if peers := e.sitePeers(); len(peers) > 0 {
+		state["site_peers"] = peers
+	}
 	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S))
 	for _, d := range domains {
 		if d["state"] == "configuring" {

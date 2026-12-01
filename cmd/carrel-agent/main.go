@@ -61,7 +61,10 @@ type config struct {
 	// GuestRelay is where a private site's agent takes its guests' reports
 	// and key pulls, inside the tenant VRF (#1099): ":8080", the port the
 	// guests post to on their gateway. Empty on a lab node.
-	GuestRelay  string `json:"guest_relay,omitempty"`
+	GuestRelay string `json:"guest_relay,omitempty"`
+	// SiteKeyFile holds a private site's WireGuard public key, reported on
+	// every poll for its peer on the lab exit node (#1108).
+	SiteKeyFile string `json:"site_key_file,omitempty"`
 	PairingNode string `json:"pairing_node,omitempty"`
 }
 
@@ -295,6 +298,9 @@ func (a *agent) claim(ctx context.Context, drain bool) ([]job, error) {
 	}
 	a.mu.Unlock()
 	claim := map[string]any{"protocol": protocol, "release": a.release, "session": a.session, "seq": seq, "held": held, "drain": drain, "capabilities": []string{"stream"}, "plugins": plugins}
+	if key := a.siteKey(); key != "" {
+		claim["site_key"] = key
+	}
 	body, err := json.Marshal(claim)
 	if err != nil {
 		// No plugin report may cost the node its jobs.
@@ -586,4 +592,17 @@ func main() {
 		go a.relayLoop(ctx)
 	}
 	a.loop(ctx)
+}
+
+// siteKey is the site's WireGuard public key from SiteKeyFile, or "" when
+// there is none yet (the install makes it, #1100).
+func (a *agent) siteKey() string {
+	if a.cfg.SiteKeyFile == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(a.cfg.SiteKeyFile)
+	if err != nil || len(raw) > 128 {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }

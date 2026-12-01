@@ -64,6 +64,9 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 			// Capabilities: what this agent can do beyond jobs, such as
 			// "stream" for consoles.
 			Capabilities []string `json:"capabilities"`
+			// SiteKey: a private site's WireGuard public key, for its
+			// peer on the lab exit node (#1108).
+			SiteKey string `json:"site_key"`
 			// Plugins: the plugins the agent found on the node (#660).
 			Plugins []PluginInfo `json:"plugins"`
 		}
@@ -86,6 +89,9 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 		if len(in.Release) > maxAgentRelease || len(in.Capabilities) > maxAgentCapabilities || slices.ContainsFunc(in.Capabilities, func(c string) bool { return len(c) > maxAgentRelease }) {
 			http.Error(w, "agent report too large", http.StatusBadRequest)
 			return
+		}
+		if in.SiteKey != "" {
+			p.recordSiteKey(node, in.SiteKey)
 		}
 		capabilities := in.Capabilities
 		if in.Drain {

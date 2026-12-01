@@ -274,7 +274,8 @@ func (p pairing) finish(out pairAnswer, ca []byte) error {
 	}
 	c := config{Control: strings.TrimRight(p.URL, "/"), CAFile: p.file("pairing-ca.pem"), Node: out.Node,
 		CertFile: p.file("private-site.pem"), KeyFile: p.file("private-site.key"),
-		PairingTokenFile: p.file("pairing-token"), PairingNode: p.Node, GuestRelay: ":8080"}
+		PairingTokenFile: p.file("pairing-token"), PairingNode: p.Node, GuestRelay: ":8080",
+		SiteKeyFile: "/etc/carrel/wg/site.pub"}
 	raw, _ := json.MarshalIndent(c, "", "  ")
 	if err := replaceFile(p.Config, append(raw, '\n'), 0o600); err != nil {
 		return err
