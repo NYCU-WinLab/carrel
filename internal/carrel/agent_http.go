@@ -242,7 +242,7 @@ func (p *Platform) onAgent(name string) bool {
 // follow the sites as they are now, so a stored site activated or revoked
 // after start moves its nodes at once (#1133).
 func (p *Platform) UseAgents() {
-	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.nodeConfigs, StoredKind: p.storedKind}
+	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.routedNodes, StoredKind: p.storedKind}
 }
 
 // storedKind is the kind of the stored site whose node target is, in any
@@ -289,4 +289,16 @@ func (p *Platform) sweepAgents(ctx context.Context) {
 			p.Hub.Sweep(now)
 		}
 	}
+}
+
+// routedNodes are the nodes the backend can reach: every lab node, and the
+// nodes of active private sites (#1123). Lab-wide passes walk nodeConfigs,
+// which holds no private node; a call names a private node only when it is
+// scoped to that site, and the router bounds it (#1096).
+func (p *Platform) routedNodes() []NodeConfig {
+	out := p.nodeConfigs()
+	for _, s := range p.privateSites(siteActive) {
+		out = append(out, s.Nodes...)
+	}
+	return out
 }

@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// No lab-wide pass reaches a private node: reconcile, storage usage, the
-// node files of a backup, the gateway and the jump host (#1121).
+// No lab-wide pass reaches a private node: storage usage, the node files of
+// a backup, the gateway and the jump host (#1121). Reconcile does, with its
+// owner's rows only (#1123, site_isolation_test.go).
 func TestLabWorkNeverCallsAPrivateNode(t *testing.T) {
 	p, s, alice := pairedFixture(t)
 	id, err := s.PairedSiteAdd(siteKindPrivate, alice, "alice", privatePrefix(1), []NodeConfig{{Name: "pve1"}})
@@ -22,7 +23,6 @@ func TestLabWorkNeverCallsAPrivateNode(t *testing.T) {
 	b := &countingBackend{}
 	p.Backend = b
 	e := &Execution{P: p, S: s, Ctx: context.Background()}
-	_ = attempt(func() { e.Reconcile() })
 	e.RefreshStorage()
 	// Backup asks p.Nodes() for node files; the gateway and the jump host
 	// have fixed targets no stored node can take (labNodeTarget).

@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 )
@@ -472,7 +473,10 @@ func (e *Execution) Reconcile() D {
 		state["fetch"] = true
 	}
 	sites := []site{}
-	for _, st := range e.P.Sites() {
+	// The lab sites, then each active private site with its owner's rows
+	// (#1123). A private site that fails is logged and left for the next
+	// pass: its owner's computer may be off, and the lab must not wait for it.
+	for _, st := range append(e.P.Sites(), e.P.privateSites(siteActive)...) {
 		if len(st.Nodes) > 0 {
 			sites = append(sites, st)
 		}
@@ -525,6 +529,10 @@ func (e *Execution) Reconcile() D {
 		}
 		var reply any
 		if failure := attempt(func() { reply = e.Call(request, st.first().Target) }); failure != nil {
+			if st.Kind == siteKindPrivate {
+				slog.Warn("private_site_reconcile_failed", "site", st.Name, "node", st.first().Name)
+				continue
+			}
 			if firstFailure == nil {
 				firstFailure = failure
 			}
@@ -661,7 +669,12 @@ func (e *Execution) RefreshStorage() {
 		}
 		for _, n := range e.P.Nodes() {
 			name := e.P.siteOfNode(n.Name).Name
-			machines := filter(e.S.Objects("machines"), func(m D) bool { return e.P.nodeOf(m).Name == n.Name })
+			// lookupNode, not nodeOf: a machine on a private site's node is no
+			// lab node's, and must not stop the pass for every other node.
+			machines := filter(e.S.Objects("machines"), func(m D) bool {
+				at, ok := e.P.lookupNode(m)
+				return ok && at.Name == n.Name
+			})
 			if e.P.storedKind(n.Target) == siteKindPrivate {
 				machines = usageMachines(machines)
 			}
