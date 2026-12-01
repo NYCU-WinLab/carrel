@@ -28,10 +28,12 @@ OPTIONAL = ("carrel-agent",)
 # install-control.py runs the release; the rest are the node programs it installs.
 SCRIPTS = ("install-control.py", "node-agent.py", "configure-reader.py", "configure-nodes.py",
            "guest-report.py", "gateway-sync.py", "jump-sync.py", "jump-cert.py")
+# The firewall check and the two installers it renders from; a release from before #1199 has none.
+FIREWALL_CHECK = ("firewall-drift.py", "install-network.py", "bootstrap-platform.py")
 
 
-def run(args, **kwargs):
-    return subprocess.run(args, check=True, text=True, **kwargs)
+def run(args, check=True, **kwargs):
+    return subprocess.run(args, check=check, text=True, **kwargs)
 
 
 def fetch_release(tag):
@@ -105,6 +107,9 @@ def main():
         revision = run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).stdout.strip()
     sources = [artifacts / name for name in BINARIES] + [scripts / name for name in SCRIPTS]
     # A development build is this checkout, which has the agent.
+    checked = all((scripts / name).is_file() for name in FIREWALL_CHECK)
+    if checked:
+        sources += [scripts / name for name in FIREWALL_CHECK]
     sources += [artifacts / name for name in OPTIONAL if args.artifacts or (artifacts / name).is_file()]
     for path in [p for p in sources if p.parent == artifacts]:
         if not path.is_file():
@@ -126,6 +131,12 @@ def main():
               "control_backup": "/opt/carrel/rollback/go-" + stamp + ".tar.gz"}
     (artifacts / "deploy-go.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
+    if checked:
+        # The upgrade does not apply firewall changes (#1199): say so instead of leaving it shut.
+        drift = run(["ssh", args.host, f"python3 {stage}/firewall-drift.py"], check=False)
+        if drift.returncode:
+            raise SystemExit("The control plane is upgraded, but the firewall on the node is behind this release "
+                             "(see above). Run the named command on the node, then deploy again to confirm.")
 
 
 if __name__ == "__main__":

@@ -37,7 +37,9 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
     monkeypatch.setattr(
         deploy,
         "run",
-        lambda args, **kw: calls.append(args) or SimpleNamespace(stdout=site_file(args) or "rev\n"),
+        lambda args, **kw: (
+            calls.append(args) or SimpleNamespace(stdout=site_file(args) or "rev\n", returncode=0)
+        ),
     )
     monkeypatch.setattr(
         sys, "argv", ["deploy-go.py", "--host", "root@192.168.19.101", "--artifacts", str(tmp_path)]
@@ -58,6 +60,9 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
         "gateway-sync.py",
         "jump-sync.py",
         "jump-cert.py",
+        "firewall-drift.py",
+        "install-network.py",
+        "bootstrap-platform.py",
         "hashes.json",
     } == names
     assert copied[-1].startswith("root@192.168.19.101:/var/lib/carrel/go-upgrade-")
@@ -117,7 +122,7 @@ def deploy_release(tmp_path, monkeypatch, **archive):
         calls.append(args)
         if args[:3] == ["gh", "release", "download"]:
             release_archive(Path(args[args.index("-D") + 1]), args[3], **archive)
-        return SimpleNamespace(stdout=site_file(args) or "")
+        return SimpleNamespace(stdout=site_file(args) or "", returncode=0)
 
     monkeypatch.setattr(deploy, "run", run)
     monkeypatch.setattr(deploy.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
@@ -660,7 +665,9 @@ def test_deploy_stages_each_plugin_the_site_lists_after_checking_it(tmp_path, mo
     monkeypatch.setattr(
         deploy,
         "run",
-        lambda args, **kw: calls.append(args) or SimpleNamespace(stdout=site_file(args, [entry]) or "rev\n"),
+        lambda args, **kw: (
+            calls.append(args) or SimpleNamespace(stdout=site_file(args, [entry]) or "rev\n", returncode=0)
+        ),
     )
     monkeypatch.setattr(deploy.urllib.request, "urlopen", lambda url, timeout: _io.BytesIO(served["body"]))
     monkeypatch.setattr(
@@ -987,3 +994,67 @@ def test_a_rollback_whose_probe_fails_keeps_carrel_stopped(tmp_path, monkeypatch
         module.host(staged(tmp_path), "1.0.0")
     assert START not in node.calls and MOVE_BACK not in node.calls
     assert not any(c[6:8] == ("ct", "restore") for c in node.calls)
+
+
+def test_a_deploy_fails_loudly_when_the_node_firewall_is_behind(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    for name in ("carrel", "carrel-agent", "carrel-deployd", "carrel-fetch"):
+        (tmp_path / name).write_bytes(b"static binary fixture")
+    calls = []
+
+    def run(args, **kw):
+        calls.append(args)
+        return SimpleNamespace(
+            stdout=site_file(args) or "rev\n", returncode=1 if "firewall-drift.py" in args[-1] else 0
+        )
+
+    monkeypatch.setattr(deploy, "run", run)
+    monkeypatch.setattr(
+        sys, "argv", ["deploy-go.py", "--host", "root@carrel01", "--artifacts", str(tmp_path)]
+    )
+    with pytest.raises(SystemExit, match="firewall on the node is behind"):
+        deploy.main()
+    assert any("firewall-drift.py" in c[-1] for c in calls)
+
+
+def drift_site():
+    return {
+        "underlay_interface": "vmbr0",
+        "nodes": [{"name": "n1", "address": "192.168.19.101"}, {"name": "n2", "address": "192.168.19.102"}],
+        "exit_nodes": ["n1"],
+        "public": {"address": "140.113.60.184/27", "vlan": 60, "gateway": "140.113.60.158"},
+        "ssh_jump": True,
+    }
+
+
+def write_rendered(root, site, network, bootstrap):
+    layout = network.site_layout("n1", site)
+    files = {
+        "etc/carrel/tenant-host.nft": network.rendered_tenant_host(layout),
+        "etc/carrel/public.nft": network.public_nft(
+            layout["public"]["interface"], layout["public"]["address"]
+        ),
+        "etc/carrel/infra.nft": bootstrap.infra_nft(site, "n1"),
+        "etc/pve/firewall/102.fw": bootstrap.JUMP_FIREWALL,
+    }
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+
+
+def test_firewall_drift_is_silent_when_the_files_match_and_names_the_fix_when_not(tmp_path):
+    drift, network, bootstrap = (
+        load("firewall-drift.py"),
+        load("install-network.py"),
+        load("bootstrap-platform.py"),
+    )
+    site = drift_site()
+    write_rendered(tmp_path, site, network, bootstrap)
+    assert drift.differences(site, "n1", network, bootstrap, tmp_path) == []
+    # The release adds a rule the node has not loaded.
+    (tmp_path / "etc/carrel/public.nft").write_text("old")
+    (tmp_path / "etc/pve/firewall/102.fw").unlink()
+    assert drift.differences(site, "n1", network, bootstrap, tmp_path) == [
+        ("/etc/carrel/public.nft", "install-network.py"),
+        ("/etc/pve/firewall/102.fw", "bootstrap-platform.py --firewall"),
+    ]

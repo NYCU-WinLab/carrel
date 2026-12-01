@@ -397,6 +397,13 @@ def site_layout(node, site):
             "ipv6": site_ipv6(site)}
 
 
+def rendered_tenant_host(layout):
+    """The tenant-host table text for this node's layout, as install writes it."""
+    return tenant_host_nft(underlay_rules(layout["interface"], layout["address"], layout["peers"], layout["peer_macs"]),
+                           ipv6=bool(layout["ipv6"]), mtu6=layout["ipv6"]["mtu"] if layout["ipv6"] else 1420,
+                           private=layout["private"])
+
+
 def check_underlay(interface, address, node):
     found = json.loads(run("ip", "-j", "-4", "addr", "show", "dev", interface))
     if not any(a.get("local") == address for i in found for a in i.get("addr_info", [])):
@@ -499,10 +506,7 @@ def main():
     )
     node_config.write_text(json.dumps(config))
     # A separate owned table, never a flush of Proxmox/staging/edge rules.
-    Path("/etc/carrel/tenant-host.nft").write_text(
-        tenant_host_nft(underlay_rules(layout["interface"], address, layout["peers"], layout["peer_macs"]), ipv6=bool(layout["ipv6"]),
-                        mtu6=layout["ipv6"]["mtu"] if layout["ipv6"] else 1420, private=layout["private"])
-    )
+    Path("/etc/carrel/tenant-host.nft").write_text(rendered_tenant_host(layout))
     if layout["private"]:
         # The uplink is the site file's, else the interface of the default route.
         uplink = layout["uplink"] or json.loads(run("ip", "-j", "route", "show", "default"))[0]["dev"]

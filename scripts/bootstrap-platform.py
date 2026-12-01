@@ -373,7 +373,7 @@ def packages(vmid, role):
     run("pct", "exec", str(vmid), "--", "apt-get", "install", "-y", *wanted)
 
 
-def infra_firewall(config, host):
+def infra_nft(config, host):
     """The infra bridge's isolation: what CT 100, 101 and 102 may reach.
 
     CT 102 reaches tenant machines over TCP only, on any port: SSH, and the
@@ -435,7 +435,12 @@ PEER_AGENT
     rules = rules.replace("UNDERLAY", "\n".join("  " + rule for rule in underlay(config, host)))
     rules = rules.replace("PEER_SSH\n", "".join("  " + rule + "\n" for rule in peer_ssh(config, host)))
     rules = rules.replace("PEER_AGENT\n", "".join("  " + rule + "\n" for rule in peer_agent(config, host)))
-    write("/etc/carrel/infra.nft", rules)
+    return rules
+
+
+def infra_firewall(config, host):
+    """Write, check and load the infra bridge's isolation."""
+    write("/etc/carrel/infra.nft", infra_nft(config, host))
     run("nft", "-c", "-f", "/etc/carrel/infra.nft")
     run("nft", "-f", "/etc/carrel/infra.nft")
     write(
