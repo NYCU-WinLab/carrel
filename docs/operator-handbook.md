@@ -486,6 +486,29 @@ The control plane checks these at start. `site_pair` then shows the token, `pair
 `ca_sha256` (the SHA-256 of the CA certificate's DER), which the agent pins. The lab gateway needs
 a DNAT from the public port to `pairing_listen`; nothing goes through Caddy.
 
+On a site with an exit node, the deploy sets all of this from 1 line in the site file (#1147):
+
+```json
+"pairing_listener": true
+```
+
+It needs `agent_nodes` and `public`. Each deploy then:
+
+1. signs the listener certificate from the agent CA for the public address, valid 825 days,
+   and signs it again when less than 90 days are left or the address changed;
+2. copies it, its key and the agent CA to `/etc/carrel/agent/pairing*.pem` in CT 100;
+3. makes the private site CA in CT 100 once, in `/etc/carrel/private-site-ca/`, readable by
+   `carrel` only, valid 10 years; a later run keeps it;
+4. sets the 7 keys: `pairing_listen` `10.200.0.3:8444`, `pairing_url`
+   `https://<public address>:8444`, and the 5 files.
+
+The node adapter DNATs public port `8444` to `10.200.0.3:8444` and keeps the client's address. The
+infra firewall admits that DNAT: after the first deploy with the line, run
+`bootstrap-platform.py --firewall` on the first exit node once. Port 8444 is never granted to a
+tenant. Remove the line and deploy again to close the port and drop the 7 keys; the files stay.
+The private site CA's key lives in CT 100 and its backup only. If it is lost, the next deploy makes
+a new CA, and each private site gets a certificate from it at its next renewal.
+
 The listener serves `POST /sites/v1/pair` and the agent routes of stored private sites only. It
 admits no lab node. A redeem files a `private_site` request, which an admin approves or rejects
 with `request_approve` and `request_reject` (`dry_run` previews the site name).

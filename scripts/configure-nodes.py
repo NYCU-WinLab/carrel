@@ -20,6 +20,8 @@ and bootstrap-platform.py and after the node programs are installed there. It:
    With "agent_identity" (#601) each agent also gets the lab root and a place
    for its step-ca certificate, and the nodes in its "certificate_nodes" sign
    in with that certificate only.
+7. with "pairing_listener" (#1147), gives CT 100 the public pairing listener:
+   its certificate from the agent CA, and the private site CA.
 
 `--agent-service` starts or stops the agent itself. install-control.py runs it
 only once the new control plane is healthy, so a failed upgrade never touches
@@ -131,6 +133,79 @@ if ! [ -s $d/server.pem ] || ! openssl x509 -in $d/server.pem -noout -checkend 7
   rm -f $d/server.csr $d/server.ext
 fi
 """
+# The public pairing listener (PLAN 8.4, #1147), with "pairing_listener": true
+# in the site file. It serves a certificate from the agent CA that names the
+# site's public address, and a member's private site pins that CA. node-agent.py
+# DNATs the same public port to it.
+PAIRING_PORT = 8444
+PAIRING_LISTEN = f"10.200.0.3:{PAIRING_PORT}"
+# The CA that signs the private sites' client certificates (#1153). The control
+# plane signs with it, so it is made in CT 100 and never leaves it, and a run
+# keeps the one there. It is neither the agent CA nor the lab root.
+PRIVATE_SITE_CA = "/etc/carrel/private-site-ca"
+PAIRING_KEYS = ("pairing_listen", "pairing_url", "pairing_cert_file", "pairing_key_file", "pairing_ca_file",
+                "private_site_ca_cert_file", "private_site_ca_key_file")
+PRIVATE_SITE_CA_CERTIFICATE = f"""set -e
+umask 077
+d={PRIVATE_SITE_CA}
+mkdir -p $d
+if ! [ -s $d/ca.key ] || ! [ -s $d/ca.pem ]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -subj "/CN=carrel private site CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout $d/ca.key.next -out $d/ca.pem.next
+  mv $d/ca.key.next $d/ca.key
+  mv $d/ca.pem.next $d/ca.pem
+fi
+chmod 644 $d/ca.pem
+"""
+
+
+def pairing_certificate(address):
+    """The pairing listener's certificate from the agent CA, for the public address.
+
+    Like the agent listener's: 825 days, made again by a run with less than 90
+    days left, under another CA, or for another address."""
+    address = str(ipaddress.IPv4Address(address))
+    return f"""set -e
+umask 077
+d={AGENT_CA}
+if ! [ -s $d/pairing.pem ] || ! openssl x509 -in $d/pairing.pem -noout -checkend 7776000 >/dev/null \
+    || ! openssl verify -CAfile $d/ca.pem $d/pairing.pem >/dev/null \
+    || ! openssl x509 -in $d/pairing.pem -noout -checkip {address} | grep -q 'does match'; then
+  printf 'subjectAltName=IP:{address}\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n' > $d/pairing.ext
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN={address}" \
+    -keyout $d/pairing.key.next -out $d/pairing.csr
+  openssl x509 -req -in $d/pairing.csr -CA $d/ca.pem -CAkey $d/ca.key -set_serial "0x$(openssl rand -hex 16)" \
+    -days 825 -extfile $d/pairing.ext -out $d/pairing.pem.next
+  mv $d/pairing.key.next $d/pairing.key
+  mv $d/pairing.pem.next $d/pairing.pem
+  rm -f $d/pairing.csr $d/pairing.ext
+fi
+"""
+
+
+def pairing_listener(site):
+    """CT 100's pairing listener and private site CA, and their config.json keys (None removes one).
+
+    Call it after agent_listener(), which makes the agent CA."""
+    if not site.get("pairing_listener"):
+        return {k: None for k in PAIRING_KEYS}
+    address = str(ipaddress.IPv4Interface(site["public"]["address"]).ip)
+    run("sh", "-c", pairing_certificate(address))
+    for name, target, mode in (("pairing.pem", "pairing.pem", "644"), ("pairing.key", "pairing.key", "600"),
+                               ("ca.pem", "pairing-ca.pem", "644")):
+        run("pct", "push", "100", AGENT_CA / name, f"{AGENT_TLS}/{target}.next", "--perms", mode)
+    ct("sh", "-c", f"cd {AGENT_TLS} && chown carrel:carrel pairing.key.next && mv pairing-ca.pem.next pairing-ca.pem"
+       " && mv pairing.pem.next pairing.pem && mv pairing.key.next pairing.key")
+    ct("sh", "-c", PRIVATE_SITE_CA_CERTIFICATE)
+    ct("chown", "-R", "carrel:carrel", PRIVATE_SITE_CA)
+    return {"pairing_listen": PAIRING_LISTEN, "pairing_url": f"https://{address}:{PAIRING_PORT}",
+            "pairing_cert_file": f"{AGENT_TLS}/pairing.pem", "pairing_key_file": f"{AGENT_TLS}/pairing.key",
+            "pairing_ca_file": f"{AGENT_TLS}/pairing-ca.pem",
+            "private_site_ca_cert_file": f"{PRIVATE_SITE_CA}/ca.pem",
+            "private_site_ca_key_file": f"{PRIVATE_SITE_CA}/ca.key"}
+
+
 # SIGTERM reaches the agent alone: it takes no new job, answers the ones that
 # run, then exits. Root ops run up to 4 hours (migrate, freeze), so systemd
 # waits that long before it kills what is left.
@@ -1018,6 +1093,8 @@ def main():
         # A root openssl cannot read, or one that has expired, would lock out
         # every certificate node.
         run("openssl", "x509", "-noout", "-checkend", "0", input=identity["lab_root"])
+    if site.get("pairing_listener") and not (agents and site.get("public")):
+        raise SystemExit("pairing_listener needs agent_nodes, for the agent CA, and public, for its address")
     if agents and not Path("/usr/local/lib/carrel/carrel-agent").exists():
         raise SystemExit("install the node programs here first (carrel-agent missing)")
     infra = [GATEWAY, JUMP] if site.get("ssh_jump") else [GATEWAY]
@@ -1072,7 +1149,9 @@ def main():
     # The agent listener's keys are in config.json only while a node uses it.
     listener = agent_listener() if agents else {k: None for k in ("agent_listen", "agent_cert_file", "agent_key_file")}
     client, certificates = listener_identity(site, agent_identity(site, nodes, agents) if agents else None)
-    listed = json.dumps({"nodes": node_entries(nodes, agents, agent_digests(nodes, agents), certificates), **listener, **client})
+    pairing = pairing_listener(site)
+    listed = json.dumps({"nodes": node_entries(nodes, agents, agent_digests(nodes, agents), certificates), **listener,
+                         **client, **pairing})
     # Edited in place inside CT 100 so no other key leaves it.
     ct("python3", "-c", (
         "import json,os,sys;from pathlib import Path;p=Path('/etc/carrel/config.json');"

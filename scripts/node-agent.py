@@ -815,9 +815,13 @@ def conntrack_flush(address):
 # The public port blocks of tenants 1 to 254 (20000 + 10n to 20009 + 10n).
 TENANT_PORTS = "20010:22549"
 
+# The public pairing listener in CT 100 (#1147), behind "pairing_listener" in
+# the site file; configure-nodes.py keeps the same port.
+PAIRING_PORT = 8444
+
 # Public ports never granted to a tenant as a special port (PLAN 6.10);
 # internal/carrel/special_ports.go keeps the same list.
-NEVER_PORTS = {22, 25, 53, 80, 111, 443, 3128, 8006}
+NEVER_PORTS = {22, 25, 53, 80, 111, 443, 3128, 8006, PAIRING_PORT}
 
 
 def grantable(public):
@@ -837,6 +841,10 @@ def ports_nft(state, address, bindings=()):
     if SITE.exists() and site().get("ssh_jump"):
         # The platform SSH jump host (issue #98) in CT 102.
         rules.append(f"ip daddr {address} tcp dport 22 dnat to 10.200.0.4")
+    if SITE.exists() and site().get("pairing_listener"):
+        # A member's private site redeems its pairing token here (#1147); the
+        # listener rate limits by the client address, which DNAT keeps.
+        rules.append(f"ip daddr {address} tcp dport {PAIRING_PORT} dnat to 10.200.0.3:{PAIRING_PORT}")
     seen = set()
     for g in state["ports"]:
         n = integer(g["tenant_n"], 1, 254)

@@ -32,10 +32,10 @@ func (e *Execution) specialPorts(n ...int) []specialPort {
 
 // neverGranted reports whether a public port is never granted: well-known
 // ports of the site, the tenant blocks (20000 + 10n to 20009 + 10n for n up
-// to 254) and the client VPN ports of the exit node. scripts/node-agent.py
-// keeps the same list.
+// to 254), the client VPN ports of the exit node and the pairing listener
+// (8444, #1147). scripts/node-agent.py keeps the same list.
 func neverGranted(port int) bool {
-	return slices.Contains([]int{22, 25, 53, 80, 111, 443, 3128, 8006}, port) ||
+	return slices.Contains([]int{22, 25, 53, 80, 111, 443, 3128, 8006, 8444}, port) ||
 		(port >= 20000 && port <= 22549) || (port >= vpnPortBase && port <= vpnPortBase+254)
 }
 

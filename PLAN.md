@@ -794,9 +794,9 @@ added zone. `winlab.tw` is open to every tenant; a personal zone such as
 Cloudflare proxy for an HTTP special domain one label under its zone; Cloudflare's free certificate
 covers only one label, so a proxied `x.afc.winlab.tw` would fail.
 
-**Ports that are never granted**: 22, 25, 53, 80, 443, 111, 3128, 8006, the tenant blocks (`20000`
-to `22549`: 10 ports for each of 254 tenants), the client VPN ports (`31000` to `31254`), and any
-port the nodes themselves use. A protocol that supports SRV records gets an
+**Ports that are never granted**: 22, 25, 53, 80, 443, 111, 3128, 8006, 8444 (the pairing
+listener), the tenant blocks (`20000` to `22549`: 10 ports for each of 254 tenants), the client
+VPN ports (`31000` to `31254`), and any port the nodes themselves use. A protocol that supports SRV records gets an
 `srv` domain on its normal tenant port instead of a scarce well-known port.
 
 **Certificate budget**: `delegated` names mint certificates on demand, so each such grant carries a

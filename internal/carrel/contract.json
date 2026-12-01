@@ -2490,7 +2490,7 @@
     },
     {
       "name": "port_request",
-      "description": "Request a special public port outside your own port block, such as TCP 25565, with a reason. An admin approves it; the approved port becomes a grant of the tenant, shown by port_list, and port_open with public_port forwards it to a machine. Ports 22, 25, 53, 80, 111, 443, 3128, 8006, the tenant blocks 20000 to 22549 and the client VPN ports 31000 to 31254 are never granted. A grant that forwards nothing is released after 30 days. Reusing an idempotency_key with the same request returns that request.",
+      "description": "Request a special public port outside your own port block, such as TCP 25565, with a reason. An admin approves it; the approved port becomes a grant of the tenant, shown by port_list, and port_open with public_port forwards it to a machine. Ports 22, 25, 53, 80, 111, 443, 3128, 8006, 8444, the tenant blocks 20000 to 22549 and the client VPN ports 31000 to 31254 are never granted. A grant that forwards nothing is released after 30 days. Reusing an idempotency_key with the same request returns that request.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -1508,3 +1508,92 @@ def test_bootstrap_installs_caddy_only_where_the_site_has_a_gateway(monkeypatch,
     with pytest.raises(SystemExit, match="rm /usr/local/bin/caddy"):
         bootstrap_calls(monkeypatch, tmp_path, {**site, "no_gateway": True}, has_caddy=True)
     assert ("caddy", 101) in bootstrap_calls(monkeypatch, tmp_path, site, has_caddy=True)
+
+
+def run_sh(script):
+    subprocess.run(["sh", "-c", script], check=True, capture_output=True)
+
+
+def openssl_text(path):
+    return subprocess.run(
+        ["openssl", "x509", "-in", path, "-noout", "-text"], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_the_pairing_certificate_names_the_public_address_and_chains_to_the_agent_ca(tmp_path, monkeypatch):
+    # #1147: the private site pins the agent CA and dials the public address.
+    module = load("configure-nodes.py")
+    d = tmp_path / "ca"
+    run_sh(module.AGENT_CERTIFICATES.replace(str(module.AGENT_CA), str(d)))
+    monkeypatch.setattr(module, "AGENT_CA", d)
+    run_sh(module.pairing_certificate("140.113.60.184"))
+    subprocess.run(["openssl", "verify", "-CAfile", d / "ca.pem", d / "pairing.pem"], check=True, capture_output=True)
+    text = openssl_text(d / "pairing.pem")
+    assert "IP Address:140.113.60.184" in text and "TLS Web Server Authentication" in text
+    assert "CA:FALSE" in text and "IP Address:10.200.0.3" not in text
+    assert (d / "pairing.key").stat().st_mode & 0o777 == 0o600
+    kept = (d / "pairing.pem").read_bytes()
+    run_sh(module.pairing_certificate("140.113.60.184"))
+    assert (d / "pairing.pem").read_bytes() == kept
+    assert not any(p.name.endswith((".csr", ".ext", ".next")) for p in d.iterdir())
+    # Another address gets a certificate of its own.
+    run_sh(module.pairing_certificate("140.113.60.185"))
+    assert "IP Address:140.113.60.185" in openssl_text(d / "pairing.pem")
+    with pytest.raises(ValueError):
+        module.pairing_certificate("140.113.60.184; rm -rf /")
+
+
+def test_the_private_site_ca_is_made_once_and_is_not_the_agent_ca(tmp_path):
+    module = load("configure-nodes.py")
+    d = tmp_path / "private"
+    script = module.PRIVATE_SITE_CA_CERTIFICATE.replace(module.PRIVATE_SITE_CA, str(d))
+    run_sh(script)
+    text = openssl_text(d / "ca.pem")
+    assert "CA:TRUE, pathlen:0" in text and "Certificate Sign" in text
+    assert (d / "ca.key").stat().st_mode & 0o777 == 0o600 and (d / "ca.pem").stat().st_mode & 0o777 == 0o644
+    kept = {n: (d / n).read_bytes() for n in ("ca.key", "ca.pem")}
+    run_sh(script)
+    assert {n: (d / n).read_bytes() for n in kept} == kept
+    agent = tmp_path / "agent"
+    run_sh(module.AGENT_CERTIFICATES.replace(str(module.AGENT_CA), str(agent)))
+    assert (agent / "ca.pem").read_bytes() != kept["ca.pem"]
+
+
+def test_the_pairing_listener_sets_its_keys_only_when_the_site_turns_it_on(monkeypatch):
+    module = load("configure-nodes.py")
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **kw: calls.append(a) or "")
+    off = module.pairing_listener({**SITE, "pairing_listener": False})
+    assert off == {k: None for k in module.PAIRING_KEYS} and len(off) == 7 and calls == []
+    on = module.pairing_listener({**SITE, "pairing_listener": True})
+    assert on == {
+        "pairing_listen": "10.200.0.3:8444",
+        "pairing_url": "https://140.113.60.184:8444",
+        "pairing_cert_file": "/etc/carrel/agent/pairing.pem",
+        "pairing_key_file": "/etc/carrel/agent/pairing.key",
+        "pairing_ca_file": "/etc/carrel/agent/pairing-ca.pem",
+        "private_site_ca_cert_file": "/etc/carrel/private-site-ca/ca.pem",
+        "private_site_ca_key_file": "/etc/carrel/private-site-ca/ca.key",
+    }
+    pushes = [a for a in calls if a[:2] == ("pct", "push")]
+    assert [(str(a[3]).rsplit("/", 1)[1], a[4], a[6]) for a in pushes] == [
+        ("pairing.pem", "/etc/carrel/agent/pairing.pem.next", "644"),
+        ("pairing.key", "/etc/carrel/agent/pairing.key.next", "600"),
+        ("ca.pem", "/etc/carrel/agent/pairing-ca.pem.next", "644"),
+    ]
+    # The agent CA's key never goes to CT 100.
+    assert not any("ca.key" in str(x) for a in pushes for x in a)
+    assert any(a[-1] == module.PRIVATE_SITE_CA_CERTIFICATE for a in calls)
+    assert ("pct", "exec", "100", "--", "chown", "-R", "carrel:carrel", "/etc/carrel/private-site-ca") in calls
+
+
+def test_the_infra_firewall_admits_the_pairing_dnat_to_the_control_plane_only(monkeypatch):
+    module = load("bootstrap-platform.py")
+    written = {}
+    monkeypatch.setattr(module, "write", lambda path, data, mode=0o644: written.__setitem__(path, data) or True)
+    monkeypatch.setattr(module, "run", lambda *a, **k: None)
+    module.infra_firewall(SITE, "carrel01")
+    rules = [line.strip() for line in written["/etc/carrel/infra.nft"].splitlines()]
+    rule = 'oifname "vmbr98" ct status dnat ip daddr 10.200.0.3 tcp dport 8444 accept'
+    assert [r for r in rules if "8444" in r] == [rule]
+    assert rules.index(rule) < rules.index('oifname "vmbr98" counter drop')
