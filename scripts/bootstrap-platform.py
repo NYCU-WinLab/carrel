@@ -192,18 +192,23 @@ def import_sources(config):
     return rules
 
 
+# What the infra firewall drops from CT 100 (infra_nft below).
+INFRA_DROPPED = [ipaddress.IPv4Network(n) for n in
+                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")]
+
+
 def backup_target(config):
     """The control plane sends its nightly backup over SSH to the site file's
-    backup_target (scripts/backup-target.py); one on a private address needs
-    the same opening as an import source."""
+    backup_target (scripts/backup-target.py); one in a range the infra
+    firewall drops needs the same opening as an import source."""
     entry = config.get("backup_target")
     if not entry:
         return []
-    address = ipaddress.ip_address(entry["address"])
-    port = int(entry.get("port", 22))
-    if not 1 <= port <= 65535:
-        raise SystemExit(f"backup_target: bad port {port}")
-    if address.version != 4 or not address.is_private:
+    address = ipaddress.IPv4Address(entry["address"])
+    port = entry.get("port", 22)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise SystemExit(f"backup_target: bad port {port!r}")
+    if not any(address in network for network in INFRA_DROPPED):
         return []
     return [f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {address} tcp dport {port} accept']
 

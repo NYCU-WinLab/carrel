@@ -658,37 +658,58 @@ def test_ssh_config_gives_the_gateway_jump_and_backup_the_service_key():
 def test_the_site_file_places_the_backup_target():
     module = load("configure-nodes.py")
     nodes = module.targets(SITE, "carrel01")
-    host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBackupHost comment"
+    host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDfi0jmLoWN6gbNVlwexNr2qYZo5rUmEXa1EXQZFX79x comment"
     bare = {k: v for k, v in SITE.items() if k != "backup_target"}
     assert module.backup_target(bare) == (module.BACKUP, None)
     # B09's site file names its target.
     assert module.backup_target(SITE)[0]["port"] == 1121
     site = {**SITE, "backup_target": {"address": "140.113.194.229", "port": 1121, "host_key": host_key}}
     backup, pinned = module.backup_target(site)
-    assert pinned == ("[140.113.194.229]:1121", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBackupHost")
-    assert (
-        module.backup_target({**site, "backup_target": {"address": "10.10.11.112", "host_key": host_key}})[1][
-            0
-        ]
-        == "10.10.11.112"
+    # Pinned under the alias alone: a node at the same address keeps its own line.
+    assert pinned == (
+        "carrel-backup",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDfi0jmLoWN6gbNVlwexNr2qYZo5rUmEXa1EXQZFX79x",
     )
-    # The hand-written entry above the managed block goes, as it would win.
-    legacy = "Host *\n  User root\nHost carrel-backup\n  HostName 192.0.2.9\n  Port 2222\nHost other\n  HostName 192.0.2.1\n"
-    config = module.ssh_config(module.ssh_config(legacy, [*nodes, module.BACKUP]), [*nodes, backup])
-    assert config.count("Host carrel-backup\n") == 1 and "192.0.2.9" not in config
-    assert (
-        "Host carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n  IdentityFile /etc/carrel/service_key\n"
-        in config
+    stanza = (
+        "Host carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n  HostKeyAlias carrel-backup\n"
+        "  StrictHostKeyChecking yes\n  UserKnownHostsFile /etc/carrel/known_hosts\n  IdentityFile /etc/carrel/service_key\n"
     )
-    assert "Host other\n  HostName 192.0.2.1\n" in config
-    assert module.ssh_config(config, [*nodes, backup]) == config
+    # Hand-written backup entries go, above and below the block; everything else stays.
+    legacy = (
+        "Host *\n  User root\nHost carrel-backup\n  HostName 192.0.2.9\n  Port 2222\n"
+        "host carrel-backup mirror\n  User mirror\n"
+        "Match originalhost audit\n  HostName 192.0.2.7\n"
+    )
+    first = module.ssh_config(legacy, [*nodes, module.GATEWAY, module.BACKUP])
+    # A hand-written entry for another managed target above the block stays as it was.
+    first = first.replace(module.BEGIN, "Host carrel-gateway\n  User admin\n" + module.BEGIN)
+    first += "Host=carrel-backup\n  Port 2222\nMatch originalhost late\n  HostName 192.0.2.8\n"
+    config = module.ssh_config(first, [*nodes, module.GATEWAY, backup])
+    assert (
+        config.count("Host carrel-backup\n") == 1
+        and stanza in config
+        and "2222" not in config
+        and "192.0.2.9" not in config
+    )
+    for kept in (
+        "Host carrel-gateway\n  User admin\n",
+        "Host mirror\n  User mirror\n",
+        "Match originalhost audit\n  HostName 192.0.2.7\n",
+        "Match originalhost late\n  HostName 192.0.2.8\n",
+    ):
+        assert kept in config, kept
+    assert module.ssh_config(config, [*nodes, module.GATEWAY, backup]) == config
     for bad in (
         {"address": "backup.example", "host_key": host_key},
+        {"address": "2001:db8::1", "host_key": host_key},
         {"address": "10.0.0.1", "port": 0, "host_key": host_key},
+        {"address": "10.0.0.1", "port": True, "host_key": host_key},
+        {"address": "10.0.0.1", "port": "22", "host_key": host_key},
         {"address": "10.0.0.1", "host_key": "ssh-rsa AAAA"},
+        {"address": "10.0.0.1", "host_key": "ssh-ed25519 AAAAnot-a-key"},
         {"address": "10.0.0.1"},
     ):
-        with pytest.raises((SystemExit, ValueError)):
+        with pytest.raises(SystemExit):
             module.backup_target({**SITE, "backup_target": bad})
 
 
@@ -696,13 +717,19 @@ def test_infra_firewall_lets_the_control_plane_reach_a_private_backup_target():
     module = load("bootstrap-platform.py")
     # B09's target has a public address: no opening.
     assert module.backup_target(SITE) == []
-    assert module.backup_target({**SITE, "backup_target": {"address": "140.113.194.229", "port": 1121}}) == []
     site = {**SITE, "backup_target": {"address": "10.10.11.112"}}
     assert module.backup_target(site) == [
         'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 10.10.11.112 tcp dport 22 accept'
     ]
     rules = module.infra_nft(site, "carrel01")
     assert rules.index("ip daddr 10.10.11.112 tcp dport 22 accept") < rules.index("ip daddr { 10.0.0.0/8,")
+    # Every range the infra firewall drops, the tailnet's too.
+    assert module.backup_target({**SITE, "backup_target": {"address": "100.64.1.10", "port": 2222}}) == [
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 100.64.1.10 tcp dport 2222 accept'
+    ]
+    for bad in ({"address": "2001:db8::1"}, {"address": "10.0.0.1", "port": True}):
+        with pytest.raises((SystemExit, ValueError)):
+            module.backup_target({**SITE, "backup_target": bad})
 
 
 def test_the_jump_host_takes_both_keys_as_a_forced_command(monkeypatch):
