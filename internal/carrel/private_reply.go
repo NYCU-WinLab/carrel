@@ -9,6 +9,8 @@ import (
 const (
 	maxAgentRelease      = 64
 	maxAgentCapabilities = 16
+	// maxCloudInitFile bounds one cloud_init file kept from a site's reply (#1212).
+	maxCloudInitFile = 64 << 10
 )
 
 // maxReportedNumber bounds every number a private site reports: larger
@@ -67,6 +69,10 @@ func mergeVMIDs(own map[int]bool, id int) map[int]bool {
 // Inside an inventory's resources a foreign VMID is dropped, not refused.
 func badReport(v any, own map[int]bool, key string) string {
 	switch x := v.(type) {
+	case string:
+		if (key == "user" || key == "network") && len(x) > maxCloudInitFile {
+			return "cloud_init file too long: " + key
+		}
 	case float64:
 		if math.IsNaN(x) || math.IsInf(x, 0) || math.Abs(x) > maxReportedNumber {
 			return "number out of range: " + key

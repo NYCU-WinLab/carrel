@@ -93,3 +93,18 @@ func FuzzCheckPrivateReply(f *testing.F) {
 		}
 	})
 }
+
+// A private site's cloud_init files are bounded, so a reply cannot grow
+// the database (#1212).
+func TestAPrivateCloudInitIsBounded(t *testing.T) {
+	own := map[int]bool{10110: true}
+	req := D{"op": "cloud_init_read", "machine": D{"vmid": 10110}}
+	ok := `{"cloud_init":{"user":"` + strings.Repeat("a", maxCloudInitFile) + `","network":"n"}}`
+	big := `{"cloud_init":{"user":"u","network":"` + strings.Repeat("a", maxCloudInitFile+1) + `"}}`
+	if _, err := checkPrivateReply(req, reply(t, ok), own); err != nil {
+		t.Error(err)
+	}
+	if _, err := checkPrivateReply(req, reply(t, big), own); err == nil {
+		t.Error("an oversized cloud_init file was accepted")
+	}
+}
