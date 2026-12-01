@@ -260,7 +260,7 @@ To restore the control plane (rehearsed on staging, #571):
    - `carrel.db` in `/var/lib/carrel/`, with no `-wal` or `-shm` files beside it;
    - `etc/carrel/` in `/etc/carrel/`;
    - `certificates/`, `zones/` and `sources/` in `/var/lib/carrel/`;
-   - each `files/<path>` at `<path>` (the telemetry token, and the private site CA, see step 5);
+   - each `files/<path>` at `<path>` (the telemetry and portal keys tokens, and the private site CA, see step 5);
    - on a CT 100 that survived, the `site-marks.json` you copied aside: it is newer than the archive.
    Then set the ownership: `/var/lib/carrel` and the files under it `carrel:carrel`,
    `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
