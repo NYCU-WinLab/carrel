@@ -127,3 +127,42 @@ def test_a_node_without_the_cross_vrf_pair_adds_no_main_route(star):
     module, calls, *_ = star
     module.sites(STATE)
     assert not any("xvrf_tenants" in " ".join(map(str, c)) for c in calls)
+
+
+ENTRY = {"id": "3-20030-tcp", "tenant_n": 3, "vmid": 10310, "ip": "10.1.3.10", "port": 22, "proto": "tcp", "public_port": 20030, "site_entry": True}
+
+
+def test_an_approved_lab_port_enters_the_site_from_the_entry_address(star):
+    # PLAN 8.4, #1102: the exit node DNATs and gives the flow 10.200.0.5 as
+    # its source, which is all carrel_site admits into the site.
+    module, _, files, _, _ = star
+    nft = module.ports_nft({**STATE, "ports": [ENTRY]}, "140.113.60.184")
+    assert "ip daddr 140.113.60.184 tcp dport 20030 dnat to 10.1.3.10:22" in nft
+    assert "ct status dnat ip daddr { 10.1.3.0/24 } snat to 10.200.0.5" in nft
+    module.sites({**STATE, "ports": [ENTRY]})
+    rules = files["/etc/carrel/sites.nft"]
+    assert 'oifname "wg-sites" ip saddr 10.200.0.5 ip daddr 10.1.3.10 tcp dport 22 accept' in rules
+    assert 'iifname "wg-sites" ip saddr 10.1.3.10 tcp sport 22 ip daddr 10.200.0.5 ct direction reply accept' in rules
+    # The other site gets nothing new.
+    assert "10.2.4" not in "".join(r for r in rules.splitlines() if "10.200.0.5" in r)
+
+
+def test_no_entry_keeps_no_entry_snat(star):
+    module, *_ = star
+    assert "10.200.0.5" not in module.ports_nft({**STATE, "ports": []}, "140.113.60.184")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ip": "10.1.4.10"},  # another tenant's /24 of the site
+        {"ip": "10.5.3.10"},  # a site with no peer
+        {"ip": "10.1.3.1"},  # the site's gateway
+        {"ip": "10.200.3.10", "site_entry": True},  # a lab address marked as an entry
+        {"tenant_n": 4},  # a grant of another tenant
+    ],
+)
+def test_a_bad_site_entry_is_refused(star, change):
+    module, *_ = star
+    with pytest.raises(ValueError):
+        module.ports_nft({**STATE, "ports": [{**ENTRY, **change}]}, "140.113.60.184")

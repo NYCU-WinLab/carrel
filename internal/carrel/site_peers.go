@@ -94,6 +94,11 @@ func (e *Execution) labPeer(st site) D {
 	if !wgKey.MatchString(str(hub["public_key"])) || address == "" {
 		return nil
 	}
-	return D{"public_key": str(hub["public_key"]), "endpoint": fmt.Sprintf("%s:%d", address, sitePort),
-		"allowed_ips": []string{fmt.Sprintf("10.200.%d.0/24", st.Owner), siteJumpAddress + "/32"}}
+	allowed := []string{fmt.Sprintf("10.200.%d.0/24", st.Owner), siteJumpAddress + "/32"}
+	if e.siteHasEntry(st) {
+		// Public flows to the site's machines come from it (#1102). Only
+		// then: a site agent older than that refuses the address.
+		allowed = append(allowed, siteEntryAddress+"/32")
+	}
+	return D{"public_key": str(hub["public_key"]), "endpoint": fmt.Sprintf("%s:%d", address, sitePort), "allowed_ips": allowed}
 }

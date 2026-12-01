@@ -188,11 +188,14 @@ func (e *Execution) nicResult(m D, nics []D, dry bool, t D) D {
 
 func (e *Execution) portOpen(a, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
-	vmid, ip, vip := e.publishTarget(t, a)
+	vmid, ip, vip := e.publishTarget(t, a, true)
 	// public_port asks for a special port the tenant was granted.
 	special := a["public_port"] != nil
 	var reserved specialPort
-	if special {
+	if vip.ID == "" && e.P.siteOf(e.Machine(t, a["machine"])).Kind == siteKindPrivate {
+		// Only a target an admin approved (#1102).
+		reserved = e.entryGrant(n, vmid, integer(a["port"]), str(a["proto"]), integer(a["public_port"]))
+	} else if special {
 		reserved = e.specialPortFor(n, integer(a["public_port"]), str(a["proto"]))
 	}
 	for _, p := range e.ports(n) {
@@ -436,6 +439,7 @@ func (e *Execution) Reconcile() D {
 	if peers := e.sitePeers(); len(peers) > 0 {
 		state["site_peers"] = peers
 	}
+	state["ports"] = e.labPorts(dicts(state["ports"]))
 	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S))
 	for _, d := range domains {
 		if d["state"] == "configuring" {

@@ -15,13 +15,19 @@ import (
 
 // specialPort is one approved public port.
 type specialPort struct {
-	GrantedAt   int64   `json:"granted_at"`
-	ID          string  `json:"id"`
+	GrantedAt int64  `json:"granted_at"`
+	ID        string `json:"id"`
+	// Machine, VMID and Port name the one target an approval for a private
+	// site's machine covers (#1102); a PublicPort of 0 there means a port of
+	// the tenant's block.
+	Machine     string  `json:"machine,omitempty"`
+	Port        int     `json:"port,omitempty"`
 	Proto       string  `json:"proto"`
 	PublicPort  int     `json:"public_port"`
 	RequestID   string  `json:"request_id"`
 	TenantN     int     `json:"tenant_n"`
 	UnusedSince float64 `json:"unused_since,omitempty"`
+	VMID        int     `json:"vmid,omitempty"`
 }
 
 func (g specialPort) D() D { return decode(string(encoded(g))) }
@@ -67,10 +73,21 @@ func (e *Execution) checkSpecialPort(port int, proto, ignore string) {
 var portRequestKind = requestKind{
 	name: "port", noun: "port", quotaAfter: true,
 	fingerprint: func(a D) D {
-		return D{"public_port": integer(a["public_port"]), "proto": str(fallback(a, "proto", "tcp")), "reason": a["reason"]}
+		f := D{"public_port": integer(a["public_port"]), "proto": str(fallback(a, "proto", "tcp")), "reason": a["reason"]}
+		if a["machine"] != nil || a["port"] != nil {
+			// A private site's target (#1102); absent, the old fingerprint holds.
+			f["machine"], f["port"] = a["machine"], integer(a["port"])
+		}
+		return f
 	},
 	check: func(e *Execution, a, t D) D {
 		port, proto := integer(a["public_port"]), str(fallback(a, "proto", "tcp"))
+		if a["machine"] != nil || a["port"] != nil {
+			return e.checkEntryRequest(a, t, port, proto, "")
+		}
+		if a["public_port"] == nil {
+			fail("invalid", "Give public_port, or machine and port for a private site's machine", D{"recovery": "revise_request"})
+		}
 		e.checkSpecialPort(port, proto, "")
 		return D{"public_port": port, "proto": proto}
 	},
@@ -82,10 +99,27 @@ func (e *Execution) PortRequest(a, w, t D) D { return e.FileRequest(portRequestK
 // approvePort decides a port request; the rules are checked again.
 func (e *Execution) approvePort(tool string, a, w, r, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
+	entry := r["vmid"] != nil
 	if tool == "request_approve" {
-		e.checkSpecialPort(integer(r["public_port"]), str(r["proto"]), str(r["id"]))
+		if entry {
+			// The machine must still be the one asked for, on a private site.
+			m := e.Machine(t, r["machine"])
+			if integer(m["vmid"]) != integer(r["vmid"]) {
+				fail("conflict", "The machine of this request is gone", D{"recovery": "revise_request"})
+			}
+			args := D{"machine": r["machine"], "port": r["port"]}
+			if integer(r["public_port"]) != 0 {
+				args["public_port"] = r["public_port"]
+			}
+			e.checkEntryRequest(args, t, integer(r["public_port"]), str(r["proto"]), str(r["id"]))
+		} else {
+			e.checkSpecialPort(integer(r["public_port"]), str(r["proto"]), str(r["id"]))
+		}
 	}
 	g := specialPort{ID: randomID()[:16], TenantN: n, PublicPort: integer(r["public_port"]), Proto: str(r["proto"]), RequestID: str(r["id"]), GrantedAt: time.Now().Unix(), UnusedSince: now()}
+	if entry {
+		g.Machine, g.VMID, g.Port = str(r["machine"]), integer(r["vmid"]), integer(r["port"])
+	}
 	e.decideRequest(tool, dry, w, r, func(tx *Execution) {
 		tx.Put("port_grants", g.ID, n, g)
 		r["grant"] = g.ID
@@ -97,6 +131,9 @@ func (e *Execution) approvePort(tool string, a, w, r, t D) D {
 func (e *Execution) specialPortFor(n, port int, proto string) specialPort {
 	for _, g := range e.specialPorts(n) {
 		if g.PublicPort == port && g.Proto == proto {
+			if g.VMID != 0 {
+				fail("conflict", "This public port was approved for "+g.Machine+" only", D{"recovery": "revise_request"})
+			}
 			return g
 		}
 	}
@@ -109,6 +146,9 @@ func (e *Execution) publicSpecialPorts(n int) []D {
 	out := []D{}
 	for _, g := range e.specialPorts(n) {
 		p := D{"public_port": g.PublicPort, "proto": g.Proto, "state": "in_use"}
+		if g.VMID != 0 {
+			p["machine"], p["port"] = g.Machine, g.Port
+		}
 		if g.UnusedSince != 0 {
 			p["state"] = "unused"
 			p["release_at"] = time.Unix(int64(g.UnusedSince)+grantUnusedDays*86400, 0).UTC().Format(time.RFC3339)
@@ -125,6 +165,10 @@ func (e *Execution) MaintainSpecialPorts() {
 	defer e.P.writer.Unlock()
 	for _, g := range e.specialPorts() {
 		used := find(e.S.Objects("ports", g.TenantN), func(p D) bool {
+			if g.VMID != 0 {
+				return p["state"] != "deleting" && integer(p["vmid"]) == g.VMID && integer(p["port"]) == g.Port && p["proto"] == g.Proto &&
+					(g.PublicPort == 0 || integer(p["public_port"]) == g.PublicPort)
+			}
 			return p["state"] != "deleting" && integer(p["public_port"]) == g.PublicPort && p["proto"] == g.Proto
 		}) != nil
 		switch {
@@ -147,4 +191,36 @@ func (e *Execution) MaintainSpecialPorts() {
 			slog.Info("port_grant_released", "grant", g.ID, "public_port", g.PublicPort)
 		}
 	}
+}
+
+// checkEntryRequest checks a request for a lab port to a private site's
+// machine (#1102): the machine is the tenant's and on a private site, the
+// target is not approved or asked for already, and a named public port
+// follows the special port rules. 0 asks for a port of the tenant's block.
+func (e *Execution) checkEntryRequest(a, t D, public int, proto, ignore string) D {
+	if a["machine"] == nil || a["port"] == nil {
+		fail("invalid", "Give both machine and port", D{"recovery": "revise_request"})
+	}
+	m := e.Machine(t, a["machine"])
+	if e.P.siteOf(m).Kind != siteKindPrivate {
+		fail("invalid", "machine and port are for a private site's machine; a lab machine opens its ports with port_open", D{"recovery": "revise_request"})
+	}
+	port, vmid := integer(a["port"]), integer(m["vmid"])
+	if port < 1 || port > 65535 || (proto != "tcp" && proto != "udp") {
+		fail("invalid", "Give a port from 1 to 65535 and tcp or udp", D{"recovery": "revise_request"})
+	}
+	if a["public_port"] != nil {
+		e.checkSpecialPort(public, proto, ignore)
+	}
+	for _, g := range e.specialPorts(integer(t["n"])) {
+		if g.VMID == vmid && g.Port == port && g.Proto == proto && g.PublicPort == public {
+			fail("conflict", "This target is already approved", D{"recovery": "revise_request"})
+		}
+	}
+	for _, r := range e.S.Objects("requests") {
+		if r["kind"] == "port" && r["status"] == "pending" && r["id"] != ignore && integer(r["vmid"]) == vmid && integer(r["port"]) == port && r["proto"] == proto && integer(r["public_port"]) == public {
+			fail("conflict", "A pending request already asks for this target", D{"recovery": "revise_request"})
+		}
+	}
+	return D{"public_port": public, "proto": proto, "machine": m["name"], "vmid": vmid, "port": port, "site": e.P.siteOf(m).Name}
 }

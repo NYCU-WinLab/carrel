@@ -321,6 +321,16 @@ The tunnel comes up over the next maintenance reconciles:
 
 On the lab side the exit node needs UDP 31300 open on its public address.
 
+A machine on a private site takes a port of the lab's public address only after an admin approves
+that machine and port (#1102). The member files `port_request` with `machine` and `port`, adding
+`public_port` for a special port or leaving it out for a port of the tenant's block. After the
+approval, `port_open` publishes that target and no other. The exit node DNATs the port as usual,
+then gives the flow `10.200.0.5` as its source before it enters the tenant VRF. The guest's default
+route leaves by its owner's uplink, so an answer to the client's own address would not come back.
+The guest sees `10.200.0.5`, not the client. `carrel_site` admits into the site only that source,
+to the approved address and port. A site that is revoked, or that has no tunnel key yet, keeps its
+grants, but the exit node gets none of them.
+
 A live test on a real NAT'd Proxmox host stays in #570.
 
 ## Upgrade and rollback

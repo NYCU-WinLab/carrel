@@ -531,8 +531,12 @@ def guest_firewall(m, state, config):
             proto = grant["proto"]
             if proto not in ("tcp", "udp"):
                 raise ValueError("invalid protocol")
-            # The exit node DNATs only, so the client's address arrives.
-            rules.append(f"IN ACCEPT -p {proto} -dport {port}")
+            if base != "10.200":
+                # Through the tunnel, from the exit node's entry address (#1102).
+                rules.append(f"IN ACCEPT -source {SITE_ENTRY} -p {proto} -dport {port}")
+            else:
+                # The exit node DNATs only, so the client's address arrives.
+                rules.append(f"IN ACCEPT -p {proto} -dport {port}")
     if binding:
         # The internet reaches a machine with a public address on the ports
         # its owner chose, or on all of them (issue #91).
@@ -930,7 +934,7 @@ def ports_nft(state, address, bindings=()):
         # A member's private site redeems its pairing token here (#1147); the
         # listener rate limits by the client address, which DNAT keeps.
         rules.append(f"ip daddr {address} tcp dport {PAIRING_PORT} dnat to 10.200.0.3:{PAIRING_PORT}")
-    seen = set()
+    seen, entry_nets = set(), set()
     for g in state["ports"]:
         n = integer(g["tenant_n"], 1, 254)
         if g.get("special"):
@@ -946,12 +950,24 @@ def ports_nft(state, address, bindings=()):
         ip = ipaddress.IPv4Address(g["ip"])
         # A machine address, or a virtual address of the tenant (issue #146).
         hosts = range(251, 255) if g.get("vip") else range(10, 110)
-        if ip not in ipaddress.IPv4Network(f"10.200.{n}.0/24") or int(str(ip).rsplit(".", 1)[1]) not in hosts:
+        if g.get("site_entry"):
+            # A machine of the tenant's private site (#1102): its /24 there.
+            nets = [ipaddress.IPv4Network(p) for _, _, p in site_peers(state)]
+            net = ipaddress.IPv4Network(f"{ip}/24", strict=False)
+            if net not in nets or net.network_address.packed[2] != n or g.get("vip") or int(str(ip).rsplit(".", 1)[1]) not in hosts:
+                raise ValueError("site entry outside the tenant's private site")
+            entry_nets.add(str(net))
+        elif ip not in ipaddress.IPv4Network(f"10.200.{n}.0/24") or int(str(ip).rsplit(".", 1)[1]) not in hosts:
             raise ValueError("port grant outside tenant network")
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
     body = "\n".join("  " + r for r in bound + rules)
     egress = "".join(f'\n  oifname "{iface}" ip saddr {m["ip"]} snat to {public}' for public, m, _ in bindings)
+    if entry_nets:
+        # A public flow to a private site's machine takes SITE_ENTRY as its
+        # source before it enters the VRF, so the answer comes back through
+        # the tunnel (#1102); carrel_site admits only that source.
+        egress += f"\n  ct status dnat ip daddr {{ {', '.join(sorted(entry_nets))} }} snat to {SITE_ENTRY}"
     # The node itself reaches its public address too (issue #48): its own
     # packets take the output hook, not prerouting.
     local = "\n".join("  " + r for r in rules if "dport 22 dnat to 10.200.0.4" not in r)
@@ -1101,8 +1117,12 @@ def site_nft(sites):
     site, its owner's lab (both ways, network_access "tenant"), the jump
     host's SSH and its DNAT targets; into the site, SSH from the jump host.
 
+    Into the site also go the lab ports an admin approved for its machines
+    ("entries", #1102), from SITE_ENTRY only.
+
     sites: [{"octet": O (1-99), "tenant_n": owner's serial, "network_access":
-    "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}]}]. Pure: no I/O."""
+    "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}],
+    "entries": [{"ip", "proto", "port"}]}]. Pure: no I/O."""
     ingress, egress, seen = [], [], set()
     dev = SITE_DEV
     lab_range = ipaddress.IPv4Network("10.200.0.0/16")
@@ -1135,6 +1155,17 @@ def site_nft(sites):
             port = integer(t["port"], 1, 65535)
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
             egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} ct direction reply accept')
+        for t in site.get("entries", []):
+            # A lab port an admin approved for a machine of the site (#1102):
+            # the exit node gave the flow SITE_ENTRY as its source.
+            ip = ipaddress.IPv4Address(t["ip"])
+            if ip not in ipaddress.IPv4Network(own) or not 10 <= ip.packed[3] <= 109:
+                raise ValueError("a site's entry target is a machine of that site only")
+            if t["proto"] not in ("tcp", "udp"):
+                raise ValueError("invalid entry protocol")
+            port = integer(t["port"], 1, 65535)
+            egress.append(f'oifname "{dev}" ip saddr {SITE_ENTRY} ip daddr {ip} {t["proto"]} dport {port} accept')
+            ingress.append(f'iifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {SITE_ENTRY} ct direction reply accept')
     return f"""add table inet carrel_site
 flush table inet carrel_site
 table inet carrel_site {{
@@ -1150,6 +1181,28 @@ table inet carrel_site {{
  }}
 }}
 """
+
+
+# The source the exit node gives a public flow to a private site (#1102),
+# whose guests answer by their owner's uplink otherwise. No host holds it.
+SITE_ENTRY = "10.200.0.5"
+
+
+def site_entries(state, peers):
+    """The approved lab ports into each private site, by its /24: the
+    state's port grants marked site_entry whose address is in a site that
+    has a peer here. Another one is refused, failing the reconcile."""
+    out = {}
+    nets = [ipaddress.IPv4Network(prefix) for _, _, prefix in peers]
+    for g in state.get("ports", []):
+        if not g.get("site_entry"):
+            continue
+        ip = ipaddress.IPv4Address(g["ip"])
+        net = next((n for n in nets if ip in n), None)
+        if net is None:
+            raise ValueError("a site entry outside every private site")
+        out.setdefault(str(net), []).append({"ip": str(ip), "proto": g["proto"], "port": integer(g["port"], 1, 65535)})
+    return out
 
 
 SITE_NFT = "/etc/carrel/sites.nft"
@@ -1173,7 +1226,11 @@ def sites(state):
 def site_apply(state):
     peers = site_peers(state)
     access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
-    star = [{"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant")} for o, _, prefix in peers]
+    entries = site_entries(state, peers)
+    star = [
+        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
+        for o, _, prefix in peers
+    ]
     # The filter goes first, so the interface is never up without it; with no
     # site it still drops everything on SITE_DEV.
     write(SITE_NFT, site_nft(star))
@@ -1308,7 +1365,7 @@ def lab_peer(state):
         net = ipaddress.IPv4Network(str(a))
         # The lab's tenant /24s and the jump host only: never the infra range or the site's own.
         if not net.subnet_of(ipaddress.IPv4Network("10.200.0.0/16")) or (net.prefixlen < 24) or (
-            net.network_address.packed[2] == 0 and str(net) != "10.200.0.4/32"
+            net.network_address.packed[2] == 0 and str(net) not in ("10.200.0.4/32", f"{SITE_ENTRY}/32")
         ):
             raise ValueError("a lab address outside the tenant lab and the jump host")
         allowed.append(str(net))

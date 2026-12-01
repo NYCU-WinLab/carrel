@@ -116,3 +116,12 @@ def test_a_staging_endpoint_is_accepted(link):
     # Staging's public address is in 198.18.0.0/15, which is not global.
     module, *_ = link
     assert module.site_link({"lab_peer": {**PEER, "endpoint": "198.18.61.1:31300"}}) == {"linked": True}
+
+
+def test_the_entry_address_is_a_lab_address_the_site_takes(link):
+    # #1102: sent only while the site has an approved lab port.
+    module = link[0]
+    peer = module.lab_peer({"lab_peer": {**PEER, "allowed_ips": [*PEER["allowed_ips"], "10.200.0.5/32"]}})
+    assert "10.200.0.5/32" in peer["allowed"]
+    with pytest.raises(ValueError):
+        module.lab_peer({"lab_peer": {**PEER, "allowed_ips": [*PEER["allowed_ips"], "10.200.0.6/32"]}})

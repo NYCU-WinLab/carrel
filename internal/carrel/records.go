@@ -195,13 +195,15 @@ func (e *Execution) vips(n int) []vipRecord { return rowsOf[vipRecord](e.S, "vip
 // publishTarget resolves where a public port or domain points: a machine,
 // or a virtual address that one of its holders answers for (issue #146).
 // Exactly one of machine and vip is given.
-func (e *Execution) publishTarget(t, a D) (vmid int, ip string, vip vipRecord) {
+func (e *Execution) publishTarget(t, a D, private ...bool) (vmid int, ip string, vip vipRecord) {
 	if (a["machine"] == nil) == (a["vip"] == nil) {
 		fail("invalid", "Give exactly one of machine and vip", D{"recovery": "revise_request"})
 	}
 	if a["machine"] != nil {
 		m := e.Machine(t, a["machine"])
-		e.refusePrivateEntry(m)
+		if len(private) == 0 || !private[0] {
+			e.refusePrivateEntry(m)
+		}
 		return integer(m["vmid"]), str(m["ip"]), vip
 	}
 	vip = e.VIP(t, a["vip"])
