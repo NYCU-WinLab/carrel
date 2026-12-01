@@ -50,6 +50,17 @@ func (tx *Execution) forgetMachine(n int, m D) {
 			tx.S.Remove("peers", p.ID)
 		}
 	}
+	// An approval of a private site's target is for this machine only
+	// (#1102): a later machine with this VMID must ask again.
+	for _, g := range tx.specialPorts(n) {
+		if g.VMID != 0 && g.VMID == integer(m["vmid"]) {
+			tx.S.Remove("port_grants", g.ID)
+			if r := tx.S.Get("requests", g.RequestID); r != nil {
+				r["status"], r["released_at"] = "released", time.Now().Unix()
+				tx.S.Put("requests", g.RequestID, n, r)
+			}
+		}
+	}
 	// A public address stays the tenant's, unbound (issue #91): a
 	// later machine with this VMID must not inherit it.
 	for _, b := range tx.publicIPs(n) {

@@ -90,3 +90,22 @@ func TestAnApprovedSpecialPortServesItsTargetOnly(t *testing.T) {
 
 // opPort is the port a finished port_open operation returned.
 func opPort(out D) D { return obj(obj(obj(out["operation"])["result"])["port"]) }
+
+func TestAnApprovalLeavesWithItsMachine(t *testing.T) {
+	p, app, st, alice := entryFixture(t)
+	ctx, member, admin := context.Background(), person("alice", false), person("root", true)
+	r := app.Call(ctx, "port_request", D{"machine": "home", "port": 22, "reason": "ssh from outside"}, member)
+	if out := app.Call(ctx, "request_approve", D{"id": obj(r["request"])["id"]}, admin); out["ok"] == false {
+		t.Fatal("approve:", string(encoded(out)))
+	}
+	home := p.Store.Get("machines", "10190")
+	p.execution(ctx).Transaction(func(tx *Execution) { tx.forgetMachine(alice, home); tx.S.Remove("machines", 10190) })
+	if len(p.execution(ctx).specialPorts(alice)) != 0 {
+		t.Fatal("the grant outlived its machine")
+	}
+	// A new machine at the same VMID on the site asks again.
+	p.Store.Put("machines", 10190, alice, merge(seedMachine(p, "home2", 10190), D{"tenant_n": alice, "node": st.first().Name, "ip": "10.1." + strconv.Itoa(alice) + ".90", "host": 90}))
+	if out := app.Call(ctx, "port_open", D{"machine": "home2", "port": 22, "proto": "tcp"}, member); failure(out)["code"] != "forbidden" {
+		t.Fatal("inherited the approval:", string(encoded(out)))
+	}
+}
