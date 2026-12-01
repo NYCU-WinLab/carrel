@@ -118,6 +118,8 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		return e.PlanMigration(a)
 	case "node_drain", "node_undrain":
 		return e.DrainNode(tool, a, w)
+	case "site_revoke":
+		return e.RevokeSite(a)
 	case "machine_ca_backfill":
 		return e.CABackfill(a, w)
 	case "machine_unfence":

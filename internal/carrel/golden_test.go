@@ -625,6 +625,7 @@ func goldenScenario(g *goldenRun) {
 
 	call("drain", "node_drain", D{"node": "carrel01"}, admin)
 	call("drain", "node_undrain", D{"node": "carrel01"}, admin)
+	call("drain", "site_revoke", D{"site": "nobody", "dry_run": true}, admin)
 	call("drain", "node_drain", D{"node": "carrel01"}, alice)
 
 	call("images", "iso_import", D{"name": "netinst", "url": "https://example.com/x.iso", "sha256": strings.Repeat("a", 64)}, alice)

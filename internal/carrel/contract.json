@@ -3115,6 +3115,40 @@
       }
     },
     {
+      "name": "site_revoke",
+      "description": "Admin: revoke a member's private site. Its agent's certificate is refused from its next request, the next reconcile removes its WireGuard peer and routes at the lab exit node, and its machine records are kept. dry_run previews; revoking a revoked site changes nothing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "description": "The private site's name, as request_list_all and node_list show it."
+          },
+          "confirm": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$",
+            "description": "The site name again; required unless dry_run."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: shows the site and the machine records it keeps, and changes nothing."
+          }
+        },
+        "required": [
+          "site"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "quota_set",
       "description": "Admin: set a tenant's total quota limit, or with site its limit on one site for a per-site dimension (never below that site's usage).",
       "inputSchema": {
@@ -5846,7 +5880,8 @@
     "machine_import",
     "zone_add",
     "zone_list",
-    "zone_remove"
+    "zone_remove",
+    "site_revoke"
   ],
   "mutations": [
     "app_deploy",
@@ -5927,7 +5962,8 @@
     "env_trust",
     "env_remove",
     "site_pair",
-    "site_pair_cancel"
+    "site_pair_cancel",
+    "site_revoke"
   ],
   "async_tools": [
     "deployment_apply",
@@ -6192,7 +6228,8 @@
       "machine_import",
       "zone_add",
       "zone_list",
-      "zone_remove"
+      "zone_remove",
+      "site_revoke"
     ]
   }
 }
