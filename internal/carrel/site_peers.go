@@ -61,3 +61,39 @@ func (e *Execution) sitePeers() []D {
 	}
 	return out
 }
+
+// siteJumpAddress is the platform SSH jump host (CT 102), which a private
+// site reaches over its tunnel.
+const siteJumpAddress = "10.200.0.4"
+
+// sitePort is the exit node's WireGuard port for the private sites
+// (node-agent.py SITE_PORT).
+const sitePort = 31300
+
+// recordSiteHub keeps the exit node's key for the private-site star, from
+// the home site's reconcile reply (#1182), as recordIPv6 does for its
+// tunnel. No report means no site peer, so nothing is kept.
+func (e *Execution) recordSiteHub(node any) {
+	report := obj(obj(node)["sites"])
+	switch {
+	case wgKey.MatchString(str(report["public_key"])):
+		e.S.SitePut("site_hub", "exit", D{"public_key": str(report["public_key"]), "port": integer(report["port"])})
+	case report["error"] != nil:
+		slog.Warn("site_hub_failed", "error", str(report["error"]))
+	default:
+		e.S.SiteRemove("site_hub", "exit")
+	}
+}
+
+// labPeer is a private site's end of its tunnel (#1182): the exit node's key
+// and address, and the lab addresses the site may reach through it, its
+// owner's lab /24 and the jump host. nil until the exit node has reported.
+func (e *Execution) labPeer(st site) D {
+	hub := e.S.SiteGet("site_hub", "exit")
+	address := e.P.home().PublicAddress
+	if !wgKey.MatchString(str(hub["public_key"])) || address == "" {
+		return nil
+	}
+	return D{"public_key": str(hub["public_key"]), "endpoint": fmt.Sprintf("%s:%d", address, sitePort),
+		"allowed_ips": []string{fmt.Sprintf("10.200.%d.0/24", st.Owner), siteJumpAddress + "/32"}}
+}

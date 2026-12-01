@@ -1155,6 +1155,90 @@ def site_apply(state):
     return {"public_key": run("wg", "pubkey", input=private), "port": SITE_PORT}
 
 
+LAB_DEV = "wg-lab"
+SITE_OWN_KEY = VPN_KEYS / "site.key"
+SITE_OWN_PUB = VPN_KEYS / "site.pub"
+
+
+def private_site():
+    return SITE.exists() and site().get("private") is True
+
+
+def site_key():
+    """The private site's WireGuard key, made once (0600), with its public half
+    in site.pub, which carrel-agent reports for the exit node's peer (#1108)."""
+    if not SITE_OWN_KEY.exists():
+        VPN_KEYS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private = run("wg", "genkey")
+        with os.fdopen(os.open(SITE_OWN_KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(private + "\n")
+    private = SITE_OWN_KEY.read_text().strip()
+    public = run("wg", "pubkey", input=private)
+    if not SITE_OWN_PUB.exists() or SITE_OWN_PUB.read_text().strip() != public:
+        write(SITE_OWN_PUB, public + "\n", 0o644)
+    return private
+
+
+def lab_peer(state):
+    """The checked lab end of a private site's tunnel, or None."""
+    peer = state.get("lab_peer")
+    if not peer:
+        return None
+    if not WG_KEY.fullmatch(str(peer["public_key"])):
+        raise ValueError("invalid lab public key")
+    host, _, port = str(peer["endpoint"]).rpartition(":")
+    if not ipaddress.IPv4Address(host).is_global or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("invalid lab endpoint")
+    allowed = []
+    for a in peer["allowed_ips"]:
+        net = ipaddress.IPv4Network(str(a))
+        # The lab's tenant /24s and the jump host only: never the infra range or the site's own.
+        if not net.subnet_of(ipaddress.IPv4Network("10.200.0.0/16")) or (net.prefixlen < 24) or (
+            net.network_address.packed[2] == 0 and str(net) != "10.200.0.4/32"
+        ):
+            raise ValueError("a lab address outside the tenant lab and the jump host")
+        allowed.append(str(net))
+    return {"public_key": peer["public_key"], "endpoint": f"{host}:{port}", "allowed": sorted(set(allowed))}
+
+
+def site_link(state):
+    """A private site's end of its tunnel to the lab (#1182): wg-lab in the tenant
+    VRF, one peer (the lab exit node), routes to the owner's lab and the jump
+    host. Only on a private site's node. A failure stays here, as in vpn()."""
+    if not private_site():
+        return {}
+    try:
+        if not shutil.which("wg"):
+            raise CommandFailure("wireguard-tools is not installed")
+        private = site_key()
+        peer = lab_peer(state)
+        dev = LAB_DEV
+        conf = VPN_KEYS / f"{dev}.conf"
+        if peer is None:
+            # The exit node has not reported yet: the key is ready, no link.
+            if (NET / dev).exists():
+                run("ip", "link", "del", dev)
+            conf.unlink(missing_ok=True)
+            return {}
+        if not (NET / dev).exists():
+            run("ip", "link", "add", dev, "type", "wireguard")
+        run("ip", "link", "set", dev, "master", "vrf_tenants", "mtu", str(VPN_MTU))
+        text = f"[Interface]\nPrivateKey = {private}\n\n[Peer]\nPublicKey = {peer['public_key']}\nEndpoint = {peer['endpoint']}\n"
+        text += f"AllowedIPs = {', '.join(peer['allowed'])}\nPersistentKeepalive = 25\n"
+        write(conf, text, 0o600)
+        run("wg", "syncconf", dev, conf)
+        run("ip", "link", "set", dev, "up")
+        for a in peer["allowed"]:
+            run("ip", "route", "replace", a, "dev", dev, "vrf", "vrf_tenants")
+        for r in json.loads(run("ip", "-j", "route", "show", "vrf", "vrf_tenants", "dev", dev) or "[]"):
+            dst = str(r.get("dst"))
+            if dst not in peer["allowed"] and dst + "/32" not in peer["allowed"]:
+                run("ip", "route", "del", dst, "dev", dev, "vrf", "vrf_tenants")
+        return {"linked": True}
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
 def vpn(state):
     """Bring each tenant's WireGuard interface to the desired peers; returns
     the public key and port of each, which the control plane hands to clients.
@@ -1745,6 +1829,7 @@ def replay():
         private_dhcp(state, serve=first_exit_node())
         tunnels = vpn(state)
         star = sites(state)
+        link = site_link(state)
         site6 = ipv6(state, site_ipv6())
     if "error" in tunnels:
         # Exit non-zero, so systemd tries again (Restart=on-failure).
@@ -1753,6 +1838,8 @@ def replay():
         raise RuntimeError("IPv6 replay failed: " + str(site6["error"]))
     if "error" in star:
         raise RuntimeError("private site replay failed: " + str(star["error"]))
+    if "error" in link:
+        raise RuntimeError("lab link replay failed: " + str(link["error"]))
     return {"replayed": True, **desired_info(), "vpn_tenants": sorted(tunnels)}
 
 
@@ -1984,6 +2071,7 @@ WantedBy=multi-user.target
             run("systemctl", "enable", "carrel-ports")
     tunnels = vpn(state)
     star = sites(state)
+    link = site_link(state)
     site6 = ipv6(state, v6)
     write(STATE / "vips.json", json.dumps(vip_targets(state)))
     if write("/etc/systemd/system/carrel-vip-probe.service", VIP_PROBE_UNIT):
@@ -2004,6 +2092,8 @@ WantedBy=multi-user.target
         out["vpn"] = tunnels
     if star:
         out["sites"] = star
+    if link:
+        out["lab_link"] = link
     if site6:
         out["ipv6"] = site6
     # Last, so a failure above never leaves the node reporting a revision it

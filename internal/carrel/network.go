@@ -560,6 +560,9 @@ func (e *Execution) Reconcile() D {
 		sentTo[st.Name] = true
 		if st.Name == home {
 			result = D{"node": reply}
+			// Before the private sites, which come after the lab ones,
+			// so a new hub key reaches them in this same pass.
+			e.recordSiteHub(reply)
 		}
 	}
 	homeOK := result != nil
