@@ -521,6 +521,19 @@ answers `503` and no private agent signs in. The certificate is for client use o
 node `s<id>-<node>` and carries the URI `urn:carrel:site:<id>:<node>`; nothing is copied from the
 agent's request.
 
+On the member's Proxmox host, `carrel-agent -pair` does the agent's side (#1149). It reads the token
+on stdin and takes `pairing_url`, `ca_sha256` and the node name as flags:
+
+```sh
+carrel-agent -pair https://140.113.60.184:8444 -ca-sha256 <ca_sha256> -node pve < token
+```
+
+It makes a key in `/etc/carrel/private-site.key`, trusts the listener by the pin alone and redeems
+the token. It sends the same token and key again every 30 seconds until an admin approves the site,
+then writes the certificate, the pinned CA, the token (for renewal) and `/etc/carrel/agent.json`.
+It never replaces a lab node's `agent.json`. Interrupted, it can be run again with the same token.
+The agent then renews its certificate by sending its redeem again.
+
 The pairing listener asks for a client certificate but does not require one. On every agent
 request it checks that the certificate chains to the private site CA, that the site is active and
 holds that node, that the agent claims as that node, and that the certificate's key is the one the

@@ -1,0 +1,202 @@
+package main
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"math/big"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/NYCU-WinLab/carrel/internal/carrel"
+)
+
+// pemFile writes 1 PEM block.
+func pemFile(t *testing.T, dir, name, kind string, der []byte) string {
+	t.Helper()
+	return writeFile(t, dir, name, string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})))
+}
+
+// testCAFiles makes a CA and writes it and its key: the paths and the CA.
+func testCAFiles(t *testing.T, dir, name string) (string, string, *x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, _ := x509.ParseCertificate(der)
+	keyDER, _ := x509.MarshalPKCS8PrivateKey(key)
+	return pemFile(t, dir, name+".pem", "CERTIFICATE", der), pemFile(t, dir, name+".key", "PRIVATE KEY", keyDER), ca, key
+}
+
+// pairingControl is a control plane with pairing and a private site CA on,
+// serving its pairing listener over TLS.
+func pairingControl(t *testing.T) (*carrel.Platform, *httptest.Server) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := carrel.OpenStore(filepath.Join(dir, "carrel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.DB.Close() })
+	store.Register("user:alice", "alice")
+	caFile, _, ca, caKey := testCAFiles(t, dir, "pairing-ca")
+	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(-time.Hour),
+		NotAfter: time.Now().Add(24 * time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafKeyDER, _ := x509.MarshalPKCS8PrivateKey(leafKey)
+	privCert, privKey, _, _ := testCAFiles(t, dir, "private-ca")
+	cfg := carrel.Config{PairingListen: "127.0.0.1:8444", PairingURL: "https://127.0.0.1:8444",
+		PairingCertFile: pemFile(t, dir, "pair.pem", "CERTIFICATE", leafDER), PairingKeyFile: pemFile(t, dir, "pair.key", "PRIVATE KEY", leafKeyDER),
+		PairingCAFile: caFile, PrivateSiteCACertFile: privCert, PrivateSiteCAKeyFile: privKey, SiteMarksFile: filepath.Join(dir, "site-marks.json")}
+	p := carrel.NewPlatform(store, sshOnly{}, cfg)
+	p.PairingListening()
+	tlsConfig, err := p.PairingTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(p.PairingHandler())
+	server.TLS = tlsConfig
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return p, server
+}
+
+func member(name string, admin bool) carrel.D {
+	return carrel.D{"sub": name, "username": name, "admin": admin, "projects": []string{}}
+}
+
+// An agent pairs with only the token, URL and pin site_pair shows: it waits
+// while the site is pending, writes agent.json once approved, signs in with
+// its certificate and renews it by sending its redeem again.
+func TestPairWaitsForApprovalAndSignsIn(t *testing.T) {
+	pairPoll = 20 * time.Millisecond
+	p, server := pairingControl(t)
+	minted := p.Execute(context.Background(), "site_pair", carrel.D{}, member("alice", false))
+	token, pin := minted["token"].(string), minted["ca_sha256"].(string)
+	if token == "" || pin == "" {
+		t.Fatalf("site_pair: %v", minted)
+	}
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "agent.json")
+	done := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	go func() {
+		done <- pair(ctx, pairing{Config: conf, URL: server.URL, Pin: pin, Node: "pve", Token: token})
+	}()
+	// The admin approves once the request is filed.
+	var approved carrel.D
+	for approved == nil && ctx.Err() == nil {
+		all := p.Execute(context.Background(), "request_list_all", carrel.D{}, member("root", true))
+		raw, _ := json.Marshal(all["requests"])
+		var list []carrel.D
+		_ = json.Unmarshal(raw, &list)
+		for _, r := range list {
+			if r["kind"] == "private_site" && r["status"] == "pending" {
+				approved = p.Execute(context.Background(), "request_approve", carrel.D{"id": r["id"]}, member("root", true))
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if approved["ok"] != true {
+		t.Fatalf("approve: %v", approved)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	node := approved["site"].(carrel.D)["node"].(string)
+	info, err := os.Stat(conf)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("agent.json: %v %v", info, err)
+	}
+	a, err := load(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.cfg.Node != node || a.cert.Load() == nil || a.cert.Load().Leaf.Subject.CommonName != node || a.token != "" {
+		t.Fatalf("config %+v", a.cfg)
+	}
+	claim := func() int {
+		body := `{"protocol":"v1","session":"s","seq":1,"held":[],"drain":true}`
+		res, err := a.client.Post(a.cfg.Control+"/sites/v1/agent/claim?node="+node, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if code := claim(); code != 200 {
+		t.Fatalf("sign in: %d", code)
+	}
+	before := a.cert.Load().Leaf.SerialNumber
+	if err := a.renewPrivate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a.cert.Load().Leaf.SerialNumber.Cmp(before) == 0 {
+		t.Fatal("renewal kept the old certificate")
+	}
+	if code := claim(); code != 200 {
+		t.Fatalf("sign in after renewal: %d", code)
+	}
+	// Run again on a paired host, -pair finishes at once with the same key.
+	if err := pair(ctx, pairing{Config: conf, URL: server.URL, Pin: pin, Node: "pve", Token: token}); err != nil {
+		t.Fatalf("pair again: %v", err)
+	}
+}
+
+// A listener the pin does not match is refused at once, and nothing is
+// written but the key.
+func TestPairRefusesAnotherListener(t *testing.T) {
+	_, server := pairingControl(t)
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "agent.json")
+	err := pair(context.Background(), pairing{Config: conf, URL: server.URL, Pin: strings.Repeat("ab", 32), Node: "pve", Token: "cpt_x"})
+	if !errors.Is(err, errPin) {
+		t.Fatalf("wrong pin: %v", err)
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatal("agent.json was written")
+	}
+}
+
+// -pair never replaces a lab node's configuration.
+func TestPairKeepsALabConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	conf := writeFile(t, dir, "agent.json", `{"control":"https://10.200.0.3:8443","node":"pve1"}`)
+	err := pair(context.Background(), pairing{Config: conf, URL: "https://127.0.0.1:1", Pin: strings.Repeat("ab", 32), Node: "pve", Token: "cpt_x"})
+	if err == nil || !strings.Contains(err.Error(), "not a private site") {
+		t.Fatalf("lab config: %v", err)
+	}
+}
+
+// A refused token stops -pair with the listener's message.
+func TestPairStopsOnARefusedToken(t *testing.T) {
+	p, server := pairingControl(t)
+	pin := p.Execute(context.Background(), "site_pair", carrel.D{}, member("alice", false))["ca_sha256"].(string)
+	err := pair(context.Background(), pairing{Config: filepath.Join(t.TempDir(), "agent.json"), URL: server.URL, Pin: pin, Node: "pve", Token: "cpt_unknown"})
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("refused token: %v", err)
+	}
+}

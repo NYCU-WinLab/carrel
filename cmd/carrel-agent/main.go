@@ -54,6 +54,11 @@ type config struct {
 	LabRootFile     string `json:"lab_root_file"`
 	// PluginDir holds the plugins' unix sockets (#660).
 	PluginDir string `json:"plugin_dir"`
+	// A private site's agent (#1149) renews its certificate by sending its
+	// redeem again: the pairing token and the Proxmox node name it paired
+	// with. Node is then the carrel node name, s<id>-<node>.
+	PairingTokenFile string `json:"pairing_token_file,omitempty"`
+	PairingNode      string `json:"pairing_node,omitempty"`
 }
 
 const (
@@ -145,7 +150,10 @@ func load(path string) (*agent, error) {
 	if err != nil && (c.CertFile == "" || !errors.Is(err, os.ErrNotExist)) {
 		return nil, fmt.Errorf("token_file: %w", err)
 	}
-	if c.CertFile != "" && (c.KeyFile == "" || c.CertificateName == "" || c.CAURL == "" || c.LabRootFile == "") {
+	if c.PairingTokenFile != "" && (c.CertFile == "" || c.KeyFile == "" || c.PairingNode == "") {
+		return nil, errors.New("pairing_token_file needs cert_file, key_file and pairing_node")
+	}
+	if c.CertFile != "" && c.PairingTokenFile == "" && (c.KeyFile == "" || c.CertificateName == "" || c.CAURL == "" || c.LabRootFile == "") {
 		return nil, errors.New("cert_file needs key_file, certificate_name, ca_url and lab_root_file")
 	}
 	trust := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
@@ -506,6 +514,9 @@ func sleep(ctx context.Context, d time.Duration) {
 func main() {
 	path := flag.String("config", "/etc/carrel/agent.json", "Agent configuration")
 	enrol := flag.Bool("enroll", false, "Read a one-time step-ca token on stdin, make a key and get the agent's certificate")
+	pairURL := flag.String("pair", "", "Pair this host as your private site: the pairing_url site_pair showed; the token is read on stdin")
+	pairPin := flag.String("ca-sha256", "", "With -pair: the ca_sha256 site_pair showed")
+	pairNode := flag.String("node", "", "With -pair: this Proxmox node's name")
 	check := flag.String("check-plugin", "", "Check that the plugin of this name answers Describe and Probe, then exit (used by configure-nodes.py)")
 	checkVersion := flag.String("plugin-version", "", "With -check-plugin: the version the plugin must report")
 	checkDir := flag.String("plugin-dir", defaultPluginDir, "With -check-plugin: the directory of the plugin sockets")
@@ -514,6 +525,19 @@ func main() {
 	if *check != "" {
 		if err := waitPlugin(context.Background(), *checkDir, *check, *checkVersion, checkDeadline); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *pairURL != "" {
+		token, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+		if err == nil {
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			err = pair(ctx, pairing{Config: *path, URL: *pairURL, Pin: *pairPin, Node: *pairNode, Token: strings.TrimSpace(string(token))})
+			stop()
+		}
+		if err != nil {
+			slog.Error("pair_failed", "error", err)
 			os.Exit(1)
 		}
 		return
