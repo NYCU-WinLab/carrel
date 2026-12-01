@@ -19,6 +19,9 @@ func (e *Execution) NetworkAction(tool string, a, t D) D {
 		if grants := e.publicSpecialPorts(n); len(grants) > 0 {
 			r["special_ports"] = grants
 		}
+		if own := e.publicOwnEntries(n); len(own) > 0 {
+			r["own_address_ports"] = own
+		}
 		return r
 	case "peer_list":
 		return D{"peers": e.PublicGrants("peers", n)}
@@ -187,6 +190,10 @@ func (e *Execution) nicResult(m D, nics []D, dry bool, t D) D {
 }
 
 func (e *Execution) portOpen(a, t D) D {
+	if a["address"] != nil {
+		// The owner's own address: recorded only (#1102).
+		return e.ownEntryOpen(a, t)
+	}
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	vmid, ip, vip := e.publishTarget(t, a, true)
 	// public_port asks for a special port the tenant was granted.
@@ -240,6 +247,9 @@ func (e *Execution) portOpen(a, t D) D {
 }
 
 func (e *Execution) portClose(a, t D) D {
+	if out, ok := e.ownEntryClose(a, t); ok {
+		return out
+	}
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	var closing portGrant
 	ok := false

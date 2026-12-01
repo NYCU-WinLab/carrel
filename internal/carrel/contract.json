@@ -1419,7 +1419,7 @@
     },
     {
       "name": "port_open",
-      "description": "Publish a guest TCP/UDP port and return its public endpoint. HTTPS websites should use domain_add or deployment publications. With vip, every machine that may hold the virtual address admits the port. With public_port, the special port the tenant was granted is used instead.",
+      "description": "Publish a guest TCP/UDP port and return its public endpoint. HTTPS websites should use domain_add or deployment publications. With vip, every machine that may hold the virtual address admits the port. With public_port, the special port the tenant was granted is used instead. A machine on your private site takes a lab port only after port_request; with address, you record a port your own router forwards instead, and port_list shows it under own_address_ports.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1444,6 +1444,12 @@
             "minimum": 1,
             "maximum": 65535,
             "description": "A special port the tenant was granted (port_request) instead of one assigned from the tenant's block."
+          },
+          "address": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 253,
+            "description": "Your own public IP or host name, for a machine on your private site whose port your router forwards: carrel records the entry (with public_port, the port your router opens) and changes nothing. The lab's addresses and names are refused."
           },
           "vip": {
             "type": "string",

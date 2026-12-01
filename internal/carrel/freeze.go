@@ -32,7 +32,7 @@ func backupStore(volid any) string {
 
 // forgetMachine removes everything of a machine that hangs off its VMID.
 func (tx *Execution) forgetMachine(n int, m D) {
-	for _, kind := range []string{"ports", "domains", "snapshots", "guest_reports", "cloud_init", pluginObjectRows} {
+	for _, kind := range []string{"ports", ownEntryKind, "domains", "snapshots", "guest_reports", "cloud_init", pluginObjectRows} {
 		for _, o := range tx.S.Objects(kind, n) {
 			// A plugin object that holds the delete outlives its machine,
 			// as when the sweep drops a VM that vanished: its record stays.

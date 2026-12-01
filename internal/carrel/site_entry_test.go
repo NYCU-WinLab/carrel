@@ -198,3 +198,54 @@ func failCode(f func()) (code any) {
 	f()
 	return ""
 }
+
+func TestAnOwnAddressIsOnlyRecorded(t *testing.T) {
+	p, app, _, alice := entryFixture(t)
+	ctx, member := context.Background(), person("alice", false)
+	p.Config.PublicAddress = "140.113.60.184"
+	open := D{"machine": "home", "port": 22, "proto": "tcp", "public_port": 2222, "address": "8.8.4.4"}
+	before := p.Store.Desired()
+	out := app.Call(ctx, "port_open", open, member)
+	port := opPort(out)
+	if port["id"] != "own-10190-2222-tcp" || port["endpoint"] != "8.8.4.4:2222" || port["own_address"] != true {
+		t.Fatal("record:", string(encoded(out)))
+	}
+	// Nothing for any node, and no lab quota.
+	if string(encoded(p.Store.Desired()["ports"])) != string(encoded(before["ports"])) || num(obj(obj(p.execution(ctx).Quota(p.Store.TenantN(alice), ""))["used"])["public_ports"]) != 0 {
+		t.Fatal("the record reached the lab state or the quota")
+	}
+	list := app.Call(ctx, "port_list", D{}, member)
+	if len(arr(list["own_address_ports"])) != 1 || len(arr(list["ports"])) != 0 {
+		t.Fatal("list:", string(encoded(list)))
+	}
+	for _, bad := range []D{
+		{"address": "140.113.60.184"},              // the lab's address
+		{"address": "10.0.0.1"},                    // private
+		{"address": "home.winlab.tw"},              // the lab's zone
+		{"address": "nope_name"},                   // no host name
+		{"machine": "lab", "address": "8.8.4.4"},   // a lab machine
+		{"address": "8.8.4.4", "public_port": nil}, // which port the router opens
+	} {
+		if out := app.Call(ctx, "port_open", merge(open, bad), member); failure(out)["code"] != "invalid" {
+			t.Fatal(bad, string(encoded(out)))
+		}
+	}
+	if out := app.Call(ctx, "port_open", merge(open, D{"address": "8.8.8.8"}), member); failure(out)["code"] != "conflict" {
+		t.Fatal("another address on the same port:", string(encoded(out)))
+	}
+	if out := app.Call(ctx, "port_open", merge(open, D{"address": "Home.Example.org.", "public_port": 2223}), member); opPort(out)["endpoint"] != "home.example.org:2223" {
+		t.Fatal("a host name of the owner's:", string(encoded(out)))
+	}
+	if out := app.Call(ctx, "port_close", D{"id": "own-10190-2222-tcp"}, member); failure(out)["code"] != nil {
+		t.Fatal("close:", string(encoded(out)))
+	}
+	if len(p.execution(ctx).ownEntries(alice)) != 1 {
+		t.Fatal("close removed another record, or none")
+	}
+	// The machine's records leave with it.
+	home := p.Store.Get("machines", "10190")
+	p.execution(ctx).Transaction(func(tx *Execution) { tx.forgetMachine(alice, home) })
+	if len(p.execution(ctx).ownEntries(alice)) != 0 {
+		t.Fatal("a record outlived its machine")
+	}
+}

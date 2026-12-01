@@ -86,7 +86,10 @@ func operationSummary(op D) D {
 		result["snapshot"] = pick(obj(snapshot), "name", "state", "disk_gb")
 		delete(result, "snapshot_storage")
 	}
-	if port, ok := result["port"]; ok {
+	if port, ok := result["port"]; ok && boolean(obj(port)["own_address"]) {
+		// A record of the owner's own address (#1102): its endpoint is theirs.
+		result["port"] = pick(obj(port), "id", "machine", "address", "public_port", "port", "proto", "endpoint", "state", "verification", "own_address")
+	} else if ok {
 		pub := grantSummary("ports", obj(port))
 		if op["tool"] == "port_open" {
 			pub["endpoint"] = fmt.Sprintf("%s:%d", publicHost, integer(pub["public_port"]))

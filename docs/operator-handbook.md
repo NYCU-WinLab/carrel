@@ -340,6 +340,13 @@ over the tunnel from its own address, `10.200.0.2`, which is what the guest sees
 lets the gateway reach the private pool over TCP, and `carrel_site` admits only the approved
 address and port. The site's tunnel carries `10.200.0.2/32` only while it has such a name.
 
+The owner may instead open a machine on their own address, at their own router. carrel only
+records that: `port_open` with `address` (the owner's public IP or host name), `public_port` (the
+port the router opens), `machine`, `port` and `proto` stores a row that `port_list` shows under
+`own_address_ports`. No node, no gateway and no quota sees it. The lab's addresses, private and
+reserved addresses, and names in the zones carrel manages are refused. `port_close` with the
+row's `own-` ID removes it, and deleting the machine removes it too.
+
 A live test on a real NAT'd Proxmox host stays in #570.
 
 ## Upgrade and rollback
