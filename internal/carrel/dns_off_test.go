@@ -319,3 +319,29 @@ func TestHalfConfiguredProviderSendsNothing(t *testing.T) {
 		}
 	}
 }
+
+// A deployment with an HTTPS name, resumed from its saved checkpoint after
+// the provider was turned off, stops before it provisions a machine: the
+// checkpoint skips DeploymentPlan, which refused it the first time (#1001).
+func TestResumedDeploymentStopsWithoutDNSProvider(t *testing.T) {
+	p, hits := dnsOffFixture(t)
+	b := p.Backend.(*fakeBackend)
+	m := seedMachine(p, "web", 1001)
+	m["state"], m["operation_id"] = "queued", "op1"
+	p.Store.Put("machines", 1001, 1, m)
+	p.Store.Put("domains", "d1", 1, domainRecord{ID: "d1", TenantN: 1, VMID: 1001, Sub: "app", Slug: "alice", Name: "app.alice.winlab.tw", TargetPort: 8080, State: "queued", OperationID: "op1"}.D())
+	e := p.execution(context.Background())
+	e.Op = D{"id": "op1", "tool": "deployment_apply", "tenant_n": 1, "state": "running", "deployment": D{"machines": []any{1001}, "grants": D{"domains": []any{"d1"}}}}
+	p.Store.Put("operations", "op1", 1, e.Op)
+	before := b.count("create")
+	err := attempt(func() { e.DeploymentApply(p.Store.TenantN(1), D{}, D{"sub": "alice"}) })
+	if failure := obj(failureResult(err)["error"]); failure["code"] != "unsupported" || failure["feature"] != "site_names" {
+		t.Fatalf("resumed: %v", err)
+	}
+	if b.count("create") != before || hits.Load() != 0 {
+		t.Fatalf("provisioned %d, %d provider calls", b.count("create")-before, hits.Load())
+	}
+	if got := p.Store.Get("machines", "1001"); got["state"] != "queued" {
+		t.Fatalf("machine state %v", got["state"])
+	}
+}
