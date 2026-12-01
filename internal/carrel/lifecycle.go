@@ -35,6 +35,19 @@ func (e *Execution) freeSlot(t D) int {
 	}
 	return slot
 }
+
+// machineAddress is the address of tenant n's host on site st: 10.200.N.host
+// on a lab site, 10.O.N.host on a private site (PLAN 8.4).
+func machineAddress(st site, n, host int) string {
+	if st.Kind == siteKindPrivate {
+		if p := privateTenantPrefix(st.Prefix, n); p != "" {
+			return strings.TrimSuffix(p, "0/24") + strconv.Itoa(host)
+		}
+		fail("backend_unavailable", "The private site has no address pool", D{"site": st.Name, "recovery": "contact_administrator"})
+	}
+	return fmt.Sprintf("10.200.%d.%d", n, host)
+}
+
 func (e *Execution) AllocateMachine(t, spec D) (D, portGrant) {
 	n := integer(t["n"])
 	slot := e.freeSlot(t)
@@ -43,9 +56,12 @@ func (e *Execution) AllocateMachine(t, spec D) (D, portGrant) {
 	if e.Op != nil {
 		op = e.Op["id"]
 	}
-	m := merge(spec, D{"vmid": vmid, "tenant_n": n, "ip": fmt.Sprintf("10.200.%d.%d", n, 10+slot), "host": 10 + slot, "mac": fmt.Sprintf("02:ca:%02x:%02x:00:01", n, slot), "state": "provisioning", "created_at": time.Now().Unix(), "allocation_id": randomID(), "nics": []D{}, "operation_id": op})
+	at := e.P.siteOfNode(str(spec["node"]))
+	m := merge(spec, D{"vmid": vmid, "tenant_n": n, "ip": machineAddress(at, n, 10+slot), "host": 10 + slot, "mac": fmt.Sprintf("02:ca:%02x:%02x:00:01", n, slot), "state": "provisioning", "created_at": time.Now().Unix(), "allocation_id": randomID(), "nics": []D{}, "operation_id": op})
 	e.Put("machines", vmid, n, m)
-	if m["public_ssh"] == false {
+	// A private site has no public entry yet (#1102): its machines get no
+	// SSH port on the lab's address.
+	if m["public_ssh"] == false || at.Kind == siteKindPrivate {
 		return m, portGrant{}
 	}
 	port := e.AllocatePort(t)
