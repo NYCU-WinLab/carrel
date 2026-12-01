@@ -89,7 +89,10 @@ After=network-online.target carrel-tenant-host.service
 Wants=network-online.target
 StartLimitIntervalSec=0
 [Service]
-ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file={RESOLVER_CONF}
+# Inside the tenant VRF: from outside it, dnsmasq cannot bind the guests'
+# gateway addresses (10.O.N.1), which live only in the VRF. Until the SDN
+# makes vrf_tenants, the start fails and is retried.
+ExecStart=/usr/bin/ip vrf exec vrf_tenants /usr/sbin/dnsmasq --keep-in-foreground --conf-file={RESOLVER_CONF}
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3

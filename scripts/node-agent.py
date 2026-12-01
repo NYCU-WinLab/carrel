@@ -1156,6 +1156,7 @@ def site_apply(state):
     run("nft", "-f", SITE_NFT)
     dev = SITE_DEV
     if not peers:
+        site_main_routes(set())
         if (NET / dev).exists():
             run("ip", "link", "del", dev)
         (VPN_KEYS / f"{dev}.conf").unlink(missing_ok=True)
@@ -1182,7 +1183,25 @@ def site_apply(state):
     for r in json.loads(run("ip", "-j", "route", "show", "vrf", "vrf_tenants", "dev", dev) or "[]"):
         if r.get("dst") not in wanted:
             run("ip", "route", "del", str(r.get("dst")), "dev", dev, "vrf", "vrf_tenants")
+    site_main_routes(wanted)
     return {"public_key": run("wg", "pubkey", input=private), "port": SITE_PORT}
+
+
+SITE_PROTO = 97  # the main-table routes site_main_routes owns
+
+
+def site_main_routes(wanted):
+    """The main table's way into the VRF for each site /24, as PVE's SDN
+    makes for the lab /24s: the jump host (on vmbr98, in the main table)
+    reaches a private machine only through it. Only routes with this
+    protocol number are ever removed."""
+    if not (NET / "xvrf_tenants").exists():
+        return
+    for prefix in sorted(wanted):
+        run("ip", "route", "replace", prefix, "via", "10.255.255.2", "dev", "xvrf_tenants", "proto", str(SITE_PROTO))
+    for r in json.loads(run("ip", "-j", "route", "show", "proto", str(SITE_PROTO)) or "[]"):
+        if r.get("dst") not in wanted:
+            run("ip", "route", "del", str(r.get("dst")), "proto", str(SITE_PROTO))
 
 
 LAB_DEV = "wg-lab"
@@ -2109,6 +2128,20 @@ def reconcile(state, first=True, revision=None):
         "iifname { " + ", ".join('"' + i + '"' for i in interfaces) + " } ct zone set 1" if interfaces else ""
     )
     v6_zone = f'\n  iifname "{V6_DEV}" ct zone set 1' if v6 and public_ingress() else ""
+    # On a private site the node itself answers its guests inside the VRF
+    # (the relay on 8080, the resolver, the SSH probe). Its packets leave by
+    # the output hook, which the prerouting rules never see: without the
+    # same zone, a guest's reply or the node's SYN-ACK misses the entry the
+    # other way made, and the guest's firewall drops it as new.
+    own_zone = (
+        '\n chain output { type filter hook output priority -300; policy accept;\n  oifname "vrf_tenants" ct zone set 1\n }'
+        if private_site()
+        else ""
+    )
+    # The site tunnels (wg-sites on the exit node, wg-lab on a site) carry
+    # routed tenant traffic like the VPN's wg-t*: their replies must meet the
+    # entries in zone 1, or the jump host's SSH to a private machine dies as
+    # invalid (staging run, #568).
     tracking = f"""add table bridge carrel_conntrack
 flush table bridge carrel_conntrack
 table bridge carrel_conntrack {{
@@ -2121,8 +2154,9 @@ flush table inet carrel_conntrack
 table inet carrel_conntrack {{
  chain prerouting {{ type filter hook prerouting priority -300; policy accept;
   iifname {{ "xvrfp_tenants", "vrf_tenants", "vrfbr_tenants" }} ct zone set 1
-  iifname "wg-t*" ct zone set 1{v6_zone}
- }}
+  iifname "wg-t*" ct zone set 1
+  iifname {{ "{SITE_DEV}", "{LAB_DEV}" }} ct zone set 1{v6_zone}
+ }}{own_zone}
 }}
 """
     write("/etc/carrel/conntrack.nft", tracking)

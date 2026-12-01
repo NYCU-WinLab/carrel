@@ -44,3 +44,16 @@ func TestRevokingAPrivateSiteKeepsItsRecords(t *testing.T) {
 		t.Fatal(again)
 	}
 }
+
+// A private machine is placed: carrel starts with one, on an active site or
+// a revoked one (staging run, #568: it refused to start).
+func TestAPrivateMachineIsNotUnplaced(t *testing.T) {
+	e, st, _, _ := privateStateFixture(t)
+	if got := UnplacedMachines(e.S, e.P.Config); len(got) != 0 {
+		t.Fatal("unplaced", got)
+	}
+	must(e.S.PairedSiteState(st.ID, siteRevoked))
+	if got := UnplacedMachines(e.S, e.P.Config); len(got) != 0 {
+		t.Fatal("unplaced after a revoke", got)
+	}
+}

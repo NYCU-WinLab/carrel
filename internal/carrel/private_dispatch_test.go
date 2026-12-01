@@ -137,3 +137,33 @@ func TestAStoredNodeAnswersUnderItsOwnName(t *testing.T) {
 		t.Fatal("another node's name passed")
 	}
 }
+
+// machine_get probes a private machine through its own node: the public
+// view it reports on has no node (staging run, #568).
+func TestMachineGetProbesAPrivateMachineAtItsNode(t *testing.T) {
+	p, b := fixture(t)
+	ctx := context.Background()
+	alice := int(num(find(p.Store.Tenants(), func(t D) bool { return t["slug"] == "alice" })["n"]))
+	id, err := p.Store.PairedSiteAdd(siteKindPrivate, alice, "alice", privatePrefix(1), []NodeConfig{{Name: "pve1"}})
+	must(err)
+	must(p.Store.PairedSiteState(id, siteActive))
+	st := p.privateSites(siteActive)[0]
+	m := merge(seedMachine(p, "home", 10190), D{"tenant_n": alice, "node": st.first().Name, "ip": "10.1.1.90", "host": 90})
+	p.Store.Put("machines", 10190, alice, m)
+	p.Hub.Claim(ctx, st.first().Name, "s", 1, nil, 0)
+	p.sshProbe = nil // the real probe, not the fixture's
+	var probed []string
+	b.call = func(r D, target string) (any, error) {
+		switch r["op"] {
+		case "probe_ssh":
+			probed = append(probed, target)
+			return D{"open": true}, nil
+		}
+		return D{"status": "running"}, nil
+	}
+	out := NewApp(p, nil).Call(ctx, "machine_get", D{"machine": "home"}, person("alice", false))
+	got := dicts(out["machines"])
+	if len(probed) != 1 || probed[0] != st.first().Target || len(got) != 1 || got[0]["ssh_ready"] != true {
+		t.Fatal("probed at", probed, string(encoded(out)))
+	}
+}

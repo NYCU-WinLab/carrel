@@ -25,6 +25,15 @@ func UnplacedMachines(s *Store, c Config) []string {
 	for _, n := range c.Nodes {
 		names[n.Name] = true
 	}
+	// A paired site's nodes live in the database, not the configuration: its
+	// machines are placed, in any state of the site, a revoked one included,
+	// whose machine records stay (#1103). Without this a single private
+	// machine stopped carrel from starting.
+	for _, v := range s.pairedSites() {
+		for _, n := range v.Nodes {
+			names[pairedNodeName(v.ID, n.Name)] = true
+		}
+	}
 	out := []string{}
 	for _, m := range s.Objects("machines") {
 		if !names[str(m["node"])] {

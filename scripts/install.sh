@@ -188,6 +188,9 @@ if [[ -n $private && -n $agent_archive ]]; then
 		run install -m 755 "$unpacked/scripts/$program" "$lib/$program"
 	done
 	run sh -c "printf '{\"version\": \"%s\"}\n' '$release' > $lib/release.json"
+	# node-agent reads the PVE API with the reader token. On a lab site
+	# deploy-go.py makes it; a private site has no deploy, so it is made here.
+	run python3 "$unpacked/scripts/configure-reader.py"
 	# Not started until carrel-agent -pair has written its configuration.
 	run sh -c "cat > /etc/systemd/system/carrel-agent.service" <<'UNIT'
 [Unit]

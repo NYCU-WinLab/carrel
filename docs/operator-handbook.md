@@ -272,6 +272,15 @@ A member's own Proxmox host behind their NAT becomes a private site (PLAN 8.4). 
 CT 101 or public address, takes nothing over SSH from the lab, and reaches the lab over 1
 WireGuard tunnel. Install it from a release archive, not a checkout:
 
+Before the steps, the host needs what any carrel node needs:
+
+- Proxmox VE installed, with a bridge (such as `vmbr0`) on its uplink. The site file's
+  `underlay_interface` names that bridge.
+- A ZFS pool or an LVM thin pool for guests: `install.sh` refuses a directory storage.
+- The CT templates the lab's `templates.json` names, downloaded to `local`, such as
+  `pveam download local debian-13-standard_13.6-1_amd64.tar.zst`. Without them a container
+  create fails with `storage_unavailable`.
+
 1. Write a site file with `"private": true`. It lists `nodes`, `underlay_interface` and `storage`,
    and must not set `exit_nodes`, `public`, `public_entries` or `ipv6`. `uplink_interface` names
    the interface the site's traffic leaves by; without it, the interface of the default route.

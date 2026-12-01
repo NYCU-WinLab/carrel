@@ -103,3 +103,27 @@ def test_a_node_without_public_ingress_does_nothing(star, monkeypatch):
     monkeypatch.setattr(module, "public_ingress", lambda: False)
     assert module.sites(STATE) == {}
     assert calls == [] and files == {}
+
+
+def test_the_main_table_reaches_each_site_through_the_vrf(star):
+    # The jump host sits in the main table: without these routes its SSH to a
+    # private machine left by the default route (staging run, #568).
+    module, calls, _, routes, net = star
+    (net / "xvrf_tenants").mkdir()
+    routes.append({"dst": "10.9.9.0/24"})  # a site that left
+    module.sites(STATE)
+    order = [" ".join(map(str, c)) for c in calls]
+    for prefix in ("10.1.3.0/24", "10.2.4.0/24"):
+        assert f"ip route replace {prefix} via 10.255.255.2 dev xvrf_tenants proto 97" in order
+    assert "ip route del 10.9.9.0/24 proto 97" in order
+    # With no site left, they go too.
+    calls.clear()
+    routes[:] = [{"dst": "10.1.3.0/24"}]
+    module.sites({})
+    assert "ip route del 10.1.3.0/24 proto 97" in [" ".join(map(str, c)) for c in calls]
+
+
+def test_a_node_without_the_cross_vrf_pair_adds_no_main_route(star):
+    module, calls, *_ = star
+    module.sites(STATE)
+    assert not any("xvrf_tenants" in " ".join(map(str, c)) for c in calls)

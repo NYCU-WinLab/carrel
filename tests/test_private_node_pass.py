@@ -102,6 +102,14 @@ def test_a_private_node_runs_a_whole_reconcile(tmp_path, monkeypatch):
     assert any("wg-lab" in t for t in text)
     # The site's first node serves its private networks' DHCP.
     assert serves == [True]
+    # The node's own packets into the VRF share the guests' conntrack zone:
+    # the relay's SYN-ACK and the SSH probe's SYN are not new to the guest.
+    tracking = (tmp_path / "etc/carrel/conntrack.nft").read_text()
+    assert (
+        'chain output { type filter hook output priority -300; policy accept;\n  oifname "vrf_tenants" ct zone set 1'
+        in tracking
+    )
+    assert 'iifname { "wg-sites", "wg-lab" } ct zone set 1' in tracking
 
 
 def test_a_private_node_replays_at_boot(tmp_path, monkeypatch):

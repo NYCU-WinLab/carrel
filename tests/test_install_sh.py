@@ -127,7 +127,12 @@ def archive(tmp_path, tag="v0.26.0"):
     import tarfile
 
     top = tmp_path / f"carrel-{tag}-linux-amd64"
-    for rel in ("dist/carrel-agent", "scripts/node-agent.py", "scripts/guest-report.py"):
+    for rel in (
+        "dist/carrel-agent",
+        "scripts/node-agent.py",
+        "scripts/guest-report.py",
+        "scripts/configure-reader.py",
+    ):
         (top / rel).parent.mkdir(parents=True, exist_ok=True)
         (top / rel).write_text("#!/bin/sh\n")
     path = tmp_path / f"{top.name}.tar.gz"
@@ -159,6 +164,8 @@ def test_a_private_site_installs_the_agent_from_the_archive(tmp_path):
     assert "0.26.0" in text and "v0.26.0" not in text
     assert "+ systemctl enable carrel-agent.service" in lines
     assert "wg genkey > /etc/carrel/wg/site.key" in text
+    # node-agent needs the reader token; no deploy makes it on a private site.
+    assert any(l.startswith("+ python3 ") and l.endswith("/scripts/configure-reader.py") for l in lines)
     # Nothing over SSH, and the agent waits for its pairing.
     assert not any(l.split()[1] in ("ssh", "scp") for l in lines)
     assert "carrel-agent -pair" in r.stdout

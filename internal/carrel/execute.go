@@ -257,7 +257,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			if tool == "machine_get" {
 				status := obj(e.Call(D{"op": "status", "machine": m}))
 				observePower(pub, status)
-				e.ObserveSSH(pub)
+				e.observeSSH(pub, m)
 			}
 			out = append(out, pub)
 		}

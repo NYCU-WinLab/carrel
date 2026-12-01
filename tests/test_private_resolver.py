@@ -57,3 +57,10 @@ def test_a_lab_node_writes_no_names(agent):
 @pytest.mark.skipif(not shutil.which("dnsmasq"), reason="dnsmasq is not installed")
 def test_dnsmasq_accepts_the_resolver_config():
     subprocess.run(["dnsmasq", "--test", f"--conf-file={GOLDEN / 'private-resolver.conf'}"], check=True)
+
+
+def test_the_resolver_runs_inside_the_tenant_vrf():
+    # Outside the VRF it cannot bind the guests' gateway addresses (staging run, #568).
+    mod = load("install-network.py")
+    start = next(l for l in mod.RESOLVER_UNIT.splitlines() if l.startswith("ExecStart="))
+    assert start.startswith("ExecStart=/usr/bin/ip vrf exec vrf_tenants /usr/sbin/dnsmasq ")
