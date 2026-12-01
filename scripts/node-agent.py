@@ -366,8 +366,25 @@ def guest_firewall(m, state, config):
     # restricted machine's private NICs stay unfiltered (issue #75).
     machine(m)
     n = m["tenant_n"]
+    base = tenant_base()
+    gateway = f"{base}.{n}.1"
     v6 = site_ipv6()
     address6 = machine_ipv6(m, v6)
+    # A lab guest resolves at CT 101 and reports to the control plane; a
+    # private site's guest does both at its gateway, the node (#1185).
+    infra = (
+        [
+            "OUT ACCEPT -dest 10.200.0.2 -p udp -dport 53",
+            "OUT ACCEPT -dest 10.200.0.2 -p tcp -dport 53",
+            "OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080",
+        ]
+        if base == "10.200"
+        else [
+            f"OUT ACCEPT -dest {gateway} -p udp -dport 53",
+            f"OUT ACCEPT -dest {gateway} -p tcp -dport 53",
+            f"OUT ACCEPT -dest {gateway} -p tcp -dport 8080",
+        ]
+    )
     rules = [
         "[OPTIONS]",
         "enable: 1",
@@ -403,9 +420,7 @@ def guest_firewall(m, state, config):
         # Path MTU discovery for the guest's own sends. proxmox-firewall's
         # allow-icmp chain accepts this today; the rule keeps it if that changes.
         "IN ACCEPT -p icmp -icmp-type fragmentation-needed",
-        "OUT ACCEPT -dest 10.200.0.2 -p udp -dport 53",
-        "OUT ACCEPT -dest 10.200.0.2 -p tcp -dport 53",
-        "OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080",
+        *infra,
     ]
     for peer in state["peers"]:
         # Peering is a grant by the destination owner, scoped to one port.
@@ -420,13 +435,16 @@ def guest_firewall(m, state, config):
         if dst == m["ip"]:
             rules.append(f"IN ACCEPT -source {src} -p {proto} -dport {port}")
     rules += [
-        f"OUT DROP -dest 10.200.{n}.1",
-        f"OUT ACCEPT -dest 10.200.{n}.0/24",
+        f"OUT DROP -dest {gateway}",
+        f"OUT ACCEPT -dest {base}.{n}.0/24",
     ]
     if m.get("network_access", "tenant") == "tenant":
-        rules.append(f"IN ACCEPT -source 10.200.{n}.0/24")
+        rules.append(f"IN ACCEPT -source {base}.{n}.0/24")
         # The tenant's VPN clients count as its network (PLAN 6.11).
         rules.append(f"IN ACCEPT -source 10.201.{n}.0/24")
+        if base != "10.200":
+            # The owner's lab machines, over the site's tunnel (PLAN 8.4).
+            rules.append(f"IN ACCEPT -source 10.200.{n}.0/24")
     if address6:
         # Rules without an address apply to IPv6 too; these are the IPv6 twins
         # of the tenant and private-range rules (PLAN 6.13).
@@ -509,6 +527,9 @@ def guest_firewall(m, state, config):
     for port in [integer(p, 1, 65535) for p in m.get("service_ports") or []] or [22]:
         rules.append(f"IN ACCEPT -source 10.200.0.3 -p tcp -dport {port}")
         rules.append(f"IN ACCEPT -source 10.200.0.4 -p tcp -dport {port}")
+        if base != "10.200":
+            # A private site's node probes its guests from their gateway (#1099).
+            rules.append(f"IN ACCEPT -source {gateway} -p tcp -dport {port}")
     return "\n".join(rules) + "\n"
 
 
@@ -624,7 +645,7 @@ def machine(m):
     label(m["name"])
     if m["kind"] not in ("vm", "ct"):
         raise ValueError("invalid machine kind")
-    expected = f"10.200.{n}.{m['host']}"
+    expected = f"{tenant_base()}.{n}.{m['host']}"
     if m["ip"] != expected:
         raise ValueError("address does not match tenant")
     if not re.fullmatch(r"02:ca:[0-9a-f:]{11}", m["mac"]):
@@ -1162,6 +1183,34 @@ SITE_OWN_PUB = VPN_KEYS / "site.pub"
 
 def private_site():
     return SITE.exists() and site().get("private") is True
+
+
+SITE_PREFIX = STATE / "site-prefix"
+
+
+def checked_site_prefix(prefix):
+    """A private site's 10.O.0.0/16 (PLAN 8.4): O from 1 to 99, never 10."""
+    net = ipaddress.IPv4Network(str(prefix))
+    o = net.network_address.packed[1]
+    if net.prefixlen != 16 or net.network_address.packed[0] != 10 or not 1 <= o <= 99 or o == 10:
+        raise ValueError("invalid private site prefix")
+    return f"10.{o}"
+
+
+def tenant_base():
+    """The first 2 octets of the tenant networks on this node: 10.200 in the
+    lab, 10.O on a private site, whose prefix the control plane sends (#1185)."""
+    if not private_site():
+        return "10.200"
+    if not SITE_PREFIX.exists():
+        raise ValueError("this private site has no prefix yet: it is set at its first reconciliation")
+    return checked_site_prefix(SITE_PREFIX.read_text().strip())
+
+
+def nameserver(n):
+    """The guests' resolver: the lab's CT 101, or a private site's gateway (#1115)."""
+    base = tenant_base()
+    return "10.200.0.2" if base == "10.200" else f"{base}.{n}.1"
 
 
 def site_key():
@@ -1862,7 +1911,12 @@ def reconcile(state, first=True, revision=None):
     # From here on, node files change. Until desired.json is saved, a boot
     # replay would bring back older state, so it stays out (see replay).
     write(PENDING, "")
+    if private_site():
+        # Before anything uses tenant_base(); a lab state has no prefix.
+        checked_site_prefix(state["site_prefix"])
+        write(SITE_PREFIX, str(state["site_prefix"]) + "\n")
     pool_adopt()
+    base = tenant_base()
     for t in state["tenants"]:
         n, vnet = tenant_config(t)
         if ensure(
@@ -1874,9 +1928,9 @@ def reconcile(state, first=True, revision=None):
             api(
                 "create",
                 f"/cluster/sdn/vnets/{vnet}/subnets",
-                subnet=f"10.200.{n}.0/24",
+                subnet=f"{base}.{n}.0/24",
                 type="subnet",
-                gateway=f"10.200.{n}.1",
+                gateway=f"{base}.{n}.1",
                 snat=1,
             )
             changed.append(f"subnet-{n}")
@@ -2380,8 +2434,8 @@ def network_file(m):
     network_name = f"carrel-{m['vmid']}-network.json"
     primary = {
         "match": {"macaddress": m["mac"]}, "addresses": [m["ip"] + "/24"],
-        "routes": [{"to": "0.0.0.0/0", "via": f"10.200.{m['tenant_n']}.1"}],
-        "nameservers": {"addresses": ["10.200.0.2"]}, "mtu": guest_mtu(m),
+        "routes": [{"to": "0.0.0.0/0", "via": f"{tenant_base()}.{m['tenant_n']}.1"}],
+        "nameservers": {"addresses": [nameserver(m["tenant_n"])]}, "mtu": guest_mtu(m),
     }
     v6 = site_ipv6()
     address6 = machine_ipv6(m, v6)
@@ -2769,7 +2823,7 @@ def import_network(req):
         raise ValueError("machine is not on this node")
     n = m["tenant_n"]
     cfg = owned(m)
-    gateway = f"10.200.{n}.1"
+    gateway = f"{tenant_base()}.{n}.1"
     # The new cloud-init drive would apply the old config's sshkeys and
     # cipassword on first boot: keys that are not the owner's leave the
     # cloud-init configuration (PLAN 10.6). ciuser stays, so cloud-init does
@@ -2784,7 +2838,7 @@ def import_network(req):
         cpu = [] if m.get("nested_virt") else ["--cpu", "x86-64-v3"]
         vendor = ["--cicustom", vendor_data(m)] if cfg.get("cicustom") else []
         run("qm", "set", vmid, "--net0", f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
-            "--ipconfig0", f"ip={m['ip']}/24,gw={gateway}", "--nameserver", "10.200.0.2",
+            "--ipconfig0", f"ip={m['ip']}/24,gw={gateway}", "--nameserver", nameserver(n),
             "--ciupgrade", "0", *cpu, *vendor,
             *cloud_init_drive(cfg), *drop)
     else:
@@ -2793,7 +2847,7 @@ def import_network(req):
         name = found.group(1) if found else "eth0"
         run("pct", "set", vmid, "--net0",
             f"name={name},bridge=t{n:03d},firewall=1,hwaddr={m['mac']},mtu={guest_mtu(m)},ip={m['ip']}/24,gw={gateway},type=veth",
-            "--nameserver", "10.200.0.2", *drop)
+            "--nameserver", nameserver(n), *drop)
     first_firewall(m)
     return {"state": "done"}
 
@@ -3281,9 +3335,9 @@ def create(m):
             "--net0",
             f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
             "--ipconfig0",
-            f"ip={m['ip']}/24,gw=10.200.{n}.1",
+            f"ip={m['ip']}/24,gw={tenant_base()}.{n}.1",
             "--nameserver",
-            "10.200.0.2",
+            nameserver(n),
             "--cicustom",
             cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development")),
             *([] if m.get("service_ports") else ["--ciuser", "user", "--sshkeys", keyfile]),
@@ -3322,9 +3376,9 @@ def create(m):
                 "--rootfs",
                 f"{storage_id()}:{m['disk_gb']}",
                 "--net0",
-                net + f",name=eth0,ip={m['ip']}/24,gw=10.200.{n}.1,type=veth" + ct_ipv6(m),
+                net + f",name=eth0,ip={m['ip']}/24,gw={tenant_base()}.{n}.1,type=veth" + ct_ipv6(m),
                 "--nameserver",
-                "10.200.0.2",
+                nameserver(n),
                 "--ssh-public-keys",
                 keyfile,
                 "--tags",
