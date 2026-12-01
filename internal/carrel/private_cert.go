@@ -183,9 +183,9 @@ func approvedRequest(s *Store, digest, keySHA256 string) D {
 	return nil
 }
 
-// privateSiteOf is the stored private site with this id, in any state.
-func privateSiteOf(s *Store, id int) (site, bool) {
-	for _, v := range s.pairedSites() {
+// privateSiteOf is the private site with this id among rows, in any state.
+func privateSiteOf(rows []site, id int) (site, bool) {
+	for _, v := range rows {
 		if v.ID == id && v.Kind == siteKindPrivate {
 			return v, true
 		}
@@ -206,7 +206,9 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 		return nil, 0
 	}
 	id := integer(r["site_id"])
-	v, ok := privateSiteOf(p.Store, id)
+	// The rows, not the cache: approval reloads the cache only after it
+	// commits, and a fetch in between must not read the site as missing.
+	v, ok := privateSiteOf(p.Store.queryPairedSites(), id)
 	if !ok || v.State != siteActive || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
 		return pairingRefused, 403
 	}
@@ -245,7 +247,7 @@ func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, n
 	if !ok || pairedNodeName(id, raw) != node {
 		return time.Time{}, false
 	}
-	v, ok := privateSiteOf(p.Store, id)
+	v, ok := privateSiteOf(p.Store.pairedSites(), id)
 	if !ok || v.State != siteActive || len(v.Nodes) != 1 || v.Nodes[0].Name != raw {
 		return time.Time{}, false
 	}
