@@ -1,7 +1,6 @@
 package carrel
 
 import (
-	"log/slog"
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
@@ -10,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"

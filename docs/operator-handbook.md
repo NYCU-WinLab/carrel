@@ -266,12 +266,16 @@ To restore the control plane (rehearsed on staging, #571):
    `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
    Create `/var/lib/carrel/restore-in-progress`: the installer then accepts operations the archive
    caught midway, which only the restored service can finish, and removes the file once healthy.
+   If the install fails, delete the file by hand before any later upgrade.
 4. A node that lost its own files takes `nodes/<name>/{node.json,templates.json,site.json}` back
    under `/etc/carrel`, mode 0644 root, before the service starts: a node without its `site.json`
    fails every reconcile.
 5. If the site has private sites, keep the private site CA (`files/etc/carrel/private-site-ca/`)
    aside for now. The restored database shows a site revoked after the archive as active, and
    with the CA its nodes would sign in again. Without it they get `403 Invalid agent token`.
+   The deploy makes a new CA in its place, which step 7 replaces. Keeping the old CA aside does not
+   stop the owner of such a site from redeeming a new certificate: until step 7, keep the pairing
+   listener's port closed at the exit node.
    An archive from before #571 has no `files/`; its private sites must pair again.
 6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
    at the archive's date); a newer one migrates the database. It starts the service on the
