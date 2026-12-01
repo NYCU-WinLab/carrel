@@ -258,10 +258,10 @@ func (e *Execution) machinePublicIP(m D) D {
 }
 
 // desiredPublicIPs is the bindings the exit node applies.
-func desiredPublicIPs(s *Store) []any {
+func desiredPublicIPs(s *Store, tenant ...int) []any {
 	out := []any{}
 	for _, b := range rowsOf[publicIP](s, "public_ips") {
-		if b.VMID != 0 && b.State != "deleting" {
+		if b.VMID != 0 && b.State != "deleting" && (len(tenant) == 0 || b.TenantN == tenant[0]) {
 			out = append(out, D{"address": b.Address, "tenant_n": b.TenantN, "vmid": b.VMID, "ports": b.Ports})
 		}
 	}

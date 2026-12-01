@@ -338,9 +338,13 @@ func (s *Store) OAuthPop(kind, id string) D {
 func (s *Store) PurgeOAuth() {
 	s.Exec("DELETE FROM oauth WHERE expires!=0 AND expires<=?", time.Now().Unix())
 }
-func (s *Store) Desired() D {
+
+// Desired is the desired state: every tenant's rows, or with a tenant only
+// that tenant's (a private site's owner, #1119). Tenants stays the full list;
+// the caller scopes it.
+func (s *Store) Desired(tenant ...int) D {
 	state := D{"tenants": s.Tenants()}
-	ms := s.Objects("machines")
+	ms := s.Objects("machines", tenant...)
 	deleting, addresses := map[int]bool{}, map[string]bool{}
 	for _, m := range ms {
 		if m["state"] == "deleting" {
@@ -349,20 +353,20 @@ func (s *Store) Desired() D {
 		}
 	}
 	for _, k := range []string{"machines", "networks", "ports", "peers", "domains"} {
-		state[k] = filter(s.Objects(k), func(o D) bool {
+		state[k] = filter(s.Objects(k, tenant...), func(o D) bool {
 			return o["state"] != "deleting" && !deleting[integer(o["vmid"])] && !addresses[str(o["target"])] && !addresses[strings.TrimSuffix(str(o["source"]), "/32")]
 		})
 	}
 	// Sent only when a tenant has one, so requests without any stay as they were.
-	if vips := filter(s.Objects("vips"), func(o D) bool { return o["state"] != "deleting" }); len(vips) > 0 {
+	if vips := filter(s.Objects("vips", tenant...), func(o D) bool { return o["state"] != "deleting" }); len(vips) > 0 {
 		state["vips"] = vips
 	}
 	// And public address bindings (issue #91).
-	if bound := desiredPublicIPs(s); len(bound) > 0 {
+	if bound := desiredPublicIPs(s, tenant...); len(bound) > 0 {
 		state["public_ips"] = bound
 	}
 	// The same for VPN clients; an expired one is gone before its record.
-	if clients := filter(s.Objects("vpn_clients"), vpnClientLive); len(clients) > 0 {
+	if clients := filter(s.Objects("vpn_clients", tenant...), vpnClientLive); len(clients) > 0 {
 		state["vpn_clients"] = clients
 	}
 	return state

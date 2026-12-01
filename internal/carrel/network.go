@@ -471,11 +471,6 @@ func (e *Execution) Reconcile() D {
 		// The fetch network and its container's firewall (PLAN 7.8).
 		state["fetch"] = true
 	}
-	request := D{"op": "reconcile", "state": without(state, "certificates", "domain_grants", "delegated_names")}
-	// The node stores the state with this revision and replays its own part
-	// at boot (#603); inventory reports it back.
-	revision := digest(string(encoded(request["state"])))
-	request["revision"] = revision
 	sites := []site{}
 	for _, st := range e.P.Sites() {
 		if len(st.Nodes) > 0 {
@@ -489,10 +484,19 @@ func (e *Execution) Reconcile() D {
 		nodes = append(nodes, st.refs()...)
 	}
 	home := e.P.home().Name
-	// Recorded before sending: a node whose reconcile fails keeps an older
-	// revision and shows as lagging.
-	for _, n := range nodes {
-		e.P.desired.Store(n.Name, revision)
+	// Each site gets its own state (#1119): a lab site the lab state, a
+	// private site its owner's rows only. The node stores the state with its
+	// revision and replays its own part at boot (#603); inventory reports it
+	// back. Recorded before sending: a node whose reconcile fails keeps an
+	// older revision and shows as lagging.
+	requests := map[string]D{}
+	for _, st := range sites {
+		request := D{"op": "reconcile", "state": without(e.siteState(state, st), "certificates", "domain_grants", "delegated_names")}
+		request["revision"] = digest(string(encoded(request["state"])))
+		requests[st.Name] = request
+		for _, n := range st.refs() {
+			e.P.desired.Store(n.Name, str(request["revision"]))
+		}
 	}
 	// Each site keeps its own sent state, and its first node applies SDN
 	// there (#1118). A site whose first node fails gets nothing more this
@@ -510,6 +514,7 @@ func (e *Execution) Reconcile() D {
 		// failed send leaves it at the previous one, and both stay accepted
 		// (#806). previous holds until a reply acknowledges a revision.
 		key := e.P.reconcileKey(st)
+		request, revision := requests[st.Name], str(requests[st.Name]["revision"])
 		sent := obj(e.S.SiteGet("reconcile", key))
 		if str(sent["revision"]) != revision {
 			previous, pending := sent["previous"]
@@ -549,9 +554,13 @@ func (e *Execution) Reconcile() D {
 	}
 	// Followers only of the sites whose first node took this state.
 	var rest []nodeRef
+	restRequest := []D{}
 	for _, st := range sites {
 		if sentTo[st.Name] {
-			rest = append(rest, st.refs()[1:]...)
+			for _, n := range st.refs()[1:] {
+				rest = append(rest, n)
+				restRequest = append(restRequest, requests[st.Name])
+			}
 		}
 	}
 	if len(nodes) > 1 {
@@ -564,7 +573,7 @@ func (e *Execution) Reconcile() D {
 			go func() {
 				defer wg.Done()
 				// Not first: the site's first node already applied this pass's SDN.
-				failures[i] = attempt(func() { results[i] = e.Call(merge(request, D{"first": false}), n.Target) })
+				failures[i] = attempt(func() { results[i] = e.Call(merge(restRequest[i], D{"first": false}), n.Target) })
 			}()
 		}
 		wg.Wait()
