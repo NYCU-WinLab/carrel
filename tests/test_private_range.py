@@ -128,7 +128,23 @@ def test_a_private_machine_takes_its_lab_port_from_the_entry_address_only(agent)
     # #1102: the exit node SNATs public flows to 10.200.0.5.
     from test_ipv6_off_golden import machine
 
-    state = {"peers": [], "domains": [], "vips": [], "ports": [{"tenant_n": 17, "vmid": 11710, "ip": "10.7.17.11", "port": 22, "proto": "tcp", "public_port": 20170}]}
-    rules = agent.guest_firewall(machine(ip="10.7.17.11"), state, {"protected_addresses": [], "public_entries": []}).splitlines()
+    state = {
+        "peers": [],
+        "domains": [],
+        "vips": [],
+        "ports": [
+            {
+                "tenant_n": 17,
+                "vmid": 11710,
+                "ip": "10.7.17.11",
+                "port": 22,
+                "proto": "tcp",
+                "public_port": 20170,
+            }
+        ],
+    }
+    rules = agent.guest_firewall(
+        machine(ip="10.7.17.11"), state, {"protected_addresses": [], "public_entries": []}
+    ).splitlines()
     assert "IN ACCEPT -source 10.200.0.5 -p tcp -dport 22" in rules
     assert "IN ACCEPT -p tcp -dport 22" not in rules

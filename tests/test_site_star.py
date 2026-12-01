@@ -129,7 +129,16 @@ def test_a_node_without_the_cross_vrf_pair_adds_no_main_route(star):
     assert not any("xvrf_tenants" in " ".join(map(str, c)) for c in calls)
 
 
-ENTRY = {"id": "3-20030-tcp", "tenant_n": 3, "vmid": 10310, "ip": "10.1.3.10", "port": 22, "proto": "tcp", "public_port": 20030, "site_entry": True}
+ENTRY = {
+    "id": "3-20030-tcp",
+    "tenant_n": 3,
+    "vmid": 10310,
+    "ip": "10.1.3.10",
+    "port": 22,
+    "proto": "tcp",
+    "public_port": 20030,
+    "site_entry": True,
+}
 
 
 def test_an_approved_lab_port_enters_the_site_from_the_entry_address(star):
@@ -142,7 +151,10 @@ def test_an_approved_lab_port_enters_the_site_from_the_entry_address(star):
     module.sites({**STATE, "ports": [ENTRY]})
     rules = files["/etc/carrel/sites.nft"]
     assert 'oifname "wg-sites" ip saddr 10.200.0.5 ip daddr 10.1.3.10 tcp dport 22 accept' in rules
-    assert 'iifname "wg-sites" ip saddr 10.1.3.10 tcp sport 22 ip daddr 10.200.0.5 ct direction reply accept' in rules
+    assert (
+        'iifname "wg-sites" ip saddr 10.1.3.10 tcp sport 22 ip daddr 10.200.0.5 ct direction reply accept'
+        in rules
+    )
     # The other site gets nothing new.
     assert "10.2.4" not in "".join(r for r in rules.splitlines() if "10.200.0.5" in r)
 
