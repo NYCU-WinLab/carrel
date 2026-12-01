@@ -2434,7 +2434,7 @@
     },
     {
       "name": "domain_request",
-      "description": "Request a special domain outside your own *.<tenant>.winlab.tw subtree, such as video.winlab.tw (kind exact) or *.lab.winlab.tw (kind wildcard), or _minecraft._tcp.mc.winlab.tw (kind srv), with a reason. The name must be in a zone carrel manages and that is open to the tenant: winlab.tw, or a zone an admin added with zone_add. An admin approves it; the approved name becomes a grant of the tenant, shown by domain_list, and domain_add with name publishes it. A grant without domains is released after 30 days. Names under another tenant, platform names and names that overlap another grant are refused. Reusing an idempotency_key with the same request returns that request.",
+      "description": "Request a special domain outside your own *.<tenant>.winlab.tw subtree, such as video.winlab.tw (kind exact) or *.lab.winlab.tw (kind wildcard), or _minecraft._tcp.mc.winlab.tw (kind srv), with a reason. The name must be in a zone carrel manages and that is open to the tenant: winlab.tw, or a zone an admin added with zone_add. An admin approves it; the approved name becomes a grant of the tenant, shown by domain_list, and domain_add with name publishes it. A grant without domains is released after 30 days. Names under another tenant, platform names and names that overlap another grant are refused. Reusing an idempotency_key with the same request returns that request. A machine on your private site takes a lab name only this way: an exact name with machine and target_port; once approved, domain_add with that name, machine and target_port publishes it, and the machine sees the gateway's address 10.200.0.2, not the client's.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2454,6 +2454,18 @@
             ],
             "default": "exact",
             "description": "exact: the name itself. wildcard: *.<base>, every name one label under base. delegated: *.<base> in a zone open to this tenant alone; the gateway obtains a certificate for each name one or two labels under base when it is first asked for, at most 20 new names a week, once the route's target answers GET /.well-known/carrel/ask?domain=<name> with 200. srv: _service._tcp.<name> or _service._udp.<name>, an SRV record that names a public port of the tenant."
+          },
+          "machine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "A machine on your private site the exact name leads to, through the lab's gateway (with target_port). Without it, the name serves your lab machines."
+          },
+          "target_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "The machine's port the gateway proxies to; with machine."
           },
           "reason": {
             "type": "string",
@@ -2480,7 +2492,15 @@
           "name",
           "reason"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "dependentRequired": {
+          "machine": [
+            "target_port"
+          ],
+          "target_port": [
+            "machine"
+          ]
+        }
       },
       "annotations": {
         "readOnlyHint": false,

@@ -406,6 +406,9 @@ UNDERLAY
   # The jump host to private sites' machines over their tunnel (PLAN 8.4, #1102): SSH only,
   # as in its own firewall; the 10/8 drop below took it on staging.
   iifname "vmbr98" ip saddr 10.200.0.4 ip daddr { 10.1.0.0/16, 10.2.0.0/15, 10.4.0.0/14, 10.8.0.0/15, 10.11.0.0/16, 10.12.0.0/14, 10.16.0.0/12, 10.32.0.0/11, 10.64.0.0/11, 10.96.0.0/14 } tcp dport 22 accept
+  # The gateway to the targets of the names an admin approved for private sites' machines (#1102):
+  # TCP only; carrel_site on the tunnel admits the approved address and port alone.
+  iifname "vmbr98" ip saddr 10.200.0.2 ip daddr { 10.1.0.0/16, 10.2.0.0/15, 10.4.0.0/14, 10.8.0.0/15, 10.11.0.0/16, 10.12.0.0/14, 10.16.0.0/12, 10.32.0.0/11, 10.64.0.0/11, 10.96.0.0/14 } meta l4proto tcp accept
 PEER_SSH
   iifname "vmbr98" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop
   iifname "vmbr98" tcp dport 25 drop

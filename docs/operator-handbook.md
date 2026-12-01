@@ -331,6 +331,15 @@ The guest sees `10.200.0.5`, not the client. `carrel_site` admits into the site 
 to the approved address and port. A site that is revoked, or that has no tunnel key yet, keeps its
 grants, but the exit node gets none of them.
 
+A lab name works the same way. The member files `domain_request` with an exact name, `machine` and
+`target_port`. The grant names that machine (its allocation, so a later machine with the same VMID
+does not inherit it) and that port, and serves no other target. It is never transferred. After
+the approval, `domain_add` with that name, machine and port publishes it. A `sub` name under the
+tenant's own zone stays refused for a private site's machine. The gateway proxies to the machine
+over the tunnel from its own address, `10.200.0.2`, which is what the guest sees. `carrel_infra`
+lets the gateway reach the private pool over TCP, and `carrel_site` admits only the approved
+address and port. The site's tunnel carries `10.200.0.2/32` only while it has such a name.
+
 A live test on a real NAT'd Proxmox host stays in #570.
 
 ## Upgrade and rollback

@@ -1117,12 +1117,13 @@ def site_nft(sites):
     site, its owner's lab (both ways, network_access "tenant"), the jump
     host's SSH and its DNAT targets; into the site, SSH from the jump host.
 
-    Into the site also go the lab ports an admin approved for its machines
-    ("entries", #1102), from SITE_ENTRY only.
+    Into the site also go the lab ports and names an admin approved for its
+    machines ("entries", #1102): a port from SITE_ENTRY, a name from the
+    gateway.
 
     sites: [{"octet": O (1-99), "tenant_n": owner's serial, "network_access":
     "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}],
-    "entries": [{"ip", "proto", "port"}]}]. Pure: no I/O."""
+    "entries": [{"ip", "proto", "port", "source"}]}]. Pure: no I/O."""
     ingress, egress, seen = [], [], set()
     dev = SITE_DEV
     lab_range = ipaddress.IPv4Network("10.200.0.0/16")
@@ -1156,16 +1157,20 @@ def site_nft(sites):
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
             egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} ct direction reply accept')
         for t in site.get("entries", []):
-            # A lab port an admin approved for a machine of the site (#1102):
-            # the exit node gave the flow SITE_ENTRY as its source.
+            # A lab port or name an admin approved for a machine of the site
+            # (#1102): the exit node gave a port's flow SITE_ENTRY as its
+            # source; the gateway proxies a name's from its own address.
+            source = t.get("source", SITE_ENTRY)
+            if source not in (SITE_ENTRY, SITE_GATEWAY):
+                raise ValueError("invalid entry source")
             ip = ipaddress.IPv4Address(t["ip"])
             if ip not in ipaddress.IPv4Network(own) or not 10 <= ip.packed[3] <= 109:
                 raise ValueError("a site's entry target is a machine of that site only")
             if t["proto"] not in ("tcp", "udp"):
                 raise ValueError("invalid entry protocol")
             port = integer(t["port"], 1, 65535)
-            egress.append(f'oifname "{dev}" ip saddr {SITE_ENTRY} ip daddr {ip} {t["proto"]} dport {port} accept')
-            ingress.append(f'iifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {SITE_ENTRY} ct direction reply accept')
+            egress.append(f'oifname "{dev}" ip saddr {source} ip daddr {ip} {t["proto"]} dport {port} accept')
+            ingress.append(f'iifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {source} ct direction reply accept')
     return f"""add table inet carrel_site
 flush table inet carrel_site
 table inet carrel_site {{
@@ -1186,22 +1191,31 @@ table inet carrel_site {{
 # The source the exit node gives a public flow to a private site (#1102),
 # whose guests answer by their owner's uplink otherwise. No host holds it.
 SITE_ENTRY = "10.200.0.5"
+SITE_GATEWAY = "10.200.0.2"  # the platform HTTPS gateway (CT 101)
 
 
 def site_entries(state, peers):
-    """The approved lab ports into each private site, by its /24: the
-    state's port grants marked site_entry whose address is in a site that
-    has a peer here. Another one is refused, failing the reconcile."""
+    """The approved lab entries into each private site, by its /24: the
+    state's port grants marked site_entry, from SITE_ENTRY, and its domains
+    marked site_entry, from the gateway (#1102), whose address is a machine
+    of its tenant in a site that has a peer here. Another one is refused,
+    failing the reconcile."""
     out = {}
     nets = [ipaddress.IPv4Network(prefix) for _, _, prefix in peers]
-    for g in state.get("ports", []):
-        if not g.get("site_entry"):
-            continue
+
+    def add(g, source, proto, port):
         ip = ipaddress.IPv4Address(g["ip"])
         net = next((n for n in nets if ip in n), None)
-        if net is None:
-            raise ValueError("a site entry outside every private site")
-        out.setdefault(str(net), []).append({"ip": str(ip), "proto": g["proto"], "port": integer(g["port"], 1, 65535)})
+        if net is None or net.network_address.packed[2] != integer(g["tenant_n"], 1, 254):
+            raise ValueError("a site entry outside its tenant's private site")
+        out.setdefault(str(net), []).append({"ip": str(ip), "proto": proto, "port": integer(port, 1, 65535), "source": source})
+
+    for g in state.get("ports", []):
+        if g.get("site_entry"):
+            add(g, SITE_ENTRY, g["proto"], g["port"])
+    for d in state.get("domains", []):
+        if d.get("site_entry"):
+            add(d, SITE_GATEWAY, "tcp", d["target_port"])
     return out
 
 
@@ -1365,7 +1379,7 @@ def lab_peer(state):
         net = ipaddress.IPv4Network(str(a))
         # The lab's tenant /24s and the jump host only: never the infra range or the site's own.
         if not net.subnet_of(ipaddress.IPv4Network("10.200.0.0/16")) or (net.prefixlen < 24) or (
-            net.network_address.packed[2] == 0 and str(net) not in ("10.200.0.4/32", f"{SITE_ENTRY}/32")
+            net.network_address.packed[2] == 0 and str(net) not in ("10.200.0.4/32", f"{SITE_ENTRY}/32", f"{SITE_GATEWAY}/32")
         ):
             raise ValueError("a lab address outside the tenant lab and the jump host")
         allowed.append(str(net))

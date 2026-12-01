@@ -95,10 +95,14 @@ func (e *Execution) labPeer(st site) D {
 		return nil
 	}
 	allowed := []string{fmt.Sprintf("10.200.%d.0/24", st.Owner), siteJumpAddress + "/32"}
-	if e.siteHasEntry(st) {
-		// Public flows to the site's machines come from it (#1102). Only
-		// then: a site agent older than that refuses the address.
+	// Public flows to the site's machines come from these (#1102). Only
+	// then: a site agent older than that refuses the addresses.
+	port, name := e.siteEntries(st)
+	if port {
 		allowed = append(allowed, siteEntryAddress+"/32")
+	}
+	if name {
+		allowed = append(allowed, siteGatewayAddress+"/32")
 	}
 	return D{"public_key": str(hub["public_key"]), "endpoint": fmt.Sprintf("%s:%d", address, sitePort), "allowed_ips": allowed}
 }

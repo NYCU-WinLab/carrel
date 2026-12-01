@@ -126,3 +126,9 @@ def test_the_entry_address_is_a_lab_address_the_site_takes(link):
     assert "10.200.0.5/32" in peer["allowed"]
     with pytest.raises(ValueError):
         module.lab_peer({"lab_peer": {**PEER, "allowed_ips": [*PEER["allowed_ips"], "10.200.0.6/32"]}})
+
+
+def test_the_gateway_address_is_a_lab_address_the_site_takes(link):
+    module = link[0]
+    peer = module.lab_peer({"lab_peer": {**PEER, "allowed_ips": [*PEER["allowed_ips"], "10.200.0.2/32"]}})
+    assert "10.200.0.2/32" in peer["allowed"]

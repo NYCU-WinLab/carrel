@@ -440,7 +440,7 @@ func (e *Execution) Reconcile() D {
 		state["site_peers"] = peers
 	}
 	state["ports"] = e.labPorts(dicts(state["ports"]))
-	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S))
+	domains := e.labDomains(withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S)))
 	for _, d := range domains {
 		if d["state"] == "configuring" {
 			d["state"] = "ready"

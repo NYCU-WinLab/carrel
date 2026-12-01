@@ -242,7 +242,8 @@ func (e *Execution) domainTarget(a, t D) (vmid int, vip vipRecord, service strin
 	if a["target_port"] == nil {
 		fail("invalid", "target_port is required with machine or vip", D{"recovery": "revise_request"})
 	}
-	vmid, _, vip = e.publishTarget(t, a)
+	// A private site's machine is checked against its grant (domainName).
+	vmid, _, vip = e.publishTarget(t, a, true)
 	return vmid, vip, ""
 }
 
@@ -256,11 +257,13 @@ func (e *Execution) domainName(a, t D, vmid int, vip vipRecord, service string) 
 	// under one of its grants (PLAN 6.10).
 	name = str(a["sub"]) + "." + str(t["slug"]) + "." + specialZone
 	if a["name"] == nil {
+		e.checkNameGrant(domainGrant{}, vmid, integer(a["target_port"]), false)
 		e.requireSiteNames()
 		return name, ""
 	}
 	name = strings.ToLower(strings.TrimSuffix(str(a["name"]), "."))
 	g := e.grantCovering(n, name)
+	e.checkNameGrant(g, vmid, integer(a["target_port"]), true)
 	// A grant in the site's zone outlives a provider that was turned off.
 	if g.zone() == specialZone {
 		e.requireSiteNames()

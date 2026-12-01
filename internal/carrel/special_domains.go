@@ -31,16 +31,21 @@ const maxPendingDomainRequests = 3
 
 // domainGrant is one approved special name.
 type domainGrant struct {
-	Adopt       bool    `json:"adopt,omitempty"`
-	GrantedAt   int64   `json:"granted_at"`
-	ID          string  `json:"id"`
-	IssuedAt    int64   `json:"issued_at,omitempty"`
-	Kind        string  `json:"kind"`
-	Name        string  `json:"name"`
-	Proxied     bool    `json:"proxied,omitempty"`
-	RequestID   string  `json:"request_id"`
+	Adopt     bool   `json:"adopt,omitempty"`
+	GrantedAt int64  `json:"granted_at"`
+	ID        string `json:"id"`
+	IssuedAt  int64  `json:"issued_at,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Proxied   bool   `json:"proxied,omitempty"`
+	RequestID string `json:"request_id"`
+	// Target is the allocation of the private site's machine the name is
+	// approved for, with TargetPort and VMID (#1102); empty, any target.
+	Target      string  `json:"target,omitempty"`
+	TargetPort  int     `json:"target_port,omitempty"`
 	TenantN     int     `json:"tenant_n"`
 	UnusedSince float64 `json:"unused_since,omitempty"`
+	VMID        int     `json:"vmid,omitempty"`
 	Zone        string  `json:"zone,omitempty"`
 }
 
@@ -331,12 +336,21 @@ func (e *Execution) checkGrantOverlap(t D, kind, name, ignore, ignoreGrant, zone
 var domainRequestKind = requestKind{
 	name: "domain", noun: "domain", quotaAfter: true,
 	fingerprint: func(a D) D {
-		return D{"kind": str(fallback(a, "kind", "exact")), "name": requestedName(a), "reason": a["reason"]}
+		f := D{"kind": str(fallback(a, "kind", "exact")), "name": requestedName(a), "reason": a["reason"]}
+		if a["machine"] != nil || a["target_port"] != nil {
+			// A private site's target (#1102); absent, the old fingerprint holds.
+			f["machine"], f["target_port"] = a["machine"], integer(a["target_port"])
+		}
+		return f
 	},
 	check: func(e *Execution, a, t D) D {
 		kind, name := str(fallback(a, "kind", "exact")), requestedName(a)
+		var target D
+		if a["machine"] != nil || a["target_port"] != nil {
+			target = e.checkNameTarget(a, t, kind)
+		}
 		zone, existing := e.checkSpecialName(t, kind, name, "")
-		return D{"domain_kind": kind, "name": name, "zone": zone, "existing_record": existing}
+		return merge(target, D{"domain_kind": kind, "name": name, "zone": zone, "existing_record": existing})
 	},
 }
 
@@ -363,6 +377,14 @@ func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 	}
 	n := integer(t["n"])
 	g := domainGrant{ID: randomID()[:16], TenantN: n, Kind: str(r["domain_kind"]), Name: str(r["name"]), RequestID: str(r["id"]), Adopt: boolean(a["adopt"]), GrantedAt: time.Now().Unix(), UnusedSince: now()}
+	if r["vmid"] != nil && tool == "request_approve" {
+		// The machine may have gone, or another taken its VMID, since.
+		m := e.S.Get("machines", str(r["vmid"]))
+		if m == nil || str(m["allocation_id"]) != str(r["target"]) || e.P.siteOf(m).Kind != siteKindPrivate {
+			fail("conflict", "The machine this name was asked for is gone", D{"recovery": "revise_request"})
+		}
+		g.Target, g.VMID, g.TargetPort = str(r["target"]), integer(r["vmid"]), integer(r["target_port"])
+	}
 	if zone := str(r["zone"]); zone != specialZone {
 		g.Zone = zone
 	}
@@ -604,6 +626,9 @@ func (e *Execution) DomainTransfer(a, w D) D {
 	}
 	if !found {
 		fail("not_found", "No special domain grant has this name")
+	}
+	if g.Target != "" {
+		fail("conflict", "A name approved for a private site's machine stays with that machine", D{"recovery": "revise_request"})
 	}
 	n := integer(to["n"])
 	if g.TenantN == n {

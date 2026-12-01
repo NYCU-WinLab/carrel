@@ -179,6 +179,11 @@ func machineTarget(d D, machines map[int]D, vips map[string]D, frozen map[int]in
 		target = machines[integer(d["vmid"])]
 	}
 	owner := integer(d["tenant_n"])
+	if boolean(d["site_entry"]) {
+		// A private site's machine, live (#1102): the lab state has no
+		// such machine, so the control plane gives its address.
+		return owner, str(d["ip"])
+	}
 	if n, parked := frozen[integer(d["vmid"])]; target == nil && d["vip"] == nil && parked && n == owner {
 		// No address: the route answers 503 (forward).
 		return owner, ""

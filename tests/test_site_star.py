@@ -178,3 +178,30 @@ def test_a_bad_site_entry_is_refused(star, change):
     module, *_ = star
     with pytest.raises(ValueError):
         module.ports_nft({**STATE, "ports": [{**ENTRY, **change}]}, "140.113.60.184")
+
+
+NAME = {"id": "d1", "tenant_n": 3, "vmid": 10310, "ip": "10.1.3.10", "target_port": 8080, "site_entry": True}
+
+
+def test_an_approved_lab_name_enters_the_site_from_the_gateway(star):
+    # #1102: the gateway proxies to the machine from its own address.
+    module, _, files, _, _ = star
+    module.sites({**STATE, "domains": [NAME]})
+    rules = files["/etc/carrel/sites.nft"]
+    assert 'oifname "wg-sites" ip saddr 10.200.0.2 ip daddr 10.1.3.10 tcp dport 8080 accept' in rules
+    assert (
+        'iifname "wg-sites" ip saddr 10.1.3.10 tcp sport 8080 ip daddr 10.200.0.2 ct direction reply accept'
+        in rules
+    )
+    # Not from the port entry address, and no SNAT for a name.
+    assert "10.200.0.5" not in rules
+    assert "10.200.0.5" not in module.ports_nft({**STATE, "ports": [], "domains": [NAME]}, "140.113.60.184")
+
+
+@pytest.mark.parametrize(
+    "change", [{"ip": "10.1.4.10"}, {"ip": "10.5.3.10"}, {"tenant_n": 4}, {"ip": "10.1.3.1"}]
+)
+def test_a_bad_lab_name_entry_is_refused(star, change):
+    module, _, files, _, _ = star
+    assert "error" in module.sites({**STATE, "domains": [{**NAME, **change}]})
+    assert "/etc/carrel/sites.nft" not in files

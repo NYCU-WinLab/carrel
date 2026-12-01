@@ -109,3 +109,92 @@ func TestAnApprovalLeavesWithItsMachine(t *testing.T) {
 		t.Fatal("inherited the approval:", string(encoded(out)))
 	}
 }
+
+// nameFixture is entryFixture with a DNS provider for special domains.
+func nameFixture(t *testing.T) (*Platform, *App, site, int) {
+	p, app, st, alice := entryFixture(t)
+	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": "0123456789abcdef0123456789abcdef", "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
+	p.Config.CloudflareAPI = dns.serve(t).URL
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
+	p.certificatePrepare = func(D) D { return D{"state": "ready"} }
+	return p, app, st, alice
+}
+
+func TestAPrivateMachineTakesALabNameOnlyAfterApproval(t *testing.T) {
+	p, app, st, alice := nameFixture(t)
+	ctx, member, admin := context.Background(), person("alice", false), person("root", true)
+	add := D{"name": "home.winlab.tw", "machine": "home", "target_port": 8080}
+	if out := app.Call(ctx, "domain_add", D{"sub": "home", "machine": "home", "target_port": 8080}, member); failure(out)["code"] != "forbidden" {
+		t.Fatal("a sub name without approval:", string(encoded(out)))
+	}
+	// Only an exact name, and only for a private site's machine.
+	if out := app.Call(ctx, "domain_request", D{"name": "*.home.winlab.tw", "kind": "wildcard", "machine": "home", "target_port": 8080, "reason": "home pages"}, member); obj(out["error"])["code"] != "invalid" {
+		t.Fatal("a wildcard for a private target:", string(encoded(out)))
+	}
+	if out := app.Call(ctx, "domain_request", D{"name": "lab.winlab.tw", "machine": "lab", "target_port": 8080, "reason": "lab pages"}, member); obj(out["error"])["code"] != "invalid" {
+		t.Fatal("a target on a lab machine:", string(encoded(out)))
+	}
+	r := app.Call(ctx, "domain_request", D{"name": "home.winlab.tw", "machine": "home", "target_port": 8080, "reason": "my home page"}, member)
+	req := obj(r["request"])
+	if integer(req["vmid"]) != 10190 || req["target"] == nil {
+		t.Fatal("request:", string(encoded(r)))
+	}
+	if out := app.Call(ctx, "request_approve", D{"id": req["id"]}, admin); out["ok"] == false {
+		t.Fatal("approve:", string(encoded(out)))
+	}
+	// Another port, another machine and a transfer stay refused.
+	if out := app.Call(ctx, "domain_add", merge(add, D{"target_port": 22}), member); failure(out)["code"] != "forbidden" {
+		t.Fatal("another port:", string(encoded(out)))
+	}
+	if out := app.Call(ctx, "domain_add", merge(add, D{"machine": "lab"}), member); failure(out)["code"] != "conflict" {
+		t.Fatal("moved to the lab machine:", string(encoded(out)))
+	}
+	if out := app.Call(ctx, "domain_transfer", D{"name": "home.winlab.tw", "tenant": "bob"}, admin); obj(out["error"])["code"] != "conflict" {
+		t.Fatal("transferred:", string(encoded(out)))
+	}
+	// The fixture has no certificate: the add passes its checks, then waits.
+	if out := app.Call(ctx, "domain_add", add, member); failure(out)["code"] != nil && failure(out)["code"] != "backend_unavailable" {
+		t.Fatal("the approved target:", string(encoded(out)))
+	}
+	e := p.execution(ctx)
+	domains := e.labDomains(dicts(p.Store.Desired()["domains"]))
+	if len(domains) != 1 || domains[0]["site_entry"] != true || domains[0]["ip"] != "10.1."+strconv.Itoa(alice)+".90" {
+		t.Fatal("lab state domains:", domains)
+	}
+	p.Store.SitePut("site_hub", "exit", D{"public_key": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", "port": sitePort})
+	p.Config.PublicAddress = "140.113.60.184"
+	peer := e.labPeer(st)
+	if peer == nil || !contains(arr(peer["allowed_ips"]), siteGatewayAddress+"/32") || contains(arr(peer["allowed_ips"]), siteEntryAddress+"/32") {
+		t.Fatal("the site's peer:", peer)
+	}
+	// The gateway proxies to the machine's address.
+	state := D{"domains": []any{merge(domains[0], D{"state": "ready"})}, "domain_grants": p.Store.Objects("domain_grants"), "tenants": p.Store.Tenants()}
+	slugs := tenantSlugs(state)
+	grants, srv := grantIndex(state, slugs, "")
+	_, routes := domainRoutes(state, slugs, map[int]D{}, map[string]D{}, grants, srv, map[int]int{}, map[string]D{})
+	if r := routes[str(domains[0]["grant"])]; len(r) != 1 || r[0].address != "10.1."+strconv.Itoa(alice)+".90" || r[0].port != 8080 {
+		t.Fatal("gateway routes:", routes)
+	}
+	// A new machine at the VMID is not the one approved.
+	home := p.Store.Get("machines", "10190")
+	p.Store.Put("machines", 10190, alice, merge(home, D{"allocation_id": "another"}))
+	g := e.grants()[0]
+	if code := failCode(func() { e.checkNameGrant(g, 10190, 8080, true) }); code != "forbidden" {
+		t.Fatal("a new machine at the VMID took the name:", code)
+	}
+	must(p.Store.PairedSiteState(st.ID, siteRevoked))
+	if domains := e.labDomains(dicts(p.Store.Desired()["domains"])); len(domains) != 0 {
+		t.Fatal("a revoked site's domain stayed:", domains)
+	}
+}
+
+// failCode is the code f fails with, or "" when it returns.
+func failCode(f func()) (code any) {
+	defer func() {
+		if r := recover(); r != nil {
+			code = obj(r.(Failure).Result["error"])["code"]
+		}
+	}()
+	f()
+	return ""
+}
