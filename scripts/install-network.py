@@ -19,6 +19,8 @@ from pathlib import Path
 # also drop host interfaces such as tailscale0.
 # 1450 (tenant and infra MTU) minus 40 bytes of IPv4 and TCP headers.
 TENANT_MSS = 1410
+# The private-site tunnels' MTU (node-agent.py VPN_MTU) less 40.
+SITE_MSS = 1380
 TENANT_IFACES = ", ".join([f'"t{d}*"' for d in range(10)] + ['"tap*"'])
 # IPv6 (issue #142, PLAN 6.13) rides a WireGuard tunnel at its MTU (1420 at
 # most): the clamp is that MTU minus 60 bytes of IPv6 and TCP headers.
@@ -188,6 +190,9 @@ table inet carrel_tenant_host {{
   # 1500 (ifupdown2 in a CT, Docker in a VM) advertises MSS 1460 and its
   # peers' full segments are dropped: clamp every forwarded SYN, both ways.
   tcp flags syn / syn,rst tcp option maxseg size > {TENANT_MSS} tcp option maxseg size set {TENANT_MSS}
+  # The private-site tunnels run at 1420, and a lab guest gets no ICMP
+  # back from the far end of one: clamp lower there (staging run, #568).
+  oifname {{ "wg-sites", "wg-lab" }} tcp flags syn / syn,rst tcp option maxseg size > {SITE_MSS} tcp option maxseg size set {SITE_MSS}
 {forward6} }}
 }}
 """

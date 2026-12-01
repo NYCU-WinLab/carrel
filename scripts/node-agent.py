@@ -267,6 +267,25 @@ def report_base(m):
     return {"report_base": base}
 
 
+def owner_site_prefixes(state, n):
+    """The /24s of tenant n's private sites that admit its lab /24, from the
+    lab state's site_peers. A malformed entry is skipped, never trusted."""
+    lab = f"10.200.{n}.0/24"
+    out = []
+    for p in state.get("site_peers") or []:
+        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access", "tenant") != "tenant":
+            continue
+        try:
+            net = ipaddress.IPv4Network(p.get("prefix"))
+        except (ValueError, TypeError):
+            continue
+        if net.prefixlen == 24 and net.subnet_of(ipaddress.IPv4Network("10.0.0.0/8")) and not net.subnet_of(
+            ipaddress.IPv4Network("10.200.0.0/16")
+        ):
+            out.append(str(net))
+    return sorted(set(out))
+
+
 def probe_ssh(m):
     """Whether a guest's SSH answers, dialed from this node inside the tenant
     VRF: a private site's guests are behind its owner's NAT (#1099)."""
@@ -447,6 +466,12 @@ def guest_firewall(m, state, config):
             # both ways: the 10/8 drop below would take the way out.
             rules.append(f"IN ACCEPT -source 10.200.{n}.0/24")
             rules.append(f"OUT ACCEPT -dest 10.200.{n}.0/24")
+        else:
+            # The other way: a lab machine to its owner's private sites,
+            # whose /24s the exit node routes over wg-sites (staging run, #568).
+            for prefix in owner_site_prefixes(state, n):
+                rules.append(f"IN ACCEPT -source {prefix}")
+                rules.append(f"OUT ACCEPT -dest {prefix}")
     if address6:
         # Rules without an address apply to IPv6 too; these are the IPv6 twins
         # of the tenant and private-range rules (PLAN 6.13).

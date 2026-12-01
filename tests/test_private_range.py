@@ -88,3 +88,37 @@ def test_private_guest_firewall_golden(agent):
     assert (
         agent.guest_firewall(private(), state, config) == (GOLDEN / "guest-firewall-private.fw").read_text()
     )
+
+
+def test_a_lab_machine_reaches_its_owners_private_sites(monkeypatch, tmp_path):
+    # Lab to site was dropped by the 10/8 rule (staging run, #568).
+    state = {
+        "peers": [],
+        "ports": [],
+        "domains": [],
+        "vips": [],
+        "site_peers": [
+            {"site": 1, "prefix": "10.1.17.0/24", "owner_lab_prefix": "10.200.17.0/24"},
+            {"site": 2, "prefix": "10.2.18.0/24", "owner_lab_prefix": "10.200.18.0/24"},
+            {
+                "site": 3,
+                "prefix": "10.3.17.0/24",
+                "owner_lab_prefix": "10.200.17.0/24",
+                "network_access": "restricted",
+            },
+            {"site": 4, "prefix": "10.200.5.0/24", "owner_lab_prefix": "10.200.17.0/24"},
+            {"site": 5, "prefix": "10.4.0.0/16", "owner_lab_prefix": "10.200.17.0/24"},
+            {"site": 6, "prefix": "nope", "owner_lab_prefix": "10.200.17.0/24"},
+        ],
+    }
+    from test_ipv6_off_golden import machine
+
+    agent = load("node-agent.py")
+    monkeypatch.setattr(agent, "SITE", tmp_path / "absent.json")
+    rules = agent.guest_firewall(
+        machine(ip="10.200.17.11"), state, {"protected_addresses": [], "public_entries": []}
+    ).splitlines()
+    assert "OUT ACCEPT -dest 10.1.17.0/24" in rules and "IN ACCEPT -source 10.1.17.0/24" in rules
+    assert rules.index("OUT ACCEPT -dest 10.1.17.0/24") < rules.index("OUT DROP -dest 10.0.0.0/8")
+    for other in ("10.2.18.0/24", "10.3.17.0/24", "10.200.5.0/24", "10.4.0.0/16", "nope"):
+        assert f"OUT ACCEPT -dest {other}" not in rules and f"IN ACCEPT -source {other}" not in rules
