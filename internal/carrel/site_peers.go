@@ -3,9 +3,7 @@ package carrel
 import (
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
-	"strconv"
 )
 
 // siteKeysKind holds each private site's WireGuard public key, by site id:
@@ -64,47 +62,38 @@ func (e *Execution) sitePeers() []D {
 	return out
 }
 
-// siteHubKind holds the exit node's site key and port, as its last
-// reconcile reported them (#1182).
-const (
-	siteHubKind = "site_hub"
-	siteHubPort = 31300
-	labJumpHost = "10.200.0.4/32"
-)
+// siteJumpAddress is the platform SSH jump host (CT 102), which a private
+// site reaches over its tunnel.
+const siteJumpAddress = "10.200.0.4"
 
-// recordSiteHub keeps the exit node's site key and port from the home
-// site's reconcile reply, as recordIPv6 does for the IPv6 tunnel. A reply
-// with no key (an error, or an older agent) leaves the last good one.
+// sitePort is the exit node's WireGuard port for the private sites
+// (node-agent.py SITE_PORT).
+const sitePort = 31300
+
+// recordSiteHub keeps the exit node's key for the private-site star, from
+// the home site's reconcile reply (#1182), as recordIPv6 does for its
+// tunnel. No report means no site peer, so nothing is kept.
 func (e *Execution) recordSiteHub(node any) {
 	report := obj(obj(node)["sites"])
-	key := str(report["public_key"])
-	if !wgKey.MatchString(key) {
-		return
+	switch {
+	case wgKey.MatchString(str(report["public_key"])):
+		e.S.SitePut("site_hub", "exit", D{"public_key": str(report["public_key"]), "port": integer(report["port"])})
+	case report["error"] != nil:
+		slog.Warn("site_hub_failed", "error", str(report["error"]))
+	default:
+		e.S.SiteRemove("site_hub", "exit")
 	}
-	port := integer(report["port"])
-	if port < 1 || port > 65535 {
-		return
-	}
-	e.S.SitePut(siteHubKind, "hub", D{"key": key, "port": port})
 }
 
-// labPeer is a private site's peer for the lab: the exit node's key, its
-// endpoint and the lab addresses the site may reach, the owner's lab /24
-// and the jump host. It is nil until the exit node reported its key, which
-// follows the site's own key (#1108). network_access stays per machine on
-// the lab side.
+// labPeer is a private site's end of its tunnel (#1182): the exit node's key
+// and address, and the lab addresses the site may reach through it, its
+// owner's lab /24 and the jump host. nil until the exit node has reported.
 func (e *Execution) labPeer(st site) D {
-	hub := e.S.SiteGet(siteHubKind, "hub")
-	key := str(hub["key"])
+	hub := e.S.SiteGet("site_hub", "exit")
 	address := e.P.home().PublicAddress
-	if key == "" || address == "" || st.Kind != siteKindPrivate ||
-		str(e.S.SiteGet(siteKeysKind, str(st.ID))["key"]) == "" {
+	if !wgKey.MatchString(str(hub["public_key"])) || address == "" {
 		return nil
 	}
-	port := integer(hub["port"])
-	if port == 0 {
-		port = siteHubPort
-	}
-	return D{"public_key": key, "endpoint": net.JoinHostPort(address, strconv.Itoa(port)),
-		"allowed_ips": []string{fmt.Sprintf("10.200.%d.0/24", st.Owner), labJumpHost}}
+	return D{"public_key": str(hub["public_key"]), "endpoint": fmt.Sprintf("%s:%d", address, sitePort),
+		"allowed_ips": []string{fmt.Sprintf("10.200.%d.0/24", st.Owner), siteJumpAddress + "/32"}}
 }

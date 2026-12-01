@@ -2105,6 +2105,7 @@ def _replay_module(monkeypatch, tmp_path, first):
     monkeypatch.setattr(module, "first_exit_node", lambda: first)
     monkeypatch.setattr(module, "site_ipv6", lambda: {"prefix": "2001:db8::/48"})
     monkeypatch.setattr(module, "sites", lambda state: {})
+    monkeypatch.setattr(module, "site_link", lambda state: {})
     return module
 
 

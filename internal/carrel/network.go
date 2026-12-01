@@ -560,6 +560,9 @@ func (e *Execution) Reconcile() D {
 		sentTo[st.Name] = true
 		if st.Name == home {
 			result = D{"node": reply}
+			// Before the private sites, which come after the lab ones,
+			// so a new hub key reaches them in this same pass.
+			e.recordSiteHub(reply)
 		}
 	}
 	homeOK := result != nil
@@ -634,7 +637,6 @@ func (e *Execution) Reconcile() D {
 // it) and the jump host, beside the other nodes.
 func (e *Execution) homeFollowUps(state D, gatewayDone *sync.WaitGroup, buildFailure, jump *any, result D) {
 	e.recordIPv6(result["node"])
-	e.recordSiteHub(result["node"])
 	// The gateway goes after the first node, whose guest firewalls admit it,
 	// and together with the other nodes.
 	// The build reads the store, so it stays under the writer. A build failure

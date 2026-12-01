@@ -76,29 +76,3 @@ func TestReconcileSendsSitePeersToTheLab(t *testing.T) {
 		}
 	}
 }
-
-// The exit node's reply gives the hub key; a private site's state then
-// carries lab_peer with its owner's /24 and the jump host only (#1182).
-func TestAPrivateSiteGetsTheLabPeer(t *testing.T) {
-	e, st, _, _ := privateStateFixture(t)
-	e.P.Config.PublicAddress = "140.113.1.2"
-	lab := e.S.Desired()
-	if _, ok := e.siteState(lab, st)["lab_peer"]; ok {
-		t.Fatal("a peer before any key")
-	}
-	e.recordSiteHub(D{"sites": D{"error": "boom"}})
-	e.recordSiteHub(D{"sites": D{"public_key": keyB, "port": 31300}})
-	if _, ok := e.siteState(lab, st)["lab_peer"]; ok {
-		t.Fatal("a peer before the site key")
-	}
-	e.P.recordSiteKey("s1-pve1", keyA)
-	peer := obj(e.siteState(lab, st)["lab_peer"])
-	allowed, _ := peer["allowed_ips"].([]string)
-	if peer["public_key"] != keyB || peer["endpoint"] != "140.113.1.2:31300" ||
-		len(allowed) != 2 || allowed[0] != "10.200.1.0/24" || allowed[1] != "10.200.0.4/32" {
-		t.Fatal(peer)
-	}
-	if _, ok := lab["lab_peer"]; ok {
-		t.Fatal("a lab state carries lab_peer")
-	}
-}

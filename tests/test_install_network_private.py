@@ -57,3 +57,52 @@ def test_lab_site_is_unchanged():
     assert layout["public"]["address"] == "203.0.113.5"
     assert layout["entries"] == [{"address": "203.0.113.5/32", "port": 443}]
     assert mod.site_layout("n2", LAB)["public"] is None
+
+
+GOLDEN = Path(__file__).resolve().parent / "golden"
+ONE = {**PRIVATE, "nodes": PRIVATE["nodes"][:1]}
+THREE = {**PRIVATE, "nodes": [*PRIVATE["nodes"], {"name": "n3", "address": "10.9.0.3"}]}
+
+
+def test_private_snat_golden():
+    assert mod.private_snat_nft("vmbr0") == (GOLDEN / "private-snat.nft").read_text()
+
+
+@pytest.mark.parametrize("uplink", ["", "a b", 'x"; drop', "x" * 16])
+def test_private_snat_refuses_a_bad_uplink(uplink):
+    with pytest.raises(SystemExit):
+        mod.private_snat_nft(uplink)
+
+
+@pytest.mark.parametrize(
+    ("site", "golden"), [(ONE, "tenant-host-private-1.nft"), (THREE, "tenant-host-private-3.nft")]
+)
+def test_private_tenant_host_golden(site, golden):
+    layout = mod.site_layout("n1", site)
+    nft = mod.tenant_host_nft(
+        mod.underlay_rules(layout["interface"], layout["address"], layout["peers"]), private=True
+    )
+    assert nft == (GOLDEN / golden).read_text()
+
+
+def test_private_sdn_stays_inside_the_site():
+    one, three = mod.site_layout("n1", ONE), mod.site_layout("n2", THREE)
+    # Every node is its own SDN exit: no lab exit node, no other site's node.
+    assert one["sdn_exits"] == ["n1"] and three["sdn_exits"] == ["n1", "n2", "n3"]
+    assert one["exit_nodes"] == [] and one["peers"] == []
+    assert three["peers"] == ["10.9.0.1", "10.9.0.3"]
+    # A single node takes no VXLAN or BGP from anywhere.
+    rules = mod.underlay_rules(one["interface"], one["address"], one["peers"])
+    assert all("accept" not in r for r in rules)
+    assert (
+        one["uplink"] is None
+        and mod.site_layout("n1", {**ONE, "uplink_interface": "enp1s0"})["uplink"] == "enp1s0"
+    )
+    with pytest.raises(SystemExit):
+        mod.site_layout("n1", {**ONE, "uplink_interface": "a b"})
+
+
+def test_a_lab_site_has_no_private_input_or_sdn_change():
+    layout = mod.site_layout("n1", LAB)
+    assert layout["sdn_exits"] == ["n1"] and layout["private"] is False and layout["uplink"] is None
+    assert "8080" not in mod.tenant_host_nft([])
