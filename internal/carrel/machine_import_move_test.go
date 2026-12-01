@@ -873,3 +873,89 @@ func TestMachineImportUsesTargetNodeStorage(t *testing.T) {
 		t.Fatalf("operation %v:\n%s", op, joined())
 	}
 }
+
+// Grants in the same call (PLAN 10.6, #898): dry_run lists them and writes
+// nothing; a name with records in the zone needs adopt; the confirmed import
+// leaves approved grants and requests the tenant can use.
+func TestMachineImportGrantsNamesAndPorts(t *testing.T) {
+	p, _, _ := importSite(t)
+	dns := &statefulDNS{records: map[string][]D{"old.winlab.tw": {{"id": "x", "type": "A", "name": "old.winlab.tw", "content": "192.0.2.9"}}}, list: true}
+	p.Config.CloudflareAPI = dns.serve(t).URL
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
+	ctx, admin := context.Background(), person("root", true)
+	call := func(extra D) D {
+		return p.Execute(ctx, "machine_import", merge(D{"tenant": "alice", "source": "old-lab", "guest": 104}, extra), admin)
+	}
+	grants := D{"domains": []any{D{"name": "video.winlab.tw"}, D{"name": "old.winlab.tw"}}, "ports": []any{D{"public_port": 25565, "proto": "tcp"}}}
+
+	// A name with someone's records, without adopt: refused before anything.
+	if r := call(D{"dry_run": true, "grants": grants}); obj(r["error"])["code"] != "conflict" {
+		t.Fatalf("no adopt: %s", encoded(r))
+	}
+	obj(arr(grants["domains"])[1])["adopt"] = true
+	r := call(D{"dry_run": true, "grants": grants})
+	shown := arr(obj(r["plan"])["grants"])
+	if r["ok"] == false || len(shown) != 3 || obj(shown[1])["existing_record"] != true {
+		t.Fatalf("dry run: %s", encoded(r))
+	}
+	if len(p.Store.Objects("domain_grants")) != 0 || len(p.Store.Objects("port_grants")) != 0 || len(p.Store.Objects("requests")) != 0 {
+		t.Fatal("a dry run wrote grants")
+	}
+	for _, bad := range []D{
+		{"domains": []any{D{"name": "video.winlab.tw"}, D{"name": "video.winlab.tw"}}},
+		{"ports": []any{D{"public_port": 22}}},
+	} {
+		if r := call(D{"dry_run": true, "grants": bad}); r["ok"] != false {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+
+	op := call(D{"confirm": true, "grants": grants})
+	op = p.Operations.Wait(ctx, p.Store.TenantN(1), str(obj(op["operation"])["id"]), 20)
+	for i := 0; i < 400 && !boolean(op["done"]); i++ {
+		time.Sleep(10 * time.Millisecond)
+		op = publicOperation(p.Store.Get("operations", str(op["id"])))
+	}
+	if op["state"] != "succeeded" {
+		t.Fatalf("import: %s", encoded(op))
+	}
+	domains, ports := p.Store.Objects("domain_grants", 1), p.Store.Objects("port_grants", 1)
+	if len(domains) != 2 || len(ports) != 1 {
+		t.Fatalf("grants: %s %s", encoded(domains), encoded(ports))
+	}
+	for _, g := range domains {
+		if (g["name"] == "old.winlab.tw") != boolean(g["adopt"]) {
+			t.Fatalf("adopt: %s", encoded(g))
+		}
+	}
+	for _, r := range p.Store.Objects("requests", 1) {
+		if r["status"] != "approved" || r["grant"] == nil || !strings.Contains(str(r["reason"]), "machine_import of guest 104") {
+			t.Fatalf("request: %s", encoded(r))
+		}
+	}
+	// The tenant uses them as any approval: the port opens on the machine.
+	m := p.Store.Get("machines", "10100")
+	open := p.Execute(ctx, "port_open", D{"machine": m["name"], "port": 25565, "proto": "tcp", "public_port": 25565, "wait_seconds": 20}, person("alice", false))
+	if obj(open["operation"])["state"] != "succeeded" {
+		t.Fatalf("port_open: %s", encoded(open))
+	}
+}
+
+// A grant refused at confirm (the port was granted to another tenant since
+// the plan) leaves no machine record and asks the source nothing.
+func TestMachineImportGrantRefusedAtConfirmLeavesNothing(t *testing.T) {
+	p, _, run := importSite(t)
+	p.Store.Put("port_grants", "other", 2, specialPort{ID: "other", TenantN: 2, PublicPort: 25565, Proto: "tcp", RequestID: "r", GrantedAt: 1}.D())
+	ctx, admin := context.Background(), person("root", true)
+	_ = run
+	r := p.Execute(ctx, "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 104, "confirm": true, "grants": D{"ports": []any{D{"public_port": 25565}}}}, admin)
+	if r["ok"] == true {
+		op := p.Operations.Wait(ctx, p.Store.TenantN(1), str(obj(r["operation"])["id"]), 20)
+		if op["state"] != "failed" {
+			t.Fatalf("import: %s", encoded(op))
+		}
+	}
+	if p.Store.Get("machines", "10100") != nil || len(p.Store.Objects("port_grants", 1)) != 0 || len(seenForms) != 0 {
+		t.Fatalf("left behind: machine %v, grants %d, source calls %v", p.Store.Get("machines", "10100"), len(p.Store.Objects("port_grants", 1)), seenForms)
+	}
+}

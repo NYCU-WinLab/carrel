@@ -3460,6 +3460,74 @@
             "default": false,
             "description": "Keep the guest's CPU type instead of x86-64-v3."
           },
+          "grants": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The guest's existing names and public ports, approved for the tenant in the same call as request_approve would (at most 10 of each). dry_run lists them; a name that already has records in the zone needs adopt: true. The confirmed import writes them, with an approved request each, before it asks the source anything; the tenant then publishes them with domain_add and port_open. A grant left unused is released after 30 days.",
+            "properties": {
+              "domains": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 4,
+                      "maxLength": 253,
+                      "pattern": "^(\\*\\.|_[a-z0-9]([a-z0-9-]{0,13}[a-z0-9])?\\._(tcp|udp)\\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "exact",
+                        "wildcard",
+                        "delegated",
+                        "srv"
+                      ],
+                      "default": "exact",
+                      "description": "exact: the name itself. wildcard: *.<base>, every name one label under base. delegated: *.<base> in a zone open to this tenant alone; the gateway obtains a certificate for each name one or two labels under base when it is first asked for, at most 20 new names a week, once the route's target answers GET /.well-known/carrel/ask?domain=<name> with 200. srv: _service._tcp.<name> or _service._udp.<name>, an SRV record that names a public port of the tenant."
+                    },
+                    "adopt": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Take over records already at the name, as request_approve with adopt."
+                    }
+                  }
+                }
+              },
+              "ports": {
+                "type": "array",
+                "maxItems": 10,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "public_port"
+                  ],
+                  "properties": {
+                    "public_port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "proto": {
+                      "type": "string",
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ],
+                      "default": "tcp"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "confirm": {
             "type": "boolean",
             "description": "Run the import as a job; follow it with operation_get."

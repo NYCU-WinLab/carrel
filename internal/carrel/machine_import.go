@@ -112,10 +112,14 @@ func (e *Execution) MachineImport(a, w D) D {
 		}
 	}
 	r, c := e.importPlan(a)
+	grants, shown := e.importGrants(a, c.Tenant)
+	if len(shown) > 0 {
+		obj(r["plan"])["grants"] = shown
+	}
 	if boolean(a["dry_run"]) {
 		return r
 	}
-	return e.importStart(a, c, r)
+	return e.importStart(a, w, c, r, grants)
 }
 
 // importPlace picks the node the guest lands on. Proxmox remote migration

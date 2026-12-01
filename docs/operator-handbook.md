@@ -968,6 +968,14 @@ The control plane must reach the source's API port. On `import_target_node`, the
 not, and the migration then fails after the guest was shut down. Revoke both tokens after the
 imports.
 
+The guest's existing names and public ports come over in the same call with `grants` (PLAN 10.6):
+`{"domains": [{"name": "old.winlab.tw", "adopt": true}], "ports": [{"public_port": 25565}]}`.
+`dry_run` lists them, and a name that already has records in the zone needs `adopt: true`. The
+confirmed import writes them as approved grants, each with an approved request whose reason names
+the source and guest, before it asks the source anything. The tenant then publishes them on the
+imported machine with `domain_add` (`name`) and `port_open` (`public_port`). A grant left unused is
+released after 30 days, so the grants of an import that failed go by themselves.
+
 `dry_run` and `confirm` refuse a guest under Proxmox HA, with `protection` set, with a detached
 (`unusedN`) disk, with an ISO attached, or with disks on both ZFS and other storage. Fix those on
 the source first. Once carrel asked the source to shut a guest down or change it, a failure keeps the
@@ -979,10 +987,11 @@ machine as `import_failed`, like a failure after the migration started.
 source on the old host ends stopped with `lock: migrate` and stays that way for 14 days as the
 rollback (PLAN 10.7). To go back:
 
-1. Stop the carrel machine and delete it, so the address and names are free. Until normalization
-   (#897) tags the guest, the node refuses to act on an `imported_unverified` machine: destroy the
-   guest on `import_target_node` with `qm destroy <vmid>` or `pct destroy <vmid>` first, then
-   `machine_delete` releases the record.
+1. Stop the carrel machine and delete it with `machine_delete`, so the address and names are free.
+   A machine still `imported_unverified` (verification did not finish) is refused by the node: destroy
+   the guest on `import_target_node` with `qm destroy <vmid>` or `pct destroy <vmid>` first, then
+   `machine_delete` releases the record. The import's grants stay with the tenant and are released
+   30 days after their last use.
 2. On the old host, clear the lock: `qm unlock <vmid>` for a VM, `pct unlock <vmid>` for a CT.
 3. Start the source: `qm start <vmid>` or `pct start <vmid>`.
 4. Point the Cloudflare records back at the old gateway and check from outside the campus.

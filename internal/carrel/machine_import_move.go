@@ -170,7 +170,7 @@ func (e *Execution) importTargetSecret() string {
 // importStart runs under the writer: it checks what the move needs, reserves
 // the machine record (which is also the quota reservation) and leaves the
 // slow part to PerformMachineImport.
-func (e *Execution) importStart(a D, c importContext, plan D) D {
+func (e *Execution) importStart(a, w D, c importContext, plan D, grants []importGrant) D {
 	cfg := e.P.Config
 	if cfg.ImportTargetEndpoint == "" || cfg.ImportTargetNode == "" || cfg.ImportTargetTokenID == "" || cfg.ImportTargetFingerprint == "" {
 		fail("invalid", "This site does not say where imported guests go: set import_target_endpoint, import_target_node, import_target_token_id and import_target_fingerprint", D{"recovery": "resolve_prerequisite"})
@@ -215,12 +215,27 @@ func (e *Execution) importStart(a D, c importContext, plan D) D {
 		e.S.Remove("machines", m["vmid"])
 		fail("conflict", "The target slot changed; plan the import again", D{"recovery": "revise_request"})
 	}
+	// The grants before the job: a refusal (a name taken since the plan)
+	// leaves nothing behind, as the source has not been asked anything yet.
+	granted := []D{}
+	if len(grants) > 0 {
+		if err := attempt(func() {
+			granted = e.grantImport(grants, w, t, fmt.Sprintf("machine_import of guest %d from %s", c.VMID, c.Source))
+		}); err != nil {
+			e.S.Remove("machines", m["vmid"])
+			panic(err)
+		}
+	}
 	// Not provisioning: nothing waits for a guest report on this machine yet.
 	m["state"] = "importing"
 	e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
 	e.Op["import"] = job
 	e.P.Operations.Save(e.Op)
-	return D{"machine": D{"name": name}, "state": "importing", "plan": plan["plan"]}
+	out := D{"machine": D{"name": name}, "state": "importing", "plan": plan["plan"]}
+	if len(granted) > 0 {
+		out["grants"] = granted
+	}
+	return out
 }
 
 // importResume turns a retried import back into its saved job: the record
