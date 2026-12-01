@@ -1097,6 +1097,64 @@ table inet carrel_site {{
 """
 
 
+SITE_NFT = "/etc/carrel/sites.nft"
+SITE_KEY = VPN_KEYS / "sites.key"
+NET = Path("/sys/class/net")
+
+
+def sites(state):
+    """Bring the private-site star (PLAN 8.4, #1111) to the desired peers on an
+    exit node: the nft table first, then the interface, its peers and one route
+    per site /24 in the tenant VRF. Returns the exit node's public key and port,
+    which a site's install needs. A failure stays here, as in vpn()."""
+    if not public_ingress():
+        return {}
+    try:
+        return site_apply(state)
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def site_apply(state):
+    peers = site_peers(state)
+    access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
+    star = [{"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant")} for o, _, prefix in peers]
+    # The filter goes first, so the interface is never up without it; with no
+    # site it still drops everything on SITE_DEV.
+    write(SITE_NFT, site_nft(star))
+    run("nft", "-c", "-f", SITE_NFT)
+    run("nft", "-f", SITE_NFT)
+    dev = SITE_DEV
+    if not peers:
+        if (NET / dev).exists():
+            run("ip", "link", "del", dev)
+        (VPN_KEYS / f"{dev}.conf").unlink(missing_ok=True)
+        return {}
+    if not shutil.which("wg"):
+        raise CommandFailure("wireguard-tools is not installed on the exit node")
+    if not SITE_KEY.exists():
+        VPN_KEYS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private = run("wg", "genkey")
+        with os.fdopen(os.open(SITE_KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(private + "\n")
+    private = SITE_KEY.read_text().strip()
+    if not (NET / dev).exists():
+        run("ip", "link", "add", dev, "type", "wireguard")
+    run("ip", "link", "set", dev, "master", "vrf_tenants", "mtu", str(VPN_MTU))
+    conf = VPN_KEYS / f"{dev}.conf"
+    write(conf, site_wg_conf(state, private), 0o600)
+    run("wg", "syncconf", dev, conf)
+    run("ip", "link", "set", dev, "up")
+    wanted = {prefix for _, _, prefix in peers}
+    for prefix in sorted(wanted):
+        run("ip", "route", "replace", prefix, "dev", dev, "vrf", "vrf_tenants")
+    # A site that left keeps no route: its /24 goes nowhere.
+    for r in json.loads(run("ip", "-j", "route", "show", "vrf", "vrf_tenants", "dev", dev) or "[]"):
+        if r.get("dst") not in wanted:
+            run("ip", "route", "del", str(r.get("dst")), "dev", dev, "vrf", "vrf_tenants")
+    return {"public_key": run("wg", "pubkey", input=private), "port": SITE_PORT}
+
+
 def vpn(state):
     """Bring each tenant's WireGuard interface to the desired peers; returns
     the public key and port of each, which the control plane hands to clients.
@@ -1686,12 +1744,15 @@ def replay():
         # vpn() and ipv6() check public_ingress() themselves.
         private_dhcp(state, serve=first_exit_node())
         tunnels = vpn(state)
+        star = sites(state)
         site6 = ipv6(state, site_ipv6())
     if "error" in tunnels:
         # Exit non-zero, so systemd tries again (Restart=on-failure).
         raise RuntimeError("VPN replay failed: " + str(tunnels["error"]))
     if "error" in site6:
         raise RuntimeError("IPv6 replay failed: " + str(site6["error"]))
+    if "error" in star:
+        raise RuntimeError("private site replay failed: " + str(star["error"]))
     return {"replayed": True, **desired_info(), "vpn_tenants": sorted(tunnels)}
 
 
@@ -1922,6 +1983,7 @@ WantedBy=multi-user.target
             run("systemctl", "daemon-reload")
             run("systemctl", "enable", "carrel-ports")
     tunnels = vpn(state)
+    star = sites(state)
     site6 = ipv6(state, v6)
     write(STATE / "vips.json", json.dumps(vip_targets(state)))
     if write("/etc/systemd/system/carrel-vip-probe.service", VIP_PROBE_UNIT):
@@ -1940,6 +2002,8 @@ WantedBy=multi-user.target
         out["pruned_sets"] = pruned
     if tunnels:
         out["vpn"] = tunnels
+    if star:
+        out["sites"] = star
     if site6:
         out["ipv6"] = site6
     # Last, so a failure above never leaves the node reporting a revision it

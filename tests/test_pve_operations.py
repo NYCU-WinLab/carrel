@@ -523,5 +523,6 @@ def test_a_replay_drops_expired_vpn_clients_and_fails_loudly(tmp_path, monkeypat
     monkeypatch.setattr(module, "private_dhcp", lambda s, serve=True: None)
     monkeypatch.setattr(module, "first_exit_node", lambda: True)
     monkeypatch.setattr(module, "vpn", lambda s: {"error": "CommandFailure: wg"})
+    monkeypatch.setattr(module, "sites", lambda s: {})
     with pytest.raises(RuntimeError, match="VPN replay failed"):
         module.replay()

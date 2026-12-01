@@ -2104,6 +2104,7 @@ def _replay_module(monkeypatch, tmp_path, first):
     (tmp_path / "desired.json").write_text("{}")
     monkeypatch.setattr(module, "first_exit_node", lambda: first)
     monkeypatch.setattr(module, "site_ipv6", lambda: {"prefix": "2001:db8::/48"})
+    monkeypatch.setattr(module, "sites", lambda state: {})
     return module
 
 
@@ -2117,6 +2118,10 @@ def test_replay_brings_back_the_site_ipv6_tunnel_and_reports_its_error(monkeypat
     assert seen == [{"prefix": "2001:db8::/48"}]
     monkeypatch.setattr(module, "ipv6", lambda state, v6: {"error": "RuntimeError: nft"})
     with pytest.raises(RuntimeError, match="IPv6 replay failed"):
+        module.replay()
+    monkeypatch.setattr(module, "ipv6", lambda state, v6: {})
+    monkeypatch.setattr(module, "sites", lambda state: {"error": "CommandFailure: nft"})
+    with pytest.raises(RuntimeError, match="private site replay failed"):
         module.replay()
 
 
