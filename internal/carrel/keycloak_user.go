@@ -187,6 +187,17 @@ func notFound(err error) bool {
 	return errors.As(err, &st) && int(st) == http.StatusNotFound
 }
 
+// confirmAdminRoute checks that the admin API answers at all, so a 404 is
+// Keycloak's and not a proxy's that does not forward the route (#1228
+// review): a 404 counts as "gone" only when this succeeds.
+func (k keycloakAdmin) confirmAdminRoute() error {
+	var n int
+	if err := k.get("/users/count", &n); err != nil {
+		return fmt.Errorf("keycloak admin route: %w", err)
+	}
+	return nil
+}
+
 // keycloakMember looks up the enabled flag and group paths of the user with
 // the given Keycloak subject. A 404 for the user means it is gone and counts
 // as disabled. Any other failure, an answer without the enabled flag, or a
@@ -215,6 +226,9 @@ func (k keycloakAdmin) member(sub string) (KeycloakMember, error) {
 	}
 	if err := k.get(userPath, &user); err != nil {
 		if notFound(err) {
+			if err := k.confirmAdminRoute(); err != nil {
+				return unknown(err)
+			}
 			return KeycloakMember{State: MemberDisabled}, nil
 		}
 		return unknown(fmt.Errorf("keycloak user: %w", err))
@@ -225,17 +239,21 @@ func (k keycloakAdmin) member(sub string) (KeycloakMember, error) {
 	if user.Enabled == nil {
 		return unknown(errors.New("keycloak user: no enabled flag"))
 	}
-	var groups []struct {
+	// A pointer: JSON null is no answer, not "in no group".
+	var groups *[]struct {
 		Path string `json:"path"`
 	}
 	if err := k.get(userPath+"/groups", &groups); err != nil {
 		return unknown(fmt.Errorf("keycloak groups: %w", err))
 	}
+	if groups == nil {
+		return unknown(errors.New("keycloak groups: no list"))
+	}
 	m := KeycloakMember{State: MemberDisabled}
 	if *user.Enabled {
 		m.State = MemberEnabled
 	}
-	for _, g := range groups {
+	for _, g := range *groups {
 		m.Groups = append(m.Groups, g.Path)
 	}
 	return m, nil
@@ -265,6 +283,18 @@ func (e *Execution) keycloakProject(path string) (found bool, members []Keycloak
 	}
 	if err := admin.get("/group-by-path/"+strings.Join(escaped, "/"), &group); err != nil {
 		if notFound(err) {
+			// Gone only if its parent answers: a proxy that does not
+			// forward group-by-path must not end every project.
+			if len(escaped) > 1 {
+				var parent struct {
+					ID string `json:"id"`
+				}
+				if err := admin.get("/group-by-path/"+strings.Join(escaped[:len(escaped)-1], "/"), &parent); err != nil || parent.ID == "" {
+					return false, nil, errors.New("keycloak group: its parent does not answer either")
+				}
+			} else if err := admin.confirmAdminRoute(); err != nil {
+				return false, nil, err
+			}
 			return false, nil, nil
 		}
 		return false, nil, fmt.Errorf("keycloak group: %w", err)
@@ -272,12 +302,16 @@ func (e *Execution) keycloakProject(path string) (found bool, members []Keycloak
 	if group.ID == "" || strings.Trim(group.Path, "/") != strings.Trim(path, "/") {
 		return false, nil, errors.New("keycloak group: unexpected group")
 	}
-	var users []struct {
+	var list *[]struct {
 		ID string `json:"id"`
 	}
-	if err := admin.get(fmt.Sprintf("/groups/%s/members?first=0&max=%d&briefRepresentation=true", url.PathEscape(group.ID), keycloakProjectMax+1), &users); err != nil {
+	if err := admin.get(fmt.Sprintf("/groups/%s/members?first=0&max=%d&briefRepresentation=true", url.PathEscape(group.ID), keycloakProjectMax+1), &list); err != nil {
 		return false, nil, fmt.Errorf("keycloak group members: %w", err)
 	}
+	if list == nil {
+		return false, nil, errors.New("keycloak group members: no list")
+	}
+	users := *list
 	if len(users) > keycloakProjectMax {
 		return false, nil, errors.New("keycloak group members: too many to check")
 	}

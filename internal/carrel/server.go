@@ -363,12 +363,14 @@ func (p *Platform) Start() {
 			err := attempt(func() {
 				e := p.execution(p.ctx)
 				if e.maintenanceReconciles() {
+					// Before the alumni pass: a suspension it makes reconciles,
+					// and its jump push must wait for the writer's release too.
+					e.deferJump = true
+					pushJump = true
 					e.ExpireGrants()
 					e.checkAlumniNow()
 					e.ExpireVPNClients()
 					e.ReapPreviews()
-					e.deferJump = true
-					pushJump = true
 					// A failed gateway send is retried here: Reconcile queues the
 					// current config again below (#800).
 					if st := p.gateway.Status(); st.Err != nil {

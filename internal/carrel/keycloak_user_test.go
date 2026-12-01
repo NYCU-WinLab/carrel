@@ -162,6 +162,8 @@ func keycloakMemberServer(t *testing.T, p *Platform, userStatus int, user string
 			answer(userStatus, user)
 		case "/admin/realms/lab/users/sub-1/groups":
 			answer(groupsStatus, groups)
+		case "/admin/realms/lab/users/count":
+			answer(200, "3")
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -198,6 +200,7 @@ func TestKeycloakMember(t *testing.T) {
 		{"wrong id", 200, `{"id":"other","enabled":true}`, 200, `[]`, MemberUnknown, nil, "unexpected id"},
 		{"no enabled flag", 200, `{"id":"sub-1"}`, 200, `[]`, MemberUnknown, nil, "no enabled flag"},
 		{"groups gone after the user", 200, on, 404, ``, MemberUnknown, nil, "status 404"},
+		{"groups null", 200, on, 200, `null`, MemberUnknown, nil, "no list"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -248,6 +251,8 @@ func TestKeycloakProject(t *testing.T) {
 		{"group gone", 404, `[]`, false, 0, ""},
 		{"no rights", 403, `[]`, false, 0, "status 403"},
 		{"too many", 200, "[" + strings.TrimSuffix(strings.Repeat(`{"id":"sub-1"},`, keycloakProjectMax+1), ",") + "]", false, 0, "too many"},
+		{"members null", 200, `null`, false, 0, "no list"},
+		{"a proxy's 404", 404, `[]`, false, 0, "parent does not answer"},
 	} {
 		t.Run(c.why, func(t *testing.T) {
 			p, _ := fixture(t)
@@ -260,6 +265,11 @@ func TestKeycloakProject(t *testing.T) {
 				switch r.URL.Path {
 				case "/admin/realms/lab/group-by-path/winlab-projects/shared":
 					return answer(c.group, `{"id":"g-1","path":"/winlab-projects/shared"}`)
+				case "/admin/realms/lab/group-by-path/winlab-projects":
+					if c.why == "a proxy's 404" {
+						return answer(404, `<html>`)
+					}
+					return answer(200, `{"id":"g-0","path":"/winlab-projects"}`)
 				case "/admin/realms/lab/groups/g-1/members":
 					return answer(200, c.members)
 				}
@@ -287,3 +297,21 @@ func TestKeycloakProject(t *testing.T) {
 type keycloakTrip func(*http.Request) (*http.Response, error)
 
 func (f keycloakTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A 404 for the user counts as gone only when the admin API answers
+// otherwise: a proxy's 404 is unknown (#1228 review).
+func TestKeycloakMemberProxy404IsUnknown(t *testing.T) {
+	p, _ := fixture(t)
+	keycloakMemberServer(t, p, 404, ``, 200, `[]`)
+	inner := p.HTTP.Transport
+	p.HTTP.Transport = keycloakTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Path, "/admin/") {
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("<html>")), Header: http.Header{}, Request: r}, nil
+		}
+		return inner.RoundTrip(r)
+	})
+	m, err := (&Execution{P: p, Ctx: context.Background()}).keycloakMember("sub-1")
+	if err == nil || m.State != MemberUnknown {
+		t.Fatalf("got %+v, %v", m, err)
+	}
+}

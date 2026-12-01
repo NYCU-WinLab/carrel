@@ -209,3 +209,50 @@ func TestCheckAlumniSuspendsAfterTheGrace(t *testing.T) {
 		t.Fatal("a returning member was suspended")
 	}
 }
+
+// The rule follows sign-in: an admin who is also in alumni stays, an account
+// in no lab group leaves (#1228 review).
+func TestAlumniStateFollowsSignIn(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	for _, c := range []struct {
+		groups []string
+		reason string
+		left   bool
+	}{
+		{[]string{"/winlab-admin", "/lab-member/alumni"}, "", false},
+		{[]string{"/lab-member/116"}, "", false},
+		{[]string{"/lab-member/alumni"}, "alumni", true},
+		{[]string{"/winlab-projects/shared"}, "no_lab_group", true},
+		{nil, "no_lab_group", true},
+	} {
+		if r, left := e.alumniState(KeycloakMember{State: MemberEnabled, Groups: c.groups}); r != c.reason || left != c.left {
+			t.Errorf("%v: %q %v", c.groups, r, left)
+		}
+	}
+}
+
+// One tenant Keycloak cannot answer for is skipped; the others are still
+// checked (#1228 review).
+func TestCheckAlumniSkipsATenantItCannotCheck(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	e.CheckAlumni(time.Now(), alumniLookup{
+		member: func(sub string) (KeycloakMember, error) {
+			if sub == "alice" {
+				return KeycloakMember{}, errors.New("no access")
+			}
+			return KeycloakMember{State: MemberDisabled}, nil
+		},
+		project: func(string) (bool, []KeycloakMember, error) { return false, nil, errors.New("too many") },
+	})
+	if s, _ := graceOf(p, "alice"); s != nil {
+		t.Fatal("alice changed", s)
+	}
+	if s, _ := graceOf(p, "shared"); s != nil {
+		t.Fatal("the project changed", s)
+	}
+	if _, r := graceOf(p, "bob"); r != "disabled" {
+		t.Fatal("bob was not checked", r)
+	}
+}

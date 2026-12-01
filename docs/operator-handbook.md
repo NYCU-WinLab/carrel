@@ -1120,6 +1120,15 @@ Provision the new client, put its secret in `keycloak_client_secret_file`, and b
 `dry_run` for one known tenant and confirm it reports `owner checked against Keycloak sub`. Startup validation
 passes without this, so a wrong client only shows up as skipped VMs.
 
+The alumni schedule (PLAN 10.3) uses the same client once an hour, and suspends a tenant whose grace has
+run out. Give its service account `view-users` (not only `query-users`): a role that hides some of a
+user's groups would make a current member look like an alumnus. Project tenants also need
+`group-by-path` and the group's members, which `view-users` covers. A 404 counts as "gone" only while the
+admin API answers other calls, and any other failure changes nothing for that tenant. Before the first
+deploy that carries the schedule, read the grace fields in `tenant_list`: a grace recorded more than
+`alumni_grace_days` ago suspends its tenant on the first pass if Keycloak still says it left. Bring one
+back with `tenant_resume`; its machines stay stopped.
+
 During the preflight `dry_run`, a running VM that passes the owner check still reports `skipped` with
 "stop it first". That is not an owner refusal; it only means the VM must be stopped before the real run.
 

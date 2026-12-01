@@ -11,35 +11,40 @@ const alumniInterval = time.Hour
 
 const alumniGroup = "lab-member/alumni"
 
-// alumniState says whether a member's account ends the membership: disabled,
-// or in no lab-member group except alumni.
-func alumniState(m KeycloakMember) (reason string, left bool) {
+// alumniState says whether a member's account ends the membership: it is
+// disabled or gone, or it is in no group that lets it sign in (an admin
+// group, a member group, or any lab-member/ group but alumni). An admin who is
+// also in alumni stays (#1228 review).
+func (e *Execution) alumniState(m KeycloakMember) (reason string, left bool) {
 	if m.State == MemberDisabled {
 		return "disabled", true
 	}
-	alumni, current := false, false
+	c := e.P.Config.OIDC.WithDefaults()
+	alumni := false
 	for _, g := range m.Groups {
 		g = strings.TrimPrefix(g, "/")
 		if g == alumniGroup {
 			alumni = true
-		} else if strings.HasPrefix(g, "lab-member/") {
-			current = true
+			continue
+		}
+		if matchesAny(c.AdminGroups, g) || matchesAny(c.MemberGroups, g) || strings.HasPrefix(g, "lab-member/") {
+			return "", false
 		}
 	}
-	if alumni && !current {
+	if alumni {
 		return "alumni", true
 	}
-	return "", false
+	return "no_lab_group", true
 }
 
 // projectState says whether a project has ended: its group is gone, or no
 // member of it is still a current lab member.
-func projectState(found bool, members []KeycloakMember) (reason string, left bool) {
+func (e *Execution) projectState(found bool, members []KeycloakMember) (reason string, left bool) {
 	if !found {
 		return "project_gone", true
 	}
 	for _, m := range members {
-		if _, gone := alumniState(m); !gone {
+		if _, gone := e.alumniState(m); !gone {
 			return "", false
 		}
 	}
@@ -58,14 +63,20 @@ type alumniLookup struct {
 // personal tenant leaves with its member; a project tenant when its group is
 // gone or none of its members is current. A tenant whose grace has run
 // AlumniGraceDays is suspended (#864): its machines stop, and an admin brings
-// it back. An unknown answer changes nothing, and the first one ends the
-// pass, so an outage never starts, ends or acts on a grace period.
+// it back with tenant_resume. An unknown answer changes nothing for that
+// tenant alone: an outage never starts, ends or acts on a grace period, and
+// one tenant Keycloak cannot answer for does not hold up the others.
 func (e *Execution) CheckAlumni(now time.Time, k alumniLookup) {
 	if e.P.lastAlumni != (time.Time{}) && now.Sub(e.P.lastAlumni) < alumniInterval {
 		return
 	}
 	e.P.lastAlumni = now
-	grace := int64(e.P.Config.AlumniGraceDays) * 86400
+	// As tenant_list shows it: a setting of 0 or less is the default.
+	days := e.P.Config.AlumniGraceDays
+	if days <= 0 {
+		days = defaultAlumniGrace
+	}
+	grace := int64(days) * 86400
 	rows := e.S.Rows("SELECT n,subject,grace_started_at,grace_reason FROM tenants WHERE status='active' AND (subject LIKE 'user:%' OR subject LIKE ?) ORDER BY n", projectSubject+"%")
 	for _, r := range rows {
 		var reason string
@@ -74,17 +85,21 @@ func (e *Execution) CheckAlumni(now time.Time, k alumniLookup) {
 		if name, project := strings.CutPrefix(subject, projectSubject); project {
 			found, members, err := k.project(e.P.Config.OIDC.WithDefaults().ProjectGroupPrefix + name)
 			if err != nil {
-				slog.Warn("alumni_check_unknown", "type", "maintenance", "tenant", r["n"])
-				return
+				slog.Warn("alumni_check_unknown", "type", "maintenance", "tenant", r["n"], "error", err.Error())
+				continue
 			}
-			reason, left = projectState(found, members)
+			reason, left = e.projectState(found, members)
 		} else {
 			m, err := k.member(strings.TrimPrefix(subject, "user:"))
 			if err != nil || m.State == MemberUnknown {
-				slog.Warn("alumni_check_unknown", "type", "maintenance", "tenant", r["n"])
-				return
+				why := "unknown"
+				if err != nil {
+					why = err.Error()
+				}
+				slog.Warn("alumni_check_unknown", "type", "maintenance", "tenant", r["n"], "error", why)
+				continue
 			}
-			reason, left = alumniState(m)
+			reason, left = e.alumniState(m)
 		}
 		started := r["grace_started_at"] != nil
 		switch {
