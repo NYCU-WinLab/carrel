@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // recordingBackend keeps every request with its target and answers ok,
@@ -125,5 +126,56 @@ func TestReconcileSkipsAPrivateSiteWhoseAgentIsAway(t *testing.T) {
 	_ = attempt(func() { e.Reconcile() })
 	if len(b.sent["x"]) == 0 || len(b.sent["s1-pve1"]) != 0 {
 		t.Fatal(b.sent)
+	}
+}
+
+// holdingBackend is recordingBackend whose private node answers only once
+// released.
+type holdingBackend struct {
+	recordingBackend
+	release chan struct{}
+}
+
+func (b *holdingBackend) Call(ctx context.Context, r D, target string) (any, error) {
+	if target == "s1-pve1" {
+		b.recordingBackend.Call(ctx, r, target)
+		<-b.release
+		return D{}, nil
+	}
+	return b.recordingBackend.Call(ctx, r, target)
+}
+
+// A private site that does not answer holds neither the lab's reconcile nor
+// the next one, and gets one send at a time (#568 review).
+func TestASlowPrivateSiteDoesNotHoldTheLab(t *testing.T) {
+	e, _, _, _ := privateStateFixture(t)
+	saved := privateSiteGrace
+	privateSiteGrace = 50 * time.Millisecond
+	t.Cleanup(func() { privateSiteGrace = saved })
+	b := &holdingBackend{release: make(chan struct{})}
+	e.P.Backend = b
+	livePrivateAgent(e)
+	for pass := 1; pass <= 2; pass++ {
+		start := time.Now()
+		_ = attempt(func() { e.Reconcile() })
+		if took := time.Since(start); took > 2*time.Second {
+			t.Fatalf("pass %d waited %s for the private site", pass, took)
+		}
+		b.mu.Lock()
+		lab, private := len(b.sent["x"]), len(b.sent["s1-pve1"])
+		b.mu.Unlock()
+		if lab != pass || private != 1 {
+			t.Fatalf("pass %d: lab %d, private %d", pass, lab, private)
+		}
+	}
+	close(b.release)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		if _, busy := e.P.privateSending.Load("alice"); !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the send never ended")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

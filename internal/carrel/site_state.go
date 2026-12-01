@@ -26,6 +26,8 @@ func (e *Execution) siteState(lab D, st site) D {
 	}
 	owner := st.Owner
 	out := e.S.Desired(owner)
+	// Lab public addresses bind lab machines only, on the lab's uplink.
+	delete(out, "public_ips")
 	tenants := []D{}
 	for _, t := range dicts(out["tenants"]) {
 		if integer(t["n"]) == owner {

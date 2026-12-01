@@ -30,7 +30,7 @@ const siteGatewayAddress = "10.200.0.2"
 func (e *Execution) liveSiteMachines() map[int]site {
 	out := map[int]site{}
 	for _, s := range e.P.privateSites(siteActive) {
-		if str(e.S.SiteGet(siteKeysKind, str(s.ID))["key"]) == "" {
+		if str(e.S.SiteGet(siteKeysKind, str(s.ID))["key"]) == "" || !e.ownerActive(s) {
 			continue
 		}
 		for _, m := range e.S.Objects("machines", s.Owner) {
@@ -40,6 +40,13 @@ func (e *Execution) liveSiteMachines() map[int]site {
 		}
 	}
 	return out
+}
+
+// ownerActive reports whether a private site's owner is active: a
+// suspended owner's site keeps no tunnel and no lab entry.
+func (e *Execution) ownerActive(s site) bool {
+	t := e.S.TenantN(s.Owner)
+	return t != nil && t["status"] == "active"
 }
 
 // labPorts is the lab state's port grants. A grant to a private site's
@@ -149,8 +156,9 @@ func (e *Execution) checkNameGrant(g domainGrant, vmid, port int, named bool) {
 // a private site's machine vmid: on public_port, or on a port of the
 // tenant's block when public is 0.
 func (e *Execution) entryGrant(n, vmid, port int, proto string, public int) specialPort {
+	m := e.S.Get("machines", strconv.Itoa(vmid))
 	for _, g := range e.specialPorts(n) {
-		if g.VMID == vmid && g.Port == port && g.Proto == proto && g.PublicPort == public {
+		if g.VMID == vmid && g.Port == port && g.Proto == proto && g.PublicPort == public && m != nil && g.Target == str(m["allocation_id"]) {
 			return g
 		}
 	}

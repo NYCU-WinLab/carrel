@@ -20,8 +20,11 @@ type specialPort struct {
 	// Machine, VMID and Port name the one target an approval for a private
 	// site's machine covers (#1102); a PublicPort of 0 there means a port of
 	// the tenant's block.
-	Machine     string  `json:"machine,omitempty"`
-	Port        int     `json:"port,omitempty"`
+	Machine string `json:"machine,omitempty"`
+	Port    int    `json:"port,omitempty"`
+	// Target is the machine's allocation: a later machine with the same
+	// name and VMID is another target.
+	Target      string  `json:"target,omitempty"`
 	Proto       string  `json:"proto"`
 	PublicPort  int     `json:"public_port"`
 	RequestID   string  `json:"request_id"`
@@ -104,7 +107,7 @@ func (e *Execution) approvePort(tool string, a, w, r, t D) D {
 		if entry {
 			// The machine must still be the one asked for, on a private site.
 			m := e.Machine(t, r["machine"])
-			if integer(m["vmid"]) != integer(r["vmid"]) {
+			if integer(m["vmid"]) != integer(r["vmid"]) || str(m["allocation_id"]) != str(r["target"]) {
 				fail("conflict", "The machine of this request is gone", D{"recovery": "revise_request"})
 			}
 			args := D{"machine": r["machine"], "port": r["port"]}
@@ -118,7 +121,7 @@ func (e *Execution) approvePort(tool string, a, w, r, t D) D {
 	}
 	g := specialPort{ID: randomID()[:16], TenantN: n, PublicPort: integer(r["public_port"]), Proto: str(r["proto"]), RequestID: str(r["id"]), GrantedAt: time.Now().Unix(), UnusedSince: now()}
 	if entry {
-		g.Machine, g.VMID, g.Port = str(r["machine"]), integer(r["vmid"]), integer(r["port"])
+		g.Machine, g.VMID, g.Port, g.Target = str(r["machine"]), integer(r["vmid"]), integer(r["port"]), str(r["target"])
 	}
 	e.decideRequest(tool, dry, w, r, func(tx *Execution) {
 		tx.Put("port_grants", g.ID, n, g)
@@ -213,7 +216,7 @@ func (e *Execution) checkEntryRequest(a, t D, public int, proto, ignore string) 
 		e.checkSpecialPort(public, proto, ignore)
 	}
 	for _, g := range e.specialPorts(integer(t["n"])) {
-		if g.VMID == vmid && g.Port == port && g.Proto == proto && g.PublicPort == public {
+		if g.VMID == vmid && g.Target == str(m["allocation_id"]) && g.Port == port && g.Proto == proto && g.PublicPort == public {
 			fail("conflict", "This target is already approved", D{"recovery": "revise_request"})
 		}
 	}
@@ -222,5 +225,5 @@ func (e *Execution) checkEntryRequest(a, t D, public int, proto, ignore string) 
 			fail("conflict", "A pending request already asks for this target", D{"recovery": "revise_request"})
 		}
 	}
-	return D{"public_port": public, "proto": proto, "machine": m["name"], "vmid": vmid, "port": port, "site": e.P.siteOf(m).Name}
+	return D{"public_port": public, "proto": proto, "machine": m["name"], "vmid": vmid, "target": m["allocation_id"], "port": port, "site": e.P.siteOf(m).Name}
 }
