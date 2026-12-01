@@ -193,7 +193,9 @@ func TestKeycloakMember(t *testing.T) {
 		{"enabled member", 200, on, 200, `[{"path":"/lab-member"}]`, MemberEnabled, []string{"/lab-member"}, ""},
 		{"disabled member", 200, off, 200, `[{"path":"/lab-member"}]`, MemberDisabled, []string{"/lab-member"}, ""},
 		{"alumni only", 200, on, 200, `[{"path":"/lab-member/alumni"}]`, MemberEnabled, []string{"/lab-member/alumni"}, ""},
-		{"not found", 404, ``, 200, `[]`, MemberDisabled, nil, ""},
+		{"not found", 404, `{"error":"User not found"}`, 200, `[]`, MemberDisabled, nil, ""},
+		{"a proxy's 404", 404, `<html>`, 200, `[]`, MemberUnknown, nil, "status 404"},
+		{"group with no path", 200, on, 200, `[{"path":null}]`, MemberUnknown, nil, "no path"},
 		{"user server error", 500, ``, 200, `[]`, MemberUnknown, nil, "status 500"},
 		{"no rights", 403, ``, 200, `[]`, MemberUnknown, nil, "status 403"},
 		{"groups server error", 200, on, 500, ``, MemberUnknown, nil, "status 500"},
@@ -201,6 +203,7 @@ func TestKeycloakMember(t *testing.T) {
 		{"no enabled flag", 200, `{"id":"sub-1"}`, 200, `[]`, MemberUnknown, nil, "no enabled flag"},
 		{"groups gone after the user", 200, on, 404, ``, MemberUnknown, nil, "status 404"},
 		{"groups null", 200, on, 200, `null`, MemberUnknown, nil, "no list"},
+		{"enabled in no group", 200, on, 200, `[]`, MemberUnknown, nil, "no list"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -252,6 +255,7 @@ func TestKeycloakProject(t *testing.T) {
 		{"no rights", 403, `[]`, false, 0, "status 403"},
 		{"too many", 200, "[" + strings.TrimSuffix(strings.Repeat(`{"id":"sub-1"},`, keycloakProjectMax+1), ",") + "]", false, 0, "too many"},
 		{"members null", 200, `null`, false, 0, "no list"},
+		{"no members", 200, `[]`, false, 0, "no list"},
 		{"a proxy's 404", 404, `[]`, false, 0, "parent does not answer"},
 	} {
 		t.Run(c.why, func(t *testing.T) {
@@ -264,6 +268,9 @@ func TestKeycloakProject(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/admin/realms/lab/group-by-path/winlab-projects/shared":
+					if c.group == 404 {
+						return answer(404, `{"error":"Group path does not exist"}`)
+					}
 					return answer(c.group, `{"id":"g-1","path":"/winlab-projects/shared"}`)
 				case "/admin/realms/lab/group-by-path/winlab-projects":
 					if c.why == "a proxy's 404" {
@@ -302,7 +309,7 @@ func (f keycloakTrip) RoundTrip(r *http.Request) (*http.Response, error) { retur
 // otherwise: a proxy's 404 is unknown (#1228 review).
 func TestKeycloakMemberProxy404IsUnknown(t *testing.T) {
 	p, _ := fixture(t)
-	keycloakMemberServer(t, p, 404, ``, 200, `[]`)
+	keycloakMemberServer(t, p, 404, `{"error":"User not found"}`, 200, `[]`)
 	inner := p.HTTP.Transport
 	p.HTTP.Transport = keycloakTrip(func(r *http.Request) (*http.Response, error) {
 		if strings.HasPrefix(r.URL.Path, "/admin/") {

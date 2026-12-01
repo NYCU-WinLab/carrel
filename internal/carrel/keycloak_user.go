@@ -98,6 +98,16 @@ func keycloakJSON(client *http.Client, req *http.Request, out any) error {
 		return errors.New("request failed")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// Keycloak's own 404 carries a JSON error; a proxy's does not.
+		var e struct {
+			Error *string `json:"error"`
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if json.Unmarshal(body, &e) == nil && e.Error != nil {
+			return keycloakGone{}
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return keycloakStatusError(resp.StatusCode)
 	}
@@ -118,6 +128,11 @@ func keycloakJSON(client *http.Client, req *http.Request, out any) error {
 type keycloakStatusError int
 
 func (s keycloakStatusError) Error() string { return fmt.Sprintf("status %d", int(s)) }
+
+// keycloakGone is a 404 that Keycloak itself answered.
+type keycloakGone struct{}
+
+func (keycloakGone) Error() string { return "status 404" }
 
 // MemberState is what Keycloak says about a member's account.
 type MemberState int
@@ -183,8 +198,7 @@ func (e *Execution) keycloakAdminClient(ctx context.Context) (keycloakAdmin, err
 }
 
 func notFound(err error) bool {
-	var st keycloakStatusError
-	return errors.As(err, &st) && int(st) == http.StatusNotFound
+	return errors.As(err, new(keycloakGone))
 }
 
 // confirmAdminRoute checks that the admin API answers at all, so a 404 is
@@ -241,12 +255,15 @@ func (k keycloakAdmin) member(sub string) (KeycloakMember, error) {
 	}
 	// A pointer: JSON null is no answer, not "in no group".
 	var groups *[]struct {
-		Path string `json:"path"`
+		Path *string `json:"path"`
 	}
 	if err := k.get(userPath+"/groups", &groups); err != nil {
 		return unknown(fmt.Errorf("keycloak groups: %w", err))
 	}
-	if groups == nil {
+	// Empty too: Keycloak leaves out the groups the client may not view, so
+	// an enabled account in no group at all is more likely a narrow role
+	// than a member who left (#1228 review).
+	if groups == nil || (len(*groups) == 0 && *user.Enabled) {
 		return unknown(errors.New("keycloak groups: no list"))
 	}
 	m := KeycloakMember{State: MemberDisabled}
@@ -254,7 +271,10 @@ func (k keycloakAdmin) member(sub string) (KeycloakMember, error) {
 		m.State = MemberEnabled
 	}
 	for _, g := range *groups {
-		m.Groups = append(m.Groups, g.Path)
+		if g.Path == nil || *g.Path == "" {
+			return unknown(errors.New("keycloak groups: a group with no path"))
+		}
+		m.Groups = append(m.Groups, *g.Path)
 	}
 	return m, nil
 }
@@ -273,6 +293,10 @@ func (e *Execution) keycloakProject(path string) (found bool, members []Keycloak
 	if err != nil {
 		return false, nil, err
 	}
+	return admin.project(path)
+}
+
+func (admin keycloakAdmin) project(path string) (found bool, members []KeycloakMember, err error) {
 	var group struct {
 		ID   string `json:"id"`
 		Path string `json:"path"`
@@ -308,7 +332,9 @@ func (e *Execution) keycloakProject(path string) (found bool, members []Keycloak
 	if err := admin.get(fmt.Sprintf("/groups/%s/members?first=0&max=%d&briefRepresentation=true", url.PathEscape(group.ID), keycloakProjectMax+1), &list); err != nil {
 		return false, nil, fmt.Errorf("keycloak group members: %w", err)
 	}
-	if list == nil {
+	// Empty is no answer either, as for a user's groups: a project group
+	// with no members at all is left to an admin.
+	if list == nil || len(*list) == 0 {
 		return false, nil, errors.New("keycloak group members: no list")
 	}
 	users := *list

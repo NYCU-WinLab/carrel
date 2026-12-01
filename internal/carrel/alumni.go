@@ -128,5 +128,12 @@ func (e *Execution) checkAlumniNow() {
 	if c.KeycloakURL == "" || c.KeycloakRealm == "" || c.KeycloakClientID == "" || c.KeycloakClientSecretFile == "" {
 		return
 	}
-	e.CheckAlumni(time.Now(), alumniLookup{member: e.keycloakMember, project: e.keycloakProject})
+	// One sign-in for the pass: Keycloak that cannot give a token ends it at
+	// once, instead of a timeout per tenant under the writer (#1228 review).
+	admin, err := e.keycloakAdminClient(e.Ctx)
+	if err != nil {
+		slog.Warn("alumni_check_unknown", "type", "maintenance", "error", err.Error())
+		return
+	}
+	e.CheckAlumni(time.Now(), alumniLookup{member: admin.member, project: admin.project})
 }
