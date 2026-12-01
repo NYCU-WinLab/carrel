@@ -104,8 +104,8 @@ implementation details. Advanced L2 tools remain available for network experimen
 Reliability, tenant isolation, ownership-safe retries, quota accounting and cleanup are core work.
 The longer catalog below is a roadmap, not a claim that every tool exists or a requirement to ship
 all of it before the core is useful. Custom ISO/image import, special names and ports (6.10) and
-the client VPN (6.11) are built. Legacy workload migration, a full skill catalog, issue workflow and
-alumni scheduling are deferred until there is a concrete need. Multiple nodes became core work on
+the client VPN (6.11) are built, and so is the alumni stop (10.3). Legacy workload migration, a full
+skill catalog and issue workflow are deferred until there is a concrete need. Multiple nodes became core work on
 2026-10-19 (section 15.15). This change adds no scheduler, workflow language or separate intent
 service. Live tool discovery and the acceptance reports are the authority for implemented features.
 
@@ -2147,6 +2147,14 @@ A member disabled in Keycloak or moved to `alumni` enters a 30 day grace period 
 running, nothing new), then machines stop, then after another 30 days they are archived or
 deleted and the quota and serial are retired. Projects follow their Keycloak group the same way.
 
+Built (#856): the maintenance pass asks Keycloak once an hour about every active tenant. A
+personal tenant leaves when its account is disabled or gone, or sits only in `lab-member/alumni`;
+a project tenant leaves when its group is gone or none of its members is a current lab member. The
+grace start and reason show in `tenant_list`, and a member back in time clears them. When the grace
+has run `alumni_grace_days` (default 30) and Keycloak still says so, the tenant is suspended as by
+`tenant_suspend` (machines stopped, audit actor `alumni-schedule`); an admin resumes it. An answer
+Keycloak cannot give changes nothing. Archive or delete after the second 30 days is deferred.
+
 ### 10.4 Releases
 
 The installer and the control plane are released together with SemVer and Conventional Commits
@@ -2287,7 +2295,7 @@ old host.
 | M5 Private networks | Two host VMs on two private networks reach each other only through a router VM, a machine of another tenant on the same node captures no frame from those networks, a frame sent from outside with a guessed VNI never arrives, and 1450 byte packets pass end to end |
 | M6 Custom images | A tenant imports a cloud image by URL and checksum and gets a managed machine with an SSH line; another installs Debian from an ISO through `machine_console_url`, enters its reserved address in the installer, and both files show in `quota_get`; an import URL that points at an internal address such as `10.0.0.0/8` is refused, and so is a qcow2 image with a backing file; a second import by the same tenant waits in `queued` until the first ends |
 | M7 Skills | Every skill in 4.5.1 has evaluation cases, passes the release gate of 4.5.3 on staging for both Claude Code and Codex, `usage_report` shows reads per skill version, and an agent that hits a known problem finds its issue with `issue_search` instead of filing a duplicate |
-| M8 Operations | Killing the metric pipeline raises the freshness alert, a restore from Proxmox Backup Server brings back a deleted infra machine, and an alumni member's machines stop on schedule |
+| M8 Operations | Killing the metric pipeline raises the freshness alert, a restore from Proxmox Backup Server brings back a deleted infra machine, and an alumni member's machines stop on schedule (built in 10.3; the archive step is deferred) |
 | M9 Import (production only) | Every guest chosen under section 10.7 runs on the new site under its owner, its names answer from outside the campus, every check of 10.7 that applies to it passes, and its source stays stopped on the old host for 14 days |
 | M10 Second node | `install.sh --join` adds a node, `node_drain` empties the first one with no tenant noticing (a machine with an ISO attached included), and machines land on both nodes; with real peers now, a VXLAN or BGP packet carrying a forged node address on the public interface and a frame with a guessed VNI never arrive (the cases of M1 and M5); a machine created on the new node from an image imported on the site's shared storage starts, and a site with more than one node and imports on `local` is refused (7.8: carrel never copies an image between nodes) |
 | M11 Apps | A clean agent given "Deploy this Next.js repo to my machine on every push" ends with the site answering on its domain; the next push serves the new commit; a push that fails its health check leaves the previous release serving; a workflow in another repository, or on another branch, is refused |

@@ -446,7 +446,7 @@ Implemented: VM/CT lifecycle, stable image templates, public SSH/port grants, te
 private L2 networks and NICs, explicit cross-tenant TCP grants, snapshots, quota requests/approval,
 audit records, and reconciliation. [The rollout record](b09-rollout-record.md#154-member-platform-deployment) records the
 implementation and remaining milestones. Custom images/imports, console/access recovery, special
-names, skills, PBS/observability and alumni scheduling remain to be implemented.
+names, skills and PBS/observability remain to be implemented.
 
 The B09 site is the four-node PVE cluster `carrel` ([sites/b09/cluster.json](../sites/b09/cluster.json)),
 on ZFS `local-zfs`. Its first exit node, `carrel01`, holds the public address `140.113.60.184`,
@@ -454,6 +454,13 @@ CT 100 (the control plane) and CT 101 (the TLS gateway and tenant DNS). Tenant S
 management jump account. [sites/b09/ssh-config.example](../sites/b09/ssh-config.example) contains
 administrator aliases. Hypervisor administrators can technically read disks; Carrel exposes no general guest
 execution or file-reading API. Verification uses disposable guests and their owner's SSH key.
+
+## When you leave the lab
+
+When your account is disabled or moved to `lab-member/alumni`, your machines keep running for 30
+days. After that carrel stops them and suspends your tenant; disks stay, and an admin can resume it.
+A project tenant follows its Keycloak group: the same happens when the group is gone or none of its
+members is still in the lab. Copy what you need off your machines before the 30 days end.
 
 ## Install from an ISO
 

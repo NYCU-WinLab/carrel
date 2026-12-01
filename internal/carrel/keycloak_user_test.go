@@ -195,6 +195,8 @@ func TestKeycloakMember(t *testing.T) {
 		{"no rights", 403, ``, 200, `[]`, MemberUnknown, nil, "status 403"},
 		{"groups server error", 200, on, 500, ``, MemberUnknown, nil, "status 500"},
 		{"wrong id", 200, `{"id":"other","enabled":true}`, 200, `[]`, MemberUnknown, nil, "unexpected id"},
+		{"no enabled flag", 200, `{"id":"sub-1"}`, 200, `[]`, MemberUnknown, nil, "no enabled flag"},
+		{"groups gone after the user", 200, on, 404, ``, MemberUnknown, nil, "status 404"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
