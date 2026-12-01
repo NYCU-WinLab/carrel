@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"fmt"
 	"log/slog"
 	"strings"
 )
@@ -132,7 +133,9 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 	e.S.Log(str(w["sub"]), n, "machine_reset_access", D{"vmid": m["vmid"], "keys_added": len(keys), "restart": restart}, "ok")
 	// The notice (issue #821): a WARN record the alerting service sends on
 	// (PLAN 9.3), so a reset made with a stolen session does not pass unseen.
-	slog.Warn("machine_access_reset", "event", "machine_access_reset", "tenant", n, "vmid", m["vmid"], "machine", m["name"], "actor", w["username"], "keys_added", len(keys), "restart", restart)
+	// golem titles and keys an incident on the message alone, so the facts
+	// go in it too: each machine gets its own alert, naming who did it.
+	slog.Warn(resetNotice(n, str(m["name"]), str(w["username"]), len(keys), restart), "event", "machine_access_reset", "tenant", n, "vmid", m["vmid"], "machine", m["name"], "actor", w["username"], "keys_added", len(keys), "restart", restart)
 	// The jump host admits a machine's keys.
 	e.syncJumpNow()
 	if restart {
@@ -145,6 +148,19 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 		e.PowerMachine(e.Machine(t, a["machine"]), D{"action": "start"}, t)
 	}
 	return merge(plan, D{"machine": e.PublicMachine(e.Machine(t, a["machine"]), e.ports(n)), "dry_run": false})
+}
+
+// resetNotice is the WARN message of a reset (#821), for example
+// "machine_access_reset: tenant 1 machine dev1 by alice, 1 key added, restarted".
+func resetNotice(tenant int, machine, actor string, keys int, restart bool) string {
+	plural, after := "s", "restart pending"
+	if keys == 1 {
+		plural = ""
+	}
+	if restart {
+		after = "restarted"
+	}
+	return fmt.Sprintf("machine_access_reset: tenant %d machine %s by %s, %d key%s added, %s", tenant, machine, actor, keys, plural, after)
 }
 
 const maxMachineKeys = 50
