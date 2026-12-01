@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -231,3 +232,58 @@ func TestKeycloakMemberUnreachableAndNotConfigured(t *testing.T) {
 		t.Fatalf("not configured: got %+v, %v", m, err)
 	}
 }
+
+// keycloakProject finds the group by path and reads each member; a missing
+// group is not found, and a list longer than the bound is an error (#856).
+func TestKeycloakProject(t *testing.T) {
+	for _, c := range []struct {
+		why     string
+		group   int
+		members string
+		found   bool
+		n       int
+		err     string
+	}{
+		{"two members", 200, `[{"id":"sub-1"},{"id":"sub-1"}]`, true, 2, ""},
+		{"group gone", 404, `[]`, false, 0, ""},
+		{"no rights", 403, `[]`, false, 0, "status 403"},
+		{"too many", 200, "[" + strings.TrimSuffix(strings.Repeat(`{"id":"sub-1"},`, keycloakProjectMax+1), ",") + "]", false, 0, "too many"},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			p, _ := fixture(t)
+			keycloakMemberServer(t, p, 200, `{"id":"sub-1","enabled":true}`, 200, `[{"path":"/lab-member/113"}]`)
+			inner := p.HTTP.Transport
+			p.HTTP.Transport = keycloakTrip(func(r *http.Request) (*http.Response, error) {
+				answer := func(status int, body string) (*http.Response, error) {
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+				}
+				switch r.URL.Path {
+				case "/admin/realms/lab/group-by-path/winlab-projects/shared":
+					return answer(c.group, `{"id":"g-1","path":"/winlab-projects/shared"}`)
+				case "/admin/realms/lab/groups/g-1/members":
+					return answer(200, c.members)
+				}
+				return inner.RoundTrip(r)
+			})
+			found, members, err := (&Execution{P: p, Ctx: context.Background()}).keycloakProject("winlab-projects/shared")
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("got %v; want %q", err, c.err)
+				}
+				return
+			}
+			if err != nil || found != c.found || len(members) != c.n {
+				t.Fatalf("got %v %d %v", found, len(members), err)
+			}
+			for _, m := range members {
+				if m.State != MemberEnabled {
+					t.Fatalf("member: %+v", m)
+				}
+			}
+		})
+	}
+}
+
+type keycloakTrip func(*http.Request) (*http.Response, error)
+
+func (f keycloakTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
