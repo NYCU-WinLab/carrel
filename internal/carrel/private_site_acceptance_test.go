@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -95,17 +96,23 @@ func TestPrivateSiteAcceptance(t *testing.T) {
 
 	// Network: the private site's state holds alice's rows only, and the
 	// exit node's peer list admits only her site's prefix.
+	bobN := integer(find(p.Store.Tenants(), func(t D) bool { return t["slug"] == "bob" })["n"])
+	p.Store.Put("machines", 10290, bobN, merge(seedMachine(p, "bob-lab", 10290), D{"tenant_n": bobN, "node": "carrel01", "ip": fmt.Sprintf("10.200.%d.90", bobN)}))
 	e := &Execution{P: p, S: p.Store, Ctx: ctx}
-	state := e.siteState(p.Store.Desired(), site)
-	for _, t2 := range dicts(state["tenants"]) {
-		if t2["slug"] != "alice" {
-			t.Fatal("a private site got another tenant", t2)
-		}
+	lab := p.Store.Desired()
+	if len(dicts(lab["machines"])) < 2 || len(dicts(lab["tenants"])) < 2 {
+		t.Fatal("the lab state lacks bob's rows, so the checks below prove nothing", string(encoded(lab["machines"])))
 	}
-	for _, m := range dicts(state["machines"]) {
-		if !site.has(str(m["node"])) {
-			t.Fatal("a private site got a machine off its nodes", m)
-		}
+	state := e.siteState(lab, site)
+	if tenants := dicts(state["tenants"]); len(tenants) != 1 || tenants[0]["slug"] != "alice" {
+		t.Fatal("a private site's tenants", tenants)
+	}
+	machines := dicts(state["machines"])
+	if len(machines) != 1 || !site.has(str(machines[0]["node"])) || !strings.HasPrefix(str(machines[0]["ip"]), "10.1.") {
+		t.Fatal("a private site's machines", string(encoded(machines)))
+	}
+	if strings.Contains(string(encoded(state)), "bob") {
+		t.Fatal("a private site's state names bob")
 	}
 	p.recordSiteKey(node, keyA)
 	peers := e.sitePeers()
