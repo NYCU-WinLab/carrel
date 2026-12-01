@@ -1,5 +1,54 @@
 # Changelog
 
+## [0.26.0](https://github.com/NYCU-WinLab/carrel/compare/v0.25.0...v0.26.0) (2026-12-01)
+
+
+### Features
+
+* **agent:** relay a private site's guest reports to the control plane ([#1179](https://github.com/NYCU-WinLab/carrel/issues/1179)) ([144e484](https://github.com/NYCU-WinLab/carrel/commit/144e484ea1d5365cc056b2fab0c89156ed732146)), closes [#1099](https://github.com/NYCU-WinLab/carrel/issues/1099)
+* **entry:** give a private site's machine an approved lab name ([#1209](https://github.com/NYCU-WinLab/carrel/issues/1209)) ([e7a8ee7](https://github.com/NYCU-WinLab/carrel/commit/e7a8ee7c0a364c6126f5e0ec7d030c40ac74bc50))
+* **entry:** give a private site's machine an approved lab port ([#1208](https://github.com/NYCU-WinLab/carrel/issues/1208)) ([c895505](https://github.com/NYCU-WinLab/carrel/commit/c895505a2b9bf959049e43d4a8880cac4d93d404))
+* **entry:** record a private machine's port on the owner's own address ([#1210](https://github.com/NYCU-WinLab/carrel/issues/1210)) ([2955228](https://github.com/NYCU-WinLab/carrel/commit/295522852b567b8a6100fedf020563374fe7751c))
+* **install:** install a private site's agent from the release archive ([#1189](https://github.com/NYCU-WinLab/carrel/issues/1189)) ([aeed758](https://github.com/NYCU-WinLab/carrel/commit/aeed758fb41a8e07a85c4316c9e401ed0863473e)), closes [#1116](https://github.com/NYCU-WinLab/carrel/issues/1116)
+* **install:** run the tenant resolver on a private site's nodes ([#1188](https://github.com/NYCU-WinLab/carrel/issues/1188)) ([000ec2b](https://github.com/NYCU-WinLab/carrel/commit/000ec2b168cb9107e6bcd6b7d08d3cccad7c7466)), closes [#1115](https://github.com/NYCU-WinLab/carrel/issues/1115)
+* **jump:** reach a private site's machines through the jump host ([#1192](https://github.com/NYCU-WinLab/carrel/issues/1192)) ([2bed69d](https://github.com/NYCU-WinLab/carrel/commit/2bed69d904ccf2773b4043b8e8ea0398de6cd723))
+* **network:** a private site's egress and SDN stay on its own nodes ([#1184](https://github.com/NYCU-WinLab/carrel/issues/1184)) ([21bc178](https://github.com/NYCU-WinLab/carrel/commit/21bc1785515987b27a74102d4f4c638bc72369fe)), closes [#1113](https://github.com/NYCU-WinLab/carrel/issues/1113) [#1114](https://github.com/NYCU-WinLab/carrel/issues/1114)
+* **network:** apply the private-site star on the exit node ([#1181](https://github.com/NYCU-WinLab/carrel/issues/1181)) ([e0c5627](https://github.com/NYCU-WinLab/carrel/commit/e0c5627545027e831b57c8a263887d18fc8432a6)), closes [#1111](https://github.com/NYCU-WinLab/carrel/issues/1111)
+* **network:** send private-site WireGuard peers to the exit node ([#1180](https://github.com/NYCU-WinLab/carrel/issues/1180)) ([5dc4f30](https://github.com/NYCU-WinLab/carrel/commit/5dc4f304ccdd49fd07fc9d7918e3169c9b37c73c)), closes [#1108](https://github.com/NYCU-WinLab/carrel/issues/1108)
+* **network:** the private site's end of the tunnel to the lab ([#1183](https://github.com/NYCU-WinLab/carrel/issues/1183)) ([d5036dc](https://github.com/NYCU-WinLab/carrel/commit/d5036dcf186ae0a99716c7d49172de2db9bc51e4)), closes [#1182](https://github.com/NYCU-WinLab/carrel/issues/1182)
+* **reconcile:** send a private site only its owner's rows ([#1166](https://github.com/NYCU-WinLab/carrel/issues/1166)) ([51201dd](https://github.com/NYCU-WinLab/carrel/commit/51201dd2ff0d759aad6891a373812f21089ea848)), closes [#1119](https://github.com/NYCU-WinLab/carrel/issues/1119) [#1120](https://github.com/NYCU-WinLab/carrel/issues/1120)
+* **reconcile:** send each active private site its owner's state ([#1170](https://github.com/NYCU-WinLab/carrel/issues/1170)) ([882e945](https://github.com/NYCU-WinLab/carrel/commit/882e945943cf3c32bc0d666a3a9b7a41fd0a8e52)), closes [#1123](https://github.com/NYCU-WinLab/carrel/issues/1123)
+* **sites:** find a private machine on its own node and site ([#1173](https://github.com/NYCU-WinLab/carrel/issues/1173)) ([658213c](https://github.com/NYCU-WinLab/carrel/commit/658213c50127f72fe46bce6c88fec37eaf8196fc))
+* **sites:** give a private machine its site's address and no lab port ([#1174](https://github.com/NYCU-WinLab/carrel/issues/1174)) ([a11d05a](https://github.com/NYCU-WinLab/carrel/commit/a11d05a1bf9c50ccf8805bbd09d5b32b5033d715))
+* **sites:** let a member place machines on their own private site ([#1175](https://github.com/NYCU-WinLab/carrel/issues/1175)) ([2da3552](https://github.com/NYCU-WinLab/carrel/commit/2da3552cccee9e6c404b926cac7b61b96a30d942)), closes [#1098](https://github.com/NYCU-WinLab/carrel/issues/1098)
+* **sites:** readiness for private machines through the site's node ([#1178](https://github.com/NYCU-WinLab/carrel/issues/1178)) ([bc31b4e](https://github.com/NYCU-WinLab/carrel/commit/bc31b4ebdcc4f28587e7f258b583f81d7cbf9da7))
+* **sites:** scale the memory reserve to a private site's host ([#1205](https://github.com/NYCU-WinLab/carrel/issues/1205)) ([94388c2](https://github.com/NYCU-WinLab/carrel/commit/94388c2be4dce3ec4710da725370acbdf54816b9))
+* **sites:** site_revoke ends a member's private site ([#1194](https://github.com/NYCU-WinLab/carrel/issues/1194)) ([ead4c6b](https://github.com/NYCU-WinLab/carrel/commit/ead4c6bfdfbc35b65f996fe1fe3ae72e978a9ed2)), closes [#1103](https://github.com/NYCU-WinLab/carrel/issues/1103)
+* **sites:** treat every private site report as untrusted ([#1177](https://github.com/NYCU-WinLab/carrel/issues/1177)) ([846bf7e](https://github.com/NYCU-WinLab/carrel/commit/846bf7eae0027ffb75edfa53b674804bde877659)), closes [#1097](https://github.com/NYCU-WinLab/carrel/issues/1097)
+
+
+### Bug fixes
+
+* **agent:** bound how long a private site's agent can hold a call ([#1169](https://github.com/NYCU-WinLab/carrel/issues/1169)) ([140a460](https://github.com/NYCU-WinLab/carrel/commit/140a460658544437833dff69fe9dfb8749f77715)), closes [#1096](https://github.com/NYCU-WinLab/carrel/issues/1096)
+* **deploy:** fail the deploy when the node firewall is behind the release ([#1203](https://github.com/NYCU-WinLab/carrel/issues/1203)) ([2ef16ae](https://github.com/NYCU-WinLab/carrel/commit/2ef16aec39dcfd935c2e3b33baadb0c0679273a3))
+* **entry:** bound own-address records and refuse the public pool ([#1217](https://github.com/NYCU-WinLab/carrel/issues/1217)) ([25138b6](https://github.com/NYCU-WinLab/carrel/commit/25138b6a632214a7a0bda2fdc90b66acc7b0b351))
+* **entry:** release a name approval when its private machine is deleted ([#1219](https://github.com/NYCU-WinLab/carrel/issues/1219)) ([89a6a58](https://github.com/NYCU-WinLab/carrel/commit/89a6a58a474b3e6bbb5162e63967db7e6de058a3))
+* **network:** open and reserve the private sites' tunnel port ([#1190](https://github.com/NYCU-WinLab/carrel/issues/1190)) ([5d97362](https://github.com/NYCU-WinLab/carrel/commit/5d97362c55596e8547844873bde4cbc1d8769a04))
+* **network:** send the jump host's SSH replies to a private site through main ([#1216](https://github.com/NYCU-WinLab/carrel/issues/1216)) ([eb1afe5](https://github.com/NYCU-WinLab/carrel/commit/eb1afe5af09e4e84a9d28a1ddb99f5b048b8561a))
+* **node:** a private node's whole reconcile and replay run ([#1193](https://github.com/NYCU-WinLab/carrel/issues/1193)) ([52bb3bb](https://github.com/NYCU-WinLab/carrel/commit/52bb3bb1371cc8f92a393a6335edfcde16ae341f))
+* **node:** node-agent places machines in a private site's own range ([#1187](https://github.com/NYCU-WinLab/carrel/issues/1187)) ([709135c](https://github.com/NYCU-WinLab/carrel/commit/709135c9aa75b14ba2a7d55f5c3d3863a7535de9)), closes [#1185](https://github.com/NYCU-WinLab/carrel/issues/1185)
+* **reconcile:** skip a private site whose agent is not polling ([#1171](https://github.com/NYCU-WinLab/carrel/issues/1171)) ([18806fb](https://github.com/NYCU-WinLab/carrel/commit/18806fba55abd906afed09ebaa0f00c7b1c63fb2))
+* **sites:** cap cloud_init kept from a private site's reply ([#1218](https://github.com/NYCU-WinLab/carrel/issues/1218)) ([adbe610](https://github.com/NYCU-WinLab/carrel/commit/adbe610c815d588869a5c8261cc00f28f9c7dd76))
+* **sites:** close the [#568](https://github.com/NYCU-WinLab/carrel/issues/568) step 4 review findings ([#1215](https://github.com/NYCU-WinLab/carrel/issues/1215)) ([96d8c51](https://github.com/NYCU-WinLab/carrel/commit/96d8c513961fa617073e860a868525a84b9c9f32))
+* **sites:** keep a private site's pool clear of its owner's networks ([#1172](https://github.com/NYCU-WinLab/carrel/issues/1172)) ([c869b25](https://github.com/NYCU-WinLab/carrel/commit/c869b25f9c362d2ec7b78bda68de74732636d0f2))
+* **sites:** keep a private site's tunnel and subnet through a new pairing ([#1206](https://github.com/NYCU-WinLab/carrel/issues/1206)) ([7d85c10](https://github.com/NYCU-WinLab/carrel/commit/7d85c106a19f4738fefdd84b6ff29ccd8921b618))
+* **sites:** keep private nodes off lab-wide work, plugins and freeze ([#1167](https://github.com/NYCU-WinLab/carrel/issues/1167)) ([6865e5d](https://github.com/NYCU-WinLab/carrel/commit/6865e5d6b910d93dfbad67d454652f86393c7179))
+* **sites:** let an owner remove a machine kept on a revoked site ([#1207](https://github.com/NYCU-WinLab/carrel/issues/1207)) ([ab0374c](https://github.com/NYCU-WinLab/carrel/commit/ab0374c9239f615a22434cf951169204e2edeebf))
+* **sites:** let lab machines reach their owner's private sites ([#1197](https://github.com/NYCU-WinLab/carrel/issues/1197)) ([6cfaa7c](https://github.com/NYCU-WinLab/carrel/commit/6cfaa7cf99f89d66848f46b7bd9787436cf10d84))
+* **sites:** make a private create work and keep its rows off the lab ([#1176](https://github.com/NYCU-WinLab/carrel/issues/1176)) ([5707e3f](https://github.com/NYCU-WinLab/carrel/commit/5707e3fd90747c038fb34addf3f0b7660e273fae))
+* **sites:** name the private site in a failure on its machine ([#1204](https://github.com/NYCU-WinLab/carrel/issues/1204)) ([bc6d46e](https://github.com/NYCU-WinLab/carrel/commit/bc6d46ef6925eea8fe5c953dee01f0bc78d29640))
+* **sites:** what a live private site needed on staging ([#1196](https://github.com/NYCU-WinLab/carrel/issues/1196)) ([03ceb4f](https://github.com/NYCU-WinLab/carrel/commit/03ceb4f071efeb611785a21776f084b940687d52))
+
 ## [0.25.0](https://github.com/NYCU-WinLab/carrel/compare/v0.24.0...v0.25.0) (2026-12-01)
 
 
