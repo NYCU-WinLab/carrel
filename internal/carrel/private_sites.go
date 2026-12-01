@@ -107,7 +107,7 @@ func (e *Execution) writeSiteMarks(m siteMarks) {
 // empty pool fails with capacity_exhausted. The mark never falls below the
 // marks file nor an octet a private row already holds, so no octet is
 // handed out twice.
-func (s *Store) peekPrivateOctet(rows []site, m siteMarks) int {
+func (s *Store) peekPrivateOctet(rows []site, m siteMarks, owner int) int {
 	next := max(firstPrivateOctet, m.NextOctet)
 	if r := s.SiteGet(privatePoolKind, privatePoolID); r != nil {
 		next = max(next, integer(r["next"]))
@@ -117,11 +117,12 @@ func (s *Store) peekPrivateOctet(rows []site, m siteMarks) int {
 			next = max(next, o+1)
 		}
 	}
-	if next == skippedOctet {
+	taken := s.networkPrefixes(owner)
+	for next == skippedOctet || octetOverlaps(next, owner, taken) {
 		next++
 	}
 	if next > lastPrivateOctet {
-		fail("capacity_exhausted", "The private site address pool 10.1 to 10.99 is used up", D{"pool": "private_site_octets",
+		fail("capacity_exhausted", "The private site address pool is used up", D{"pool": "private_site_octets",
 			"limit": maxPrivateSites, "recovery": "contact_administrator"})
 	}
 	return next
@@ -129,8 +130,8 @@ func (s *Store) peekPrivateOctet(rows []site, m siteMarks) int {
 
 // nextPrivateOctet takes that octet and moves the store's mark past it, in
 // the approval's transaction, so a rollback gives it back.
-func (s *Store) nextPrivateOctet(rows []site, m siteMarks) int {
-	next := s.peekPrivateOctet(rows, m)
+func (s *Store) nextPrivateOctet(rows []site, m siteMarks, owner int) int {
+	next := s.peekPrivateOctet(rows, m, owner)
 	s.SitePut(privatePoolKind, privatePoolID, D{"next": next + 1})
 	return next
 }
@@ -205,7 +206,7 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		fail("conflict", "The request names no usable node; reject it", D{"recovery": "revise_request"})
 	}
 	if dry {
-		e.S.peekPrivateOctet(e.S.pairedSites(), e.readSiteMarks())
+		e.S.peekPrivateOctet(e.S.pairedSites(), e.readSiteMarks(), n)
 		r["status"] = "planned_approval"
 		return D{"request": publicRequests([]D{r})[0], "dry_run": true,
 			"site": D{"name": e.privateSiteName(str(t["slug"]), n, e.S.pairedSites()), "kind": siteKindPrivate}}
@@ -219,7 +220,7 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		rows := tx.S.queryPairedSites()
 		privateAllowance(rows, n)
 		marks := tx.readSiteMarks()
-		octet := tx.S.nextPrivateOctet(rows, marks)
+		octet := tx.S.nextPrivateOctet(rows, marks, n)
 		name := tx.privateSiteName(str(t["slug"]), n, rows)
 		id := tx.S.nextSiteID(rows, marks)
 		if _, err := tx.S.q.ExecContext(context.Background(), `INSERT INTO paired_sites(id,kind,tenant,state,name,prefix,nodes) VALUES(?,?,?,?,?,?,?)`,
@@ -259,4 +260,53 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 			"site": D{"id": id, "name": name, "kind": siteKindPrivate, "state": siteActive, "prefix": privatePrefix(octet), "node": carrel}}
 	})
 	return out
+}
+
+// defaultNetworks is the range NetworkSpec hands tenant n's networks from
+// when the member names no CIDR: a /18 from 10.64.0.0 (lifecycle.go).
+func defaultNetworks(n int) netip.Prefix {
+	a := uint32(0x0a400000 + (n-1)*128*128)
+	return netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(a >> 24), byte(a >> 16), byte(a >> 8), byte(a)}), 18)
+}
+
+// octetOverlaps reports whether private octet o's /16 would share addresses
+// with one of the owner's networks: its default range, or a CIDR it chose.
+// The site's routes live in the owner's routing table only, so only the
+// owner's networks can collide; such an octet is passed over.
+func octetOverlaps(o, owner int, taken []netip.Prefix) bool {
+	p := netip.MustParsePrefix(privatePrefix(o))
+	if p.Overlaps(defaultNetworks(owner)) {
+		return true
+	}
+	for _, t := range taken {
+		if p.Overlaps(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// networkPrefixes are the CIDRs of the tenant's managed networks.
+func (s *Store) networkPrefixes(n int) []netip.Prefix {
+	out := []netip.Prefix{}
+	for _, v := range s.Objects("networks", n) {
+		if p, err := netip.ParsePrefix(str(v["cidr"])); err == nil && v["mode"] == "managed" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// refusePrivatePool fails the tenant's new network when it overlaps the
+// address pool of the tenant's own private site, revoked ones too: a site
+// keeps its octet (PLAN 8.4).
+func (e *Execution) refusePrivatePool(n int, prefix netip.Prefix) {
+	for _, v := range e.S.pairedSites() {
+		if v.Kind != siteKindPrivate || v.Owner != n {
+			continue
+		}
+		if p, err := netip.ParsePrefix(v.Prefix); err == nil && p.Overlaps(prefix) {
+			fail("invalid", "Private subnet overlaps a private site's address pool", D{"recovery": "revise_request"})
+		}
+	}
 }

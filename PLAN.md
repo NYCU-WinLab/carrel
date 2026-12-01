@@ -1783,7 +1783,10 @@ another site. The rest of #567 was settled on 2026-11-30:
 - **Private address pool.** Each private site takes one second octet `O` from `10.1` to `10.99`,
   except `10.10` (the old host's `10.10.10.0/24`). The owner's network there is `10.O.N.0/24`,
   with `N` the owner's serial; gateway `.1` and machines `.10` to `.250`, as in 6.1. The pool
-  stays clear of `10.200` (tenants), `10.201` (VPN clients) and `10.251` (service egress).
+  stays clear of `10.200` (tenants), `10.201` (VPN clients) and `10.251` (service egress). An
+  octet whose `/16` overlaps one of the owner's networks (a CIDR it chose, or the `/18` its
+  default networks come from) is passed over, and the owner's new networks stay out of its
+  private site's pool; another member's networks live in another routing table and do not count.
 - **Ids.** The control plane issues every id and never reuses one: the site id is a serial, and an
   octet stays with its site id after the site is removed. The site name comes from the owner's
   slug; a site agent never names its site. Node names are kept per site. A VMID stays unique

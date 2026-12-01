@@ -91,6 +91,7 @@ func (e *Execution) NetworkSpec(t, a D, existing []D) D {
 				fail("invalid", "Private subnet overlaps infrastructure")
 			}
 		}
+		e.refusePrivatePool(n, prefix)
 		for _, v := range existing {
 			if v["mode"] == "managed" && str(v["cidr"]) != "" {
 				p, err := netip.ParsePrefix(str(v["cidr"]))
