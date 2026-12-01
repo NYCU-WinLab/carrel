@@ -284,6 +284,8 @@ func TestReviewFindingsOfPrivateSites(t *testing.T) {
 		D{"vmid": "10200"},
 		D{"vmid": "abc"},
 		D{"vmid": 10190.5},
+		D{"snapshot_bytes": "1e999"},
+		D{"thin_snapshots": []any{D{"bytes": "-1e999"}}},
 	} {
 		if badReport(bad, own, "") == "" {
 			t.Fatal("accepted", bad)

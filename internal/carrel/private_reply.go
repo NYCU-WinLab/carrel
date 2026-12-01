@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"errors"
 	"log/slog"
 	"math"
 	"strconv"
@@ -72,6 +73,10 @@ func badReport(v any, own map[int]bool, key string) string {
 		// num and integer read a numeric string as its number, so it gets
 		// the same checks; under a numeric key, any other string is wrong.
 		n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+		if errors.Is(err, strconv.ErrRange) {
+			// "1e999": num reads it as ±Inf whatever the key.
+			return "number out of range: " + key
+		}
 		if err != nil {
 			if key == "vmid" || capacityKeys[key] {
 				return "not a number: " + key
