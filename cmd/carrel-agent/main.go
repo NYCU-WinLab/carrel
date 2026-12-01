@@ -75,6 +75,8 @@ const (
 	// maxOutput matches the control plane's cap on an adapter's reply.
 	maxOutput = 32 << 20
 	retry     = 5 * time.Second
+	// maxRefusedWait caps the backoff after a 403 on a claim.
+	maxRefusedWait = 5 * time.Minute
 	// protocol is what this agent speaks; the control plane serves the
 	// current and the previous one (#561).
 	protocol = "v1"
@@ -220,6 +222,7 @@ func (l *limited) Write(p []byte) (int, error) {
 func (a *agent) loop(stop context.Context) {
 	var wg sync.WaitGroup
 	connected := false
+	wait := retry
 	a.refreshPlugins(stop)
 	for stop.Err() == nil {
 		jobs, err := a.claim(stop, false)
@@ -227,10 +230,18 @@ func (a *agent) loop(stop context.Context) {
 			connected = false
 			if stop.Err() == nil {
 				slog.Warn("claim_failed", "error", err)
-				sleep(stop, retry)
+				// A refused token stays refused (a revoked site): back off
+				// instead of asking every few seconds.
+				if errors.Is(err, errClaimRefused) {
+					wait = min(wait*2, maxRefusedWait)
+				} else {
+					wait = retry
+				}
+				sleep(stop, wait)
 			}
 			continue
 		}
+		wait = retry
 		if !connected {
 			// The control plane took a claim: the installer waits for this.
 			slog.Info("agent_connected", "node", a.cfg.Node)
@@ -330,6 +341,9 @@ func (a *agent) claim(ctx context.Context, drain bool) ([]job, error) {
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&refusal)
+		if resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("claim answered %s: %s: %w", resp.Status, refusal.Error.Message, errClaimRefused)
+		}
 		return nil, fmt.Errorf("claim answered %s: %s", resp.Status, refusal.Error.Message)
 	}
 	var answer struct {
@@ -513,6 +527,9 @@ func (a *agent) authorize(req *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 }
+
+// errClaimRefused marks a claim the control plane answered with 403.
+var errClaimRefused = errors.New("claim refused")
 
 func sleep(ctx context.Context, d time.Duration) {
 	select {

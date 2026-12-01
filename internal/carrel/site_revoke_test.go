@@ -57,3 +57,19 @@ func TestAPrivateMachineIsNotUnplaced(t *testing.T) {
 		t.Fatal("unplaced after a revoke", got)
 	}
 }
+
+// A machine kept on a revoked site names the site instead of sending its
+// owner to retry the infrastructure (#1198).
+func TestRevokedSiteMachineNamesTheSite(t *testing.T) {
+	e, st, _, _ := privateStateFixture(t)
+	m := e.S.Get("machines", "10110")
+	must(e.S.PairedSiteState(st.ID, siteRevoked))
+	f := attempt(func() { e.P.nodeOf(m) })
+	if f == nil {
+		t.Fatal("no failure")
+	}
+	got := obj(failureResult(f)["error"])
+	if got["site"] != st.Name || got["recovery"] == "retry_infrastructure" || !strings.Contains(str(got["message"]), "revoked") {
+		t.Fatal(got)
+	}
+}
