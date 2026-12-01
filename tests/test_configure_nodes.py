@@ -699,6 +699,11 @@ def test_the_site_file_places_the_backup_target():
     ):
         assert kept in config, kept
     assert module.ssh_config(config, [*nodes, module.GATEWAY, backup]) == config
+    # A file with no managed block yet keeps the other patterns of a shared Host line too.
+    fresh = module.ssh_config(
+        "Host *\n  User root\nHost carrel-backup mirror\n  User mirror\n", [*nodes, backup]
+    )
+    assert "Host mirror\n  User mirror\n" in fresh and fresh.count("Host carrel-backup\n") == 1
     for bad in (
         {"address": "backup.example", "host_key": host_key},
         {"address": "2001:db8::1", "host_key": host_key},

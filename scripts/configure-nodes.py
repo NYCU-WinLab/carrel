@@ -1042,7 +1042,7 @@ def ssh_config(existing, nodes):
     lines, skip = [], False
     for line in existing.splitlines():
         if line.startswith("Host "):
-            skip = line.split()[1] in {n["target"] for n in nodes if n.get("host")}
+            skip = line.split()[1] in {n["target"] for n in nodes if n.get("host") and not n.get("pin")}
         if not skip:
             lines.append(line)
     lines = unpinned("\n".join(lines))
@@ -1208,6 +1208,11 @@ def main():
     replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text() if AUTHORIZED.exists() else "",
                                               authorized_line(key, me["address"]) if key else None, key), 0o600)
     # The service key goes into ssh_config before CT 101 and CT 102 take it.
+    if backup_key:
+        # The pin goes in before ssh_config names the alias, so a run that
+        # stops between the two leaves the backup working.
+        trusted = ct("sh", "-c", "cat /etc/carrel/known_hosts 2>/dev/null || true")
+        ct("sh", "-c", "umask 022 && cat > /etc/carrel/known_hosts.next && chmod 644 /etc/carrel/known_hosts.next && mv /etc/carrel/known_hosts.next /etc/carrel/known_hosts", input=known_hosts(trusted, [backup_key]))
     current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
     ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, backup]))
     # 3. The gateway's forced command in CT 101.
