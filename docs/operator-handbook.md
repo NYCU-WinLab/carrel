@@ -246,14 +246,46 @@ and pins the key, and replaces a hand-written entry. On a private address, run
 `restrict,command="/usr/local/lib/carrel/backup-target.py" <CT 100's /etc/carrel/service_key.pub>`.
 A site without `backup_target` has no backup: each night logs `backup_failed`.
 These are sensitive archives. They do not contain tenant disks and are not a replacement for PBS.
-For restoration, stop the control service, restore `carrel.db` (remove stale `-wal`/`-shm` files),
-`etc/carrel/`, and `certificates/` to their original locations, set the documented ownership,
-then start the service and run `reconcile_run`. The archive also holds
-`nodes/<name>/{node.json,templates.json,site.json}` for each node; put them back under `/etc/carrel`
-on each node, mode 0644 root, before the control service starts (it reconciles at once, and a node
-without its `site.json` fails every reconcile). The result lists the SSH target of a node
-that did not answer, or whose files exceeded 256 KiB, as `missing_nodes`, and the service logs a
-warning. `carrel -backup` asks the running control service to make the backup, over the
+To restore the control plane (rehearsed on staging, #571):
+
+1. If CT 100 is gone, run `scripts/bootstrap-platform.py --admin-key <public key>` on the first
+   exit node. It creates CT 100 and leaves CT 101 to 103 running.
+2. Copy the newest archive from the backup host into CT 100 and unpack it in a scratch directory.
+   Create the service account:
+   `useradd --system --home-dir /var/lib/carrel --shell /usr/sbin/nologin carrel`.
+3. Put the files back before the service first starts, since it reconciles at once:
+   - `carrel.db` in `/var/lib/carrel/`, with no `-wal` or `-shm` files beside it;
+   - `etc/carrel/` in `/etc/carrel/`;
+   - `certificates/`, `zones/` and `sources/` in `/var/lib/carrel/`;
+   - each `files/<path>` at `<path>` (the private site CA and the telemetry token).
+   Then set the ownership: `/var/lib/carrel` and the files under it `carrel:carrel`,
+   `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
+   An archive from before #571 has no `files/`; a reinstall then makes a new private site CA,
+   and every paired node gets `403 Invalid agent token` until its site pairs again.
+4. A node that lost its own files takes `nodes/<name>/{node.json,templates.json,site.json}` back
+   under `/etc/carrel`, mode 0644 root, before the service starts: a node without its `site.json`
+   fails every reconcile.
+5. Install the release that made the archive with `deploy-go.py`; a newer one migrates the
+   database. It starts the service on the restored database.
+6. Run `reconcile_run`, then check that `node_list` shows every node connected, that a member's
+   name and port answer, and that `machine_create` works.
+
+On staging this took 2 minutes 45 seconds from a destroyed CT 100 to a healthy service, with the
+archive at hand.
+
+A restore loses every change after the archive. A machine created after it keeps running on its
+node, but carrel no longer knows it: its public ports and jump access stop, and the next
+`machine_create` takes the same VMID and fails with `VMID exists on another node`. Find such
+guests by their `tenant-<n>` tag with no machine record, let the owner save what they need, then
+remove them with `pct destroy`. Approvals given after the archive are lost too, and so are site
+ids and octets handed out after it (#1155): a site paired after the archive pairs again.
+
+While the control plane is down, names over HTTPS, public ports, the jump host (with the machines
+it last knew), and guests' DNS and outbound traffic keep working. MCP and every change stop, and
+node agents retry until it is back.
+
+A backup lists the SSH target of a node that did not answer, or whose files exceeded 256 KiB, as
+`missing_nodes`, and the service logs a warning. `carrel -backup` asks the running control service to make the backup, over the
 control socket `/var/lib/carrel/control.sock` (mode 0600, user `carrel`), because only the service
 reaches nodes on the agent transport. When the service does not answer (it is stopped, or stops
 midway), the timer makes the backup
@@ -276,8 +308,6 @@ the backup host. There, ssh offers `node_key` first, so a backup that lands does
 3. In CT 100, run `systemctl start carrel-backup.service` and check that the journal says
    `backup_complete`. If it fails, put the `node_key` line back and check the new line.
 
-The backup's database was restored to a temporary
-location and passed SQLite integrity checking; a full infra/tenant disaster restore is pending.
 
 ### Install a private site
 

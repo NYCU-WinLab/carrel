@@ -102,6 +102,21 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 			return nil, e
 		}
 	}
+	// Files a reinstall makes anew, so a restore without them breaks what
+	// they sign or name (#571): the private site CA (a new one refuses every
+	// paired node) and the telemetry token. They go under files/ with their
+	// full path.
+	for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.TelemetryTokenFile} {
+		if path == "" {
+			continue
+		}
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if e = add(path, "files"+filepath.ToSlash(filepath.Clean(path))); e != nil {
+			return nil, e
+		}
+	}
 	certificates := p.execution(ctx).CertificateDir()
 	if _, e = os.Stat(certificates); e == nil {
 		if e = add(certificates, "certificates"); e != nil {

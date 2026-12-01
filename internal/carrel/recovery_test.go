@@ -140,6 +140,16 @@ func TestBackupRoundTripPreservesDatabaseConfigAndSymlinks(t *testing.T) {
 	must(os.WriteFile(filepath.Join(cert, "archive", "certificate"), []byte("certificate"), 0600))
 	must(os.Symlink("../archive/certificate", filepath.Join(cert, "live", "certificate")))
 	p.Store.OAuthPut("client", "old-client", D{"client_id": "old-client"}, 0)
+	// A reinstall makes these anew, and a new private site CA refuses every
+	// paired node (#571).
+	must(os.MkdirAll(filepath.Join(config, "private-site-ca"), 0700))
+	p.Config.PrivateSiteCACertFile = filepath.Join(config, "private-site-ca", "ca.pem")
+	p.Config.PrivateSiteCAKeyFile = filepath.Join(config, "private-site-ca", "ca.key")
+	p.Config.TelemetryTokenFile = filepath.Join(config, "telemetry_token")
+	for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.TelemetryTokenFile} {
+		must(os.WriteFile(path, []byte("fixture"), 0600))
+	}
+	kept := func(path string) string { return "files" + filepath.ToSlash(path) }
 	nodeDown := false
 	b.call = func(r D, target string) (any, error) {
 		if r["op"] == "node_files" {
@@ -186,6 +196,11 @@ func TestBackupRoundTripPreservesDatabaseConfigAndSymlinks(t *testing.T) {
 		}
 		if !files["etc/carrel/node_key"] || !files["etc/carrel/service_key"] || !files["certificates/live/certificate"] {
 			t.Fatal("incomplete backup")
+		}
+		for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.TelemetryTokenFile} {
+			if !files[kept(path)] {
+				t.Fatalf("%s missing from the backup", kept(path))
+			}
 		}
 		if !nodeDown && (!files["nodes/carrel01/node.json"] || !files["nodes/carrel01/templates.json"]) {
 			t.Fatal("node files missing from the backup")
