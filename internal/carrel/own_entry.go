@@ -29,6 +29,9 @@ type ownEntry struct {
 
 const ownEntryKind = "own_entries"
 
+// ownEntryLimit bounds the records one tenant keeps on its own addresses.
+const ownEntryLimit = 64
+
 var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
 func (e *Execution) ownEntries(n int) []ownEntry { return rowsOf[ownEntry](e.S, ownEntryKind, n) }
@@ -57,6 +60,9 @@ func (e *Execution) ownEntryOpen(a, t D) D {
 			}
 			return D{"port": e.publicOwnEntry(x, n), "quota_after": e.Quota(t, "")}
 		}
+	}
+	if len(e.ownEntries(n)) >= ownEntryLimit {
+		fail("quota_exceeded", fmt.Sprintf("At most %d records on your own addresses; close one with port_close first", ownEntryLimit), D{"recovery": "resolve_prerequisite"})
 	}
 	if !dry {
 		e.Put(ownEntryKind, entry.ID, n, entry)
@@ -100,6 +106,9 @@ func (e *Execution) checkOwnAddress(raw string) string {
 				refuse()
 			}
 		}
+		if e.inPublicPool(ip) {
+			refuse()
+		}
 		return ip.String()
 	}
 	name := strings.ToLower(strings.TrimSuffix(raw, "."))
@@ -116,6 +125,22 @@ func (e *Execution) checkOwnAddress(raw string) string {
 		}
 	}
 	return name
+}
+
+// inPublicPool says whether ip lies in a range NetBox assigns to carrel, whole
+// ranges, so held and free addresses are both the lab's.
+func (e *Execution) inPublicPool(ip netip.Addr) bool {
+	if !ip.Is4() {
+		return false
+	}
+	for _, r := range dicts(obj(e.S.SiteGet("public_pool", "netbox"))["ranges"]) {
+		start, err1 := netip.ParsePrefix(str(r["start"]))
+		end, err2 := netip.ParsePrefix(str(r["end"]))
+		if err1 == nil && err2 == nil && start.Addr().Is4() && end.Addr().Is4() && start.Addr().Compare(ip) <= 0 && ip.Compare(end.Addr()) <= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // publicOwnEntry is a record as port_list shows it.
