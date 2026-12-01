@@ -266,6 +266,54 @@ the backup host. There, ssh offers `node_key` first, so a backup that lands does
 The backup's database was restored to a temporary
 location and passed SQLite integrity checking; a full infra/tenant disaster restore is pending.
 
+### Install a private site
+
+A member's own Proxmox host behind their NAT becomes a private site (PLAN 8.4). It has no CT 100,
+CT 101 or public address, takes nothing over SSH from the lab, and reaches the lab over 1
+WireGuard tunnel. Install it from a release archive, not a checkout:
+
+1. Write a site file with `"private": true`. It lists `nodes`, `underlay_interface` and `storage`,
+   and must not set `exit_nodes`, `public`, `public_entries` or `ipv6`. `uplink_interface` names
+   the interface the site's traffic leaves by; without it, the interface of the default route.
+2. Download `carrel-<tag>-linux-amd64.tar.gz` and its `SHA256SUMS` from the release, and unpack
+   the archive's `scripts/` to run `install.sh` from it.
+3. Run it as root with the archive and its digest:
+
+   ```sh
+   scripts/install.sh --site site.json \
+     --agent-archive carrel-<tag>-linux-amd64.tar.gz --agent-sha256 <digest from SHA256SUMS>
+   ```
+
+   A digest that does not match stops it before anything changes. Another node of the same site
+   adds `--join <first node>`.
+4. Pair the node, then start its agent. The member gets the token, `pairing_url` and
+   `ca_sha256` from `site_pair`, and an admin approves the request (see "Pairing listener"):
+
+   ```sh
+   /usr/local/lib/carrel/carrel-agent -pair <pairing_url> -ca-sha256 <ca_sha256> -node <node> < token
+   systemctl start carrel-agent
+   ```
+
+What the node then does by itself:
+
+| Part | What it does |
+|---|---|
+| Egress | Each node is its own SDN exit and masquerades its tenants out of its uplink (`carrel_snat`). |
+| EVPN | Peers and the underlay filter cover the site's own nodes only; a single node takes VXLAN and BGP from nobody. |
+| Resolver | `carrel-resolver` answers its guests at their gateway `10.O.N.1`, with `.internal` names from node-agent and the rest from the node's resolvers. |
+| Readiness | The agent relays its guests' reports and key pulls from `10.O.N.1:8080` to the control plane. |
+| Tunnel | `wg-lab` reaches the owner's lab `/24` and the jump host. Its key, `/etc/carrel/wg/site.key`, is made at install. |
+
+The tunnel comes up over the next maintenance reconciles:
+
+1. The agent reports the site's key.
+2. The lab exit node adds its peer and reports its own key.
+3. The site gets the exit node as its peer.
+
+On the lab side the exit node needs UDP 31300 open on its public address.
+
+A live test on a real NAT'd Proxmox host stays in #570.
+
 ## Upgrade and rollback
 
 ### Order
@@ -560,8 +608,8 @@ The agent then renews its certificate by sending its redeem again.
 The pairing listener asks for a client certificate but does not require one. On every agent
 request it checks that the certificate chains to the private site CA, that the site is active and
 holds that node, that the agent claims as that node, and that the certificate's key is the one the
-approved request holds. Private nodes still take no jobs: the router refuses them until routing is
-scoped to their owner.
+approved request holds. Jobs reach a private node only for its owner's machines, and its answers are checked as untrusted
+(#1170 to #1177).
 
 Approval keeps the next site id and octet in `site_marks_file` too, `site-marks.json` next to the
 database by default, and writes it before the approval commits. A restore of an older store rewinds
