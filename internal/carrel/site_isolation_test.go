@@ -57,10 +57,13 @@ func TestReconcileSendsAPrivateSiteOnlyItsOwnersState(t *testing.T) {
 		t.Fatal("the private site lacks its own state", text)
 	}
 	labText := string(encoded(lab[0]))
-	for _, want := range []string{"bob", "TOKEN-bob", "10110", "10111"} {
+	for _, want := range []string{"bob", "TOKEN-bob", "10111"} {
 		if !strings.Contains(labText, want) {
 			t.Fatal("the lab state lost", want)
 		}
+	}
+	if strings.Contains(labText, "10110") {
+		t.Fatal("the lab state holds the private machine")
 	}
 	if e.S.SiteGet("reconcile", "sent:alice") == nil {
 		t.Fatal("the private site keeps no sent state")

@@ -121,14 +121,23 @@ func (h *AgentHub) Call(ctx context.Context, request D, node, target string) (an
 // may be off, or may take a job and never answer while the caller holds the
 // writer. Its jobs fail when nobody takes them within privateClaimWithin,
 // and every call to it ends within privateCallCeiling.
+// A create clones a disk on the owner's host, which can outlast the
+// ceiling; it gets privateCreateCeiling, so the caller does not give up
+// while the agent still builds the machine. Moving calls off the writer
+// (#800) is what lifts these bounds.
 var (
-	privateClaimWithin = 10 * time.Second
-	privateCallCeiling = 2 * time.Minute
+	privateClaimWithin   = 10 * time.Second
+	privateCallCeiling   = 2 * time.Minute
+	privateCreateCeiling = 10 * time.Minute
 )
 
 // CallPrivate is Call for a private site's node, within those bounds.
 func (h *AgentHub) CallPrivate(ctx context.Context, request D, node, target string) (any, error) {
-	return h.call(ctx, request, node, target, min(callTimeout(request, target), privateCallCeiling), privateClaimWithin)
+	ceiling := privateCallCeiling
+	if request["op"] == "create" {
+		ceiling = privateCreateCeiling
+	}
+	return h.call(ctx, request, node, target, min(callTimeout(request, target), ceiling), privateClaimWithin)
 }
 
 // errAgentDidNotClaim fails a private site's job nobody took in time.

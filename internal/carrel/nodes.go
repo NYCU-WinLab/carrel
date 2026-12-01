@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -112,7 +113,7 @@ func fetchInventory(ctx context.Context, b Backend, n nodeRef) (any, error) {
 }
 
 func checkInventoryNode(v any, n nodeRef) error {
-	if name, ok := obj(v)["node"]; ok && name != n.Name {
+	if name, ok := obj(v)["node"]; ok && name != n.Name && !storedNodeOf(n.Name, str(name)) {
 		slog.Error("node_name_mismatch", "configured", n.Name, "reported", name)
 		return Failure{D{"ok": false, "error": D{"code": "backend_unavailable", "message": "A node answers under another name; operators must fix the site configuration", "recovery": "retry_infrastructure"}}}
 	}
@@ -429,3 +430,19 @@ func (e *Execution) drained(name string) bool {
 
 // record stores the node on a machine.
 func (n nodeRef) record(spec D) D { return merge(spec, D{"node": n.Name}) }
+
+// storedNodeOf reports whether carrel name is a stored site's name for the
+// Proxmox node reported: s<id>-<node> (pairedNodeName). A stored site's
+// node answers under its own name, which carrel prefixes to keep every
+// site's node names apart (#1088, #1098).
+func storedNodeOf(name, reported string) bool {
+	rest, ok := strings.CutPrefix(name, "s")
+	if !ok {
+		return false
+	}
+	id, node, ok := strings.Cut(rest, "-")
+	if !ok || id == "" || strings.Trim(id, "0123456789") != "" {
+		return false
+	}
+	return reported != "" && node == reported
+}

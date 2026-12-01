@@ -85,12 +85,13 @@ func TestAPrivateSiteGetsOnlyItsOwnersRows(t *testing.T) {
 
 func TestALabSiteKeepsTheLabState(t *testing.T) {
 	e, _, _, _ := privateStateFixture(t)
-	lab := e.S.Desired()
+	lab := e.withoutPrivateMachines(e.S.Desired())
 	if got := e.siteState(lab, e.P.home()); !reflect.DeepEqual(got, lab) {
 		t.Fatal("the lab state changed")
 	}
-	if len(dicts(lab["machines"])) != 3 || len(dicts(lab["tenants"])) != 2 {
-		t.Fatal("the lab state lost rows", lab)
+	// Every row but the private machine (#1098).
+	if len(dicts(lab["machines"])) != 2 || len(dicts(lab["tenants"])) != 2 || strings.Contains(string(encoded(lab)), "10110") {
+		t.Fatal("the lab state's rows", lab["machines"])
 	}
 }
 

@@ -430,7 +430,7 @@ func (p *Platform) reconcileKey(s site) string {
 }
 
 func (e *Execution) Reconcile() D {
-	state := e.S.Desired()
+	state := e.withoutPrivateMachines(e.S.Desired())
 	domains := withFrozenDomains(dicts(state["domains"]), e.S.Objects("domains"), frozenRows(e.S))
 	for _, d := range domains {
 		if d["state"] == "configuring" {

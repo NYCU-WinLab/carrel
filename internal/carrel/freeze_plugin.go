@@ -53,6 +53,10 @@ func (e *Execution) siteFreezeNode(s site) string {
 // node reports the freeze plugin as supported. The reason is the first
 // node's own, from its Probe.
 func (p *Platform) freezeProblem(s site) string {
+	if s.Kind == siteKindPrivate {
+		// Its backups would sit on its owner's host (#1098).
+		return "A private site does not offer this"
+	}
 	reason := "No node reports the freeze plugin"
 	for _, n := range s.Nodes {
 		for _, pl := range p.Hub.Plugins(n.Name, time.Now()) {

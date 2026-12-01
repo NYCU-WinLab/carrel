@@ -91,3 +91,18 @@ func privateTenantPrefix(prefix string, n int) string {
 	a := p.Addr().As4()
 	return fmt.Sprintf("%d.%d.%d.0/24", a[0], a[1], n)
 }
+
+// withoutPrivateMachines is the lab state with no machine of a private
+// site: a lab node, the gateway's hosts and the jump host never hold one,
+// and its address is in another site's pool (#1098). Reconcile builds every
+// lab request from it.
+func (e *Execution) withoutPrivateMachines(state D) D {
+	machines := []D{}
+	for _, m := range dicts(state["machines"]) {
+		if e.P.siteOf(m).Kind != siteKindPrivate {
+			machines = append(machines, m)
+		}
+	}
+	state["machines"] = machines
+	return state
+}
