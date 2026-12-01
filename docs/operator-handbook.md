@@ -501,9 +501,31 @@ again, then stores the site active in 1 transaction with the request. It issues:
   it;
 - the node name `s<id>-<node>`.
 
-The agent's certificate is issued when the agent fetches it (#1093, part 2). Until then, and while
-the site is revoked, no agent of it is admitted. A request does not expire; reject one that is no
-longer wanted.
+A request does not expire; reject one that is no longer wanted.
+
+#### Private site certificates
+
+The agent of an approved site fetches its client certificate by sending its redeem again, with the
+same token and key (#1153). While the site is active, the answer (`200`, `state: active`) carries a
+certificate for that key, valid 7 days, and sending the redeem again renews it. A revoked site gets
+the same `403` as an unknown token.
+
+The certificate comes from a CA of its own, set with both keys:
+
+| Key | Value |
+|---|---|
+| `private_site_ca_cert_file`, `private_site_ca_key_file` | the private site CA and its key |
+
+It must not be `pairing_ca_file` or the lab root in `agent_client_ca_file`. Without it, a fetch
+answers `503` and no private agent signs in. The certificate is for client use only, names the
+node `s<id>-<node>` and carries the URI `urn:carrel:site:<id>:<node>`; nothing is copied from the
+agent's request.
+
+The pairing listener asks for a client certificate but does not require one. On every agent
+request it checks that the certificate chains to the private site CA, that the site is active and
+holds that node, that the agent claims as that node, and that the certificate's key is the one the
+approved request holds. Private nodes still take no jobs: the router refuses them until routing is
+scoped to their owner.
 
 Approval keeps the next site id and octet in `site_marks_file` too, `site-marks.json` next to the
 database by default, and writes it before the approval commits. A restore of an older store rewinds

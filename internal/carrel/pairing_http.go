@@ -206,7 +206,10 @@ func (p *Platform) PairingTLS() (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, nil
+	// A private site's agent signs in with a client certificate (#1153);
+	// it is asked for, never required, so a redeem works without one, and
+	// privateAgentAllowed checks it on every request.
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13, ClientAuth: tls.RequestClientCert}, nil
 }
 
 // PairingConnections caps the pairing listener's open connections, counted
@@ -451,6 +454,13 @@ func (p *Platform) pairingHandler(limit *ipLimiter) http.Handler {
 			jsonResponse(w, 403, pairingRefused)
 			return
 		}
+		// A redeem sent again after approval fetches the site's
+		// certificate (#1153); it reads the store and never waits for the
+		// writer.
+		if out, code := p.privateSiteCertificate(in.Token, key, time.Now()); code != 0 {
+			jsonResponse(w, code, out)
+			return
+		}
 		// Only a token that names a stored code, or a pending request this
 		// token already filed, goes on to the writer; the rest are refused
 		// on a read, so a stranger never queues behind a long operation.
@@ -491,11 +501,4 @@ func (p *Platform) pairingHandler(limit *ipLimiter) http.Handler {
 	// certificate is never accepted here.
 	p.agentRoutes(mux, p.privateAgentAllowed)
 	return mux
-}
-
-// privateAgentAllowed admits the agent of a stored private site. Such an
-// agent signs in with the certificate its approval issues (#1093); until
-// then, none is admitted. It never reads lab nodes' entries.
-func (p *Platform) privateAgentAllowed(r *http.Request, node string) bool {
-	return false
 }

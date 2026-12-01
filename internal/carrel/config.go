@@ -157,6 +157,11 @@ type Config struct {
 	PairingCertFile string `json:"pairing_cert_file,omitempty"`
 	PairingKeyFile  string `json:"pairing_key_file,omitempty"`
 	PairingCAFile   string `json:"pairing_ca_file,omitempty"`
+	// PrivateSiteCACertFile and PrivateSiteCAKeyFile are the CA that signs
+	// private site agents' client certificates (#1153), set together. It is
+	// neither the lab step-ca nor the pairing CA.
+	PrivateSiteCACertFile string `json:"private_site_ca_cert_file,omitempty"`
+	PrivateSiteCAKeyFile  string `json:"private_site_ca_key_file,omitempty"`
 	// SiteMarksFile keeps the next private site id and octet outside the
 	// store, so a restore of an older store never hands them out again
 	// (#1155). It defaults to site-marks.json next to the database.
@@ -525,6 +530,9 @@ func (c Config) Validate() error {
 		}
 	}
 	if err := c.validatePairing(); err != nil {
+		return err
+	}
+	if err := c.validatePrivateSiteCA(); err != nil {
 		return err
 	}
 	if len(c.ServiceEnvOldKeys) > 0 && c.ServiceEnvKey == "" {
