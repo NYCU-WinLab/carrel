@@ -106,3 +106,11 @@ def test_a_lab_site_has_no_private_input_or_sdn_change():
     layout = mod.site_layout("n1", LAB)
     assert layout["sdn_exits"] == ["n1"] and layout["private"] is False and layout["uplink"] is None
     assert "8080" not in mod.tenant_host_nft([])
+
+
+def test_private_resolver_golden():
+    assert mod.private_resolver_conf() == (GOLDEN / "private-resolver.conf").read_text()
+    assert f"--conf-file={mod.RESOLVER_CONF}" in mod.RESOLVER_UNIT
+    # The tenant vnets only: never the uplink, tailscale0 or the guests' taps.
+    listens = [line for line in mod.private_resolver_conf().splitlines() if line.startswith("interface=")]
+    assert listens == [f"interface=t{d}*" for d in range(10)]

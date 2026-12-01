@@ -1201,6 +1201,38 @@ def lab_peer(state):
     return {"public_key": peer["public_key"], "endpoint": f"{host}:{port}", "allowed": sorted(set(allowed))}
 
 
+PRIVATE_HOSTS = STATE / "private-hosts"
+
+
+def private_hosts(state):
+    """The .internal names of a private site's machines for its node's resolver
+    (#1115), in the format gateway-sync.py writes for CT 101."""
+    slugs = {}
+    for t in state["tenants"]:
+        n, _ = tenant_config(t)
+        slugs[n] = t["slug"]
+    lines = []
+    for m in state.get("machines", []):
+        n = integer(m["tenant_n"], 1, 254)
+        if n in slugs:
+            lines.append(f"{ipaddress.IPv4Address(m['ip'])} {label(m['name'])}.{slugs[n]}.internal")
+    return "".join(line + "\n" for line in sorted(lines))
+
+
+def resolver(state):
+    """Write the names and have the resolver read them again, on a private
+    site's node only. A failure stays here, as in vpn()."""
+    if not private_site():
+        return {}
+    try:
+        # Readable by dnsmasq, which reads it again after dropping root.
+        if write(PRIVATE_HOSTS, private_hosts(state), 0o644):
+            run("systemctl", "reload-or-restart", "carrel-resolver")
+        return {}
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
 def site_link(state):
     """A private site's end of its tunnel to the lab (#1182): wg-lab in the tenant
     VRF, one peer (the lab exit node), routes to the owner's lab and the jump
@@ -2072,6 +2104,7 @@ WantedBy=multi-user.target
     tunnels = vpn(state)
     star = sites(state)
     link = site_link(state)
+    names = resolver(state)
     site6 = ipv6(state, v6)
     write(STATE / "vips.json", json.dumps(vip_targets(state)))
     if write("/etc/systemd/system/carrel-vip-probe.service", VIP_PROBE_UNIT):
@@ -2094,6 +2127,8 @@ WantedBy=multi-user.target
         out["sites"] = star
     if link:
         out["lab_link"] = link
+    if names:
+        out["resolver"] = names
     if site6:
         out["ipv6"] = site6
     # Last, so a failure above never leaves the node reporting a revision it
