@@ -1293,11 +1293,32 @@ def site_main_routes(wanted):
     protocol number are ever removed."""
     if not (NET / "xvrf_tenants").exists():
         return
+    site_rules(wanted)
     for prefix in sorted(wanted):
         run("ip", "route", "replace", prefix, "via", "10.255.255.2", "dev", "xvrf_tenants", "proto", str(SITE_PROTO))
     for r in json.loads(run("ip", "-j", "route", "show", "proto", str(SITE_PROTO)) or "[]"):
         if r.get("dst") not in wanted:
             run("ip", "route", "del", str(r.get("dst")), "proto", str(SITE_PROTO))
+
+
+SITE_RULE_PRIORITY = 1598  # before the public table rules of install-network.py (1599 and up)
+
+
+def site_rules(wanted):
+    """`to <site prefix> lookup main` for each live site (#1211). The jump
+    host's SSH replies (priority 1605) and the exit node's own connections
+    (1601) would otherwise take the public table and never reach a site.
+    Only rules at this priority are ever removed."""
+    have = set()
+    for r in json.loads(run("ip", "-j", "rule", "show", "priority", str(SITE_RULE_PRIORITY)) or "[]"):
+        dst = str(r.get("dst", ""))
+        if r.get("dstlen") is not None and "/" not in dst:
+            dst = f"{dst}/{r['dstlen']}"
+        have.add(dst)
+    for prefix in sorted(wanted - have):
+        run("ip", "rule", "add", "to", prefix, "lookup", "main", "priority", str(SITE_RULE_PRIORITY))
+    for prefix in sorted(have - wanted):
+        run("ip", "rule", "del", "to", prefix, "lookup", "main", "priority", str(SITE_RULE_PRIORITY))
 
 
 LAB_DEV = "wg-lab"

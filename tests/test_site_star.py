@@ -116,6 +116,11 @@ def test_the_main_table_reaches_each_site_through_the_vrf(star):
     for prefix in ("10.1.3.0/24", "10.2.4.0/24"):
         assert f"ip route replace {prefix} via 10.255.255.2 dev xvrf_tenants proto 97" in order
     assert "ip route del 10.9.9.0/24 proto 97" in order
+    # The jump host's SSH replies and the node's own connections to a live
+    # site take main, not the public table (#1211).
+    for prefix in ("10.1.3.0/24", "10.2.4.0/24"):
+        assert f"ip rule add to {prefix} lookup main priority 1598" in order
+    assert "ip rule del to 10.9.9.0/24 lookup main priority 1598" in order
     # With no site left, they go too.
     calls.clear()
     routes[:] = [{"dst": "10.1.3.0/24"}]
