@@ -84,11 +84,15 @@ func (a *agent) renewLoop(ctx context.Context) {
 		if c := a.cert.Load(); c != nil {
 			now := time.Now()
 			switch {
-			case now.After(c.Leaf.NotAfter):
+			case now.After(c.Leaf.NotAfter) && a.cfg.PairingTokenFile == "":
 				// The CA renews no expired certificate: an operator enrols again.
 				slog.Error("certificate_expired", "expired", c.Leaf.NotAfter.UTC().Format(time.RFC3339))
 			case renewDue(c.Leaf, now):
-				if err := a.renew(ctx); err != nil {
+				renew := a.renew
+				if a.cfg.PairingTokenFile != "" {
+					renew = a.renewPrivate
+				}
+				if err := renew(ctx); err != nil {
 					slog.Warn("certificate_renew_failed", "error", err, "expires", c.Leaf.NotAfter.UTC().Format(time.RFC3339))
 				} else {
 					slog.Info("certificate_renewed", "expires", a.cert.Load().Leaf.NotAfter.UTC().Format(time.RFC3339))
@@ -202,7 +206,12 @@ func (a *agent) saveCertificate(chain, key []byte) error {
 	if pair.Leaf, err = x509.ParseCertificate(pair.Certificate[0]); err != nil {
 		return err
 	}
-	if len(pair.Leaf.DNSNames) != 1 || pair.Leaf.DNSNames[0] != a.cfg.CertificateName {
+	if a.cfg.PairingTokenFile != "" {
+		// A private site's certificate names its carrel node.
+		if pair.Leaf.Subject.CommonName != a.cfg.Node {
+			return fmt.Errorf("the control plane returned a certificate for %s, not %s", pair.Leaf.Subject.CommonName, a.cfg.Node)
+		}
+	} else if len(pair.Leaf.DNSNames) != 1 || pair.Leaf.DNSNames[0] != a.cfg.CertificateName {
 		return fmt.Errorf("the CA returned a certificate for %v, not %s", pair.Leaf.DNSNames, a.cfg.CertificateName)
 	}
 	// Both files are written in full before either is renamed, so only a
