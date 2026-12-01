@@ -143,7 +143,7 @@ func TestLedgerRecordsBelongToTheirSite(t *testing.T) {
 	held := pluginObject{ID: "x/y/10199/s", Plugin: "x", Kind: "y", Name: "s", VMID: 10199, State: "ready", DiskGB: 7, Site: "gpu"}
 	p.Store.Put(pluginObjectRows, held.ID, 1, decode(string(encoded(held))))
 	for node, want := range map[string]int{"carrel01": 0, "carrel03": 1} {
-		_, holds := e.nodeLoad(nodeRef{node, map[string]string{"carrel01": "node-01", "carrel03": "node-03"}[node]}, nil)
+		_, holds := e.nodeLoad(nodeRef{Name: node, Target: map[string]string{"carrel01": "node-01", "carrel03": "node-03"}[node]}, nil)
 		if len(holds) != want {
 			t.Errorf("%s holds %d", node, len(holds))
 		}

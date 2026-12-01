@@ -97,14 +97,14 @@ func (p *Platform) nodeConfigs() []NodeConfig {
 // first is the node that serves what belongs to the whole site: image
 // files, the fetcher and the desired state's revision.
 func (s site) first() nodeRef {
-	return nodeRef{s.Nodes[0].Name, s.Nodes[0].Target}
+	return nodeRef{Name: s.Nodes[0].Name, Target: s.Nodes[0].Target, Private: s.Kind == siteKindPrivate}
 }
 
 // refs is the site's nodes as node references.
 func (s site) refs() []nodeRef {
 	out := []nodeRef{}
 	for _, n := range s.Nodes {
-		out = append(out, nodeRef{n.Name, n.Target})
+		out = append(out, nodeRef{Name: n.Name, Target: n.Target, Private: s.Kind == siteKindPrivate})
 	}
 	return out
 }

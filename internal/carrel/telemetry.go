@@ -350,7 +350,7 @@ func (p *Platform) reportCapacity() {
 		}
 		t.Gauge("carrel.node.reachable", "1", 1, "node", n.Name)
 		reservations, snapshots := e.nodeLoad(n, nil)
-		c := summarize(obj(inventories[i]), reservations, snapshots, times[i])
+		c := summarize(obj(inventories[i]), reservations, snapshots, times[i], n.Private)
 		allocatable, disk, memory := obj(c["allocatable"]), obj(obj(c["physical"])["disk"]), obj(obj(c["physical"])["memory"])
 		for _, dim := range []struct {
 			key, name, unit string

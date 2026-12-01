@@ -32,6 +32,17 @@ func watermark(used, total float64) string {
 	return "ok"
 }
 
+// memoryReserve is the RAM admission keeps back for the node itself. A lab
+// node keeps 8 GiB. A private site's host belongs to its owner and is often
+// small, so it keeps a quarter of its RAM, at least 1 GiB and at most 8 GiB
+// (#1200).
+func memoryReserve(total float64, private bool) (float64, string) {
+	if !private {
+		return 8 * GiB, "fixed_8_gib"
+	}
+	return min(8*GiB, max(1*GiB, total*0.25)), "private_site_quarter_of_ram_1_to_8_gib"
+}
+
 // diskHold is an object that may hold up to DiskGB of its node's storage: a
 // snapshot, or a plugin object of a disk kind.
 type diskHold struct {
@@ -42,7 +53,7 @@ type diskHold struct {
 	Name string
 }
 
-func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time) D {
+func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time, private bool) D {
 	status, storage := obj(inventory["status"]), obj(inventory["storage"])
 	byID := map[int]D{}
 	cpu, memory := 0.0, 0.0
@@ -104,7 +115,8 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 	}
 	disk += untracked
 	cpuLimit := num(info["cpus"]) * 4
-	memLimit := max(0, (totalMem-8*GiB)*0.9)
+	reserve, basis := memoryReserve(totalMem, private)
+	memLimit := max(0, (totalMem-reserve)*0.9)
 	diskLimit := totalDisk * 1.5
 	level := watermark(usedDisk, totalDisk)
 	// A thin pool whose metadata is full stops every write, however much
@@ -140,7 +152,7 @@ func summarize(inventory D, reservations []D, snapshots []diskHold, at time.Time
 			physicalDisk["thin_metadata_readable"] = true
 		}
 	}
-	return D{"checked_at": at.UTC().Format(time.RFC3339Nano), "scope": scope(inventory), "units": D{"memory": "GiB", "disk": "GiB", "cpu_utilization": "fraction"}, "physical": D{"cpu": D{"logical_cpus": info["cpus"], "cores": cores, "utilization": status["cpu"]}, "memory": D{"total": totalMem / GiB, "used": usedMem, "free": freeMem}, "disk": physicalDisk}, "allocatable": D{"vcpu": D{"limit": cpuLimit, "committed": cpu, "remaining": max(0, cpuLimit-cpu)}, "memory_gib": D{"limit": memLimit / GiB, "committed": memory / GiB, "remaining": max(0, memLimit-memory) / GiB}, "disk_gib": D{"limit": diskLimit / GiB, "committed": disk / GiB, "remaining": diskRemaining}}, "policy": D{"cpu_overcommit": 4, "memory_reserve_gib": 8, "memory_fraction": 0.9, "disk_overcommit": 1.5, "disk_usage_warning": diskWarning, "disk_usage_ceiling": diskCeiling, "disk_usage_critical": diskCritical, "storage_watermark": level, "snapshot_accounting": accounting, "snapshot_headroom_gib": max(0, headroom) / GiB, "storage_admission_blocked": blocked, "disk_accounting": "all_guest_storage_volumes", "cpu_memory_accounting": "running unmanaged guests plus all allocated Carrel machines (including stopped)", "tenant_quotas_apply_separately": true, "stopped_machines_retain_capacity": true, "cpu_is_shared": true, "quota_is_a_ceiling_not_a_capacity_reservation": true, "reserves_capacity": false}, "gpu": D{"allocation_supported": false, "inventory": "unknown"}}
+	return D{"checked_at": at.UTC().Format(time.RFC3339Nano), "scope": scope(inventory), "units": D{"memory": "GiB", "disk": "GiB", "cpu_utilization": "fraction"}, "physical": D{"cpu": D{"logical_cpus": info["cpus"], "cores": cores, "utilization": status["cpu"]}, "memory": D{"total": totalMem / GiB, "used": usedMem, "free": freeMem}, "disk": physicalDisk}, "allocatable": D{"vcpu": D{"limit": cpuLimit, "committed": cpu, "remaining": max(0, cpuLimit-cpu)}, "memory_gib": D{"limit": memLimit / GiB, "committed": memory / GiB, "remaining": max(0, memLimit-memory) / GiB}, "disk_gib": D{"limit": diskLimit / GiB, "committed": disk / GiB, "remaining": diskRemaining}}, "policy": D{"cpu_overcommit": 4, "memory_reserve_gib": reserve / GiB, "memory_reserve_basis": basis, "memory_fraction": 0.9, "disk_overcommit": 1.5, "disk_usage_warning": diskWarning, "disk_usage_ceiling": diskCeiling, "disk_usage_critical": diskCritical, "storage_watermark": level, "snapshot_accounting": accounting, "snapshot_headroom_gib": max(0, headroom) / GiB, "storage_admission_blocked": blocked, "disk_accounting": "all_guest_storage_volumes", "cpu_memory_accounting": "running unmanaged guests plus all allocated Carrel machines (including stopped)", "tenant_quotas_apply_separately": true, "stopped_machines_retain_capacity": true, "cpu_is_shared": true, "quota_is_a_ceiling_not_a_capacity_reservation": true, "reserves_capacity": false}, "gpu": D{"allocation_supported": false, "inventory": "unknown"}}
 }
 
 // Capacity sums the given sites, or every site when none is given.

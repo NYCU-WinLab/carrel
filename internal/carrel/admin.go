@@ -60,7 +60,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 			reservations, snapshots := e.nodeLoad(n, nil)
 			programs := obj(obj(inventory)["programs"])
-			entry = merge(entry, D{"capacity": summarize(obj(inventory), reservations, snapshots, time.Now()), "inventory": inventory,
+			entry = merge(entry, D{"capacity": summarize(obj(inventory), reservations, snapshots, time.Now(), n.Private), "inventory": inventory,
 				"programs": programs, "programs_current": programs["version"] == Version && programs["intact"] == true})
 			// Whether the node holds the last state this control plane sent
 			// it; unknown until this process has reconciled the node (#603).

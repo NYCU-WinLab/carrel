@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 )
@@ -9,7 +10,7 @@ import (
 func TestCapacityCountsSnapshotsAtWhatTheyHold(t *testing.T) {
 	snapshots := []diskHold{{DiskGB: 80}, {DiskGB: 80}}
 	summary := func(inventory D) (disk, policy, committed D) {
-		c := summarize(inventory, nil, snapshots, time.Now())
+		c := summarize(inventory, nil, snapshots, time.Now(), false)
 		return obj(obj(c["physical"])["disk"]), obj(c["policy"]), obj(obj(c["allocatable"])["disk_gib"])
 	}
 	// baseInventory: a 1500 GiB pool with 10 GiB used and 20 GiB of volumes.
@@ -44,7 +45,7 @@ func TestStorageWatermark(t *testing.T) {
 	for used, want := range map[float64]string{0: "ok", 70: "ok", 71: "warning", 80: "warning", 81: "blocked", 85: "blocked", 86: "critical", 100: "critical"} {
 		inventory := baseInventory()
 		inventory["storage"] = D{"total": 100 * GiB, "used": used * GiB}
-		policy := obj(summarize(inventory, nil, nil, time.Now())["policy"])
+		policy := obj(summarize(inventory, nil, nil, time.Now(), false)["policy"])
 		if policy["storage_watermark"] != want || boolean(policy["storage_admission_blocked"]) != (used > 80) {
 			t.Fatalf("%v GiB of 100: %v, blocked %v", used, policy["storage_watermark"], policy["storage_admission_blocked"])
 		}
@@ -61,7 +62,7 @@ func TestThinPoolMetadataWatermark(t *testing.T) {
 		inventory := baseInventory()
 		inventory["storage"] = D{"total": 100 * GiB, "used": c.used * GiB}
 		inventory["thin_metadata_fraction"] = c.metadata
-		summary := summarize(inventory, nil, nil, time.Now())
+		summary := summarize(inventory, nil, nil, time.Now(), false)
 		policy := obj(summary["policy"])
 		if policy["storage_watermark"] != c.want || boolean(policy["storage_admission_blocked"]) != (c.want == "blocked" || c.want == "critical") {
 			t.Errorf("%v GiB used, metadata %v: %v", c.used, c.metadata, policy["storage_watermark"])
@@ -70,16 +71,16 @@ func TestThinPoolMetadataWatermark(t *testing.T) {
 			t.Errorf("metadata %v not reported", c.metadata)
 		}
 	}
-	if _, ok := obj(obj(summarize(baseInventory(), nil, nil, time.Now())["physical"])["disk"])["thin_metadata_used"]; ok {
+	if _, ok := obj(obj(summarize(baseInventory(), nil, nil, time.Now(), false)["physical"])["disk"])["thin_metadata_used"]; ok {
 		t.Error("a ZFS node reports thin metadata")
 	}
 	// A site reports its fullest thin pool's metadata, in any node order.
 	thin := func(metadata float64) D {
 		inventory := baseInventory()
 		inventory["thin_metadata_fraction"] = metadata
-		return summarize(inventory, nil, nil, time.Now())
+		return summarize(inventory, nil, nil, time.Now(), false)
 	}
-	zfs := summarize(baseInventory(), nil, nil, time.Now())
+	zfs := summarize(baseInventory(), nil, nil, time.Now(), false)
 	for _, nodes := range [][]D{{thin(0.2), thin(0.92)}, {thin(0.92), thin(0.2)}, {zfs, thin(0.92)}} {
 		if got := obj(obj(combine(nodes)["physical"])["disk"])["thin_metadata_used"]; got != 0.92 {
 			t.Errorf("combined metadata %v", got)
@@ -93,7 +94,7 @@ func TestUnreadableThinMetadataIsNotReportedFull(t *testing.T) {
 	inventory := baseInventory()
 	inventory["thin_metadata_fraction"] = 1.0
 	inventory["thin_metadata_readable"] = false
-	summary := summarize(inventory, nil, nil, time.Now())
+	summary := summarize(inventory, nil, nil, time.Now(), false)
 	disk := obj(obj(summary["physical"])["disk"])
 	if !boolean(obj(summary["policy"])["storage_admission_blocked"]) {
 		t.Error("growth is not blocked")
@@ -104,7 +105,7 @@ func TestUnreadableThinMetadataIsNotReportedFull(t *testing.T) {
 	good := baseInventory()
 	good["thin_metadata_fraction"] = 0.2
 	good["thin_metadata_readable"] = true
-	for _, nodes := range [][]D{{summarize(good, nil, nil, time.Now()), summary}, {summary, summarize(good, nil, nil, time.Now())}} {
+	for _, nodes := range [][]D{{summarize(good, nil, nil, time.Now(), false), summary}, {summary, summarize(good, nil, nil, time.Now(), false)}} {
 		if got := obj(obj(combine(nodes)["physical"])["disk"])["thin_metadata_readable"]; got != false {
 			t.Errorf("combined readable %v", got)
 		}
@@ -165,7 +166,7 @@ func TestCombinedCapacityNamesTheFullestNode(t *testing.T) {
 		if held != nil {
 			inventory["snapshot_bytes"] = held
 		}
-		return summarize(inventory, nil, []diskHold{{DiskGB: 10}}, time.Now())
+		return summarize(inventory, nil, []diskHold{{DiskGB: 10}}, time.Now(), false)
 	}
 	c := combine([]D{node(10, 1*GiB), node(90, 2*GiB), node(75, 3*GiB)})
 	policy, disk := obj(c["policy"]), obj(obj(c["physical"])["disk"])
@@ -212,7 +213,7 @@ func TestCapacityCountsThinSnapshotsCarrelDidNotRecord(t *testing.T) {
 	inventory := baseInventory()
 	inventory["thin_snapshots"] = []D{{"vmid": 10100, "name": "mine", "bytes": 40 * GiB}, {"vmid": 10100, "name": "byhand", "bytes": 40 * GiB}}
 	recorded := []diskHold{{DiskGB: 40, VMID: 10100, Name: "mine"}}
-	c := summarize(inventory, nil, recorded, time.Now())
+	c := summarize(inventory, nil, recorded, time.Now(), false)
 	disk, committed := obj(obj(c["physical"])["disk"]), obj(obj(c["allocatable"])["disk_gib"])
 	// 20 of volumes, 40 recorded at its declared size, 40 untracked.
 	if num(committed["committed"]) != 100 || num(disk["snapshot_untracked_gib"]) != 40 {
@@ -220,11 +221,35 @@ func TestCapacityCountsThinSnapshotsCarrelDidNotRecord(t *testing.T) {
 	}
 	// Both recorded: nothing is counted twice.
 	both := append(recorded, diskHold{DiskGB: 40, VMID: 10100, Name: "byhand"})
-	if committed := obj(obj(summarize(inventory, nil, both, time.Now())["allocatable"])["disk_gib"]); num(committed["committed"]) != 100 {
+	if committed := obj(obj(summarize(inventory, nil, both, time.Now(), false)["allocatable"])["disk_gib"]); num(committed["committed"]) != 100 {
 		t.Fatal(committed)
 	}
 	// The same snapshot name on another machine is another snapshot.
-	if committed := obj(obj(summarize(inventory, nil, []diskHold{{DiskGB: 40, VMID: 10101, Name: "mine"}}, time.Now())["allocatable"])["disk_gib"]); num(committed["committed"]) != 140 {
+	if committed := obj(obj(summarize(inventory, nil, []diskHold{{DiskGB: 40, VMID: 10101, Name: "mine"}}, time.Now(), false)["allocatable"])["disk_gib"]); num(committed["committed"]) != 140 {
 		t.Fatal(committed)
+	}
+}
+
+// A private site's host is the owner's and often small: its reserve is a
+// quarter of its RAM within 1 to 8 GiB, and capacity says so (#1200).
+func TestMemoryReserveScalesOnPrivateSites(t *testing.T) {
+	for _, c := range []struct {
+		total, reserve, limit float64
+		private               bool
+		basis                 string
+	}{
+		{8, 2, 5.4, true, "private_site_quarter_of_ram_1_to_8_gib"},
+		{2, 1, 0.9, true, "private_site_quarter_of_ram_1_to_8_gib"},
+		{64, 8, 50.4, true, "private_site_quarter_of_ram_1_to_8_gib"},
+		{8, 8, 0, false, "fixed_8_gib"},
+		{16, 8, 7.2, false, "fixed_8_gib"},
+	} {
+		inventory := baseInventory()
+		inventory["status"] = D{"memory": D{"total": c.total * GiB, "used": 0.0}, "cpuinfo": obj(obj(inventory["status"])["cpuinfo"])}
+		out := summarize(inventory, nil, nil, time.Now(), c.private)
+		policy, memory := obj(out["policy"]), obj(obj(out["allocatable"])["memory_gib"])
+		if num(policy["memory_reserve_gib"]) != c.reserve || policy["memory_reserve_basis"] != c.basis || math.Abs(num(memory["limit"])-c.limit) > 1e-9 {
+			t.Fatalf("%v GiB private=%v: %v, %v", c.total, c.private, policy, memory)
+		}
 	}
 }

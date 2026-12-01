@@ -412,10 +412,10 @@ func TestNodeRefusalsAndNamesAreChecked(t *testing.T) {
 	if code(moreTelling(moreTelling(nil, full), outage)) != "capacity_exhausted" || code(moreTelling(moreTelling(nil, outage), full)) != "capacity_exhausted" {
 		t.Fatal("an outage hid a capacity refusal")
 	}
-	if checkInventoryNode(D{"node": "carrel02"}, nodeRef{"carrel01", "carrel-node"}) == nil {
+	if checkInventoryNode(D{"node": "carrel02"}, nodeRef{Name: "carrel01", Target: "carrel-node"}) == nil {
 		t.Fatal("a node under another name was accepted")
 	}
-	if checkInventoryNode(D{"node": "carrel01"}, nodeRef{"carrel01", "carrel-node"}) != nil {
+	if checkInventoryNode(D{"node": "carrel01"}, nodeRef{Name: "carrel01", Target: "carrel-node"}) != nil {
 		t.Fatal(nil)
 	}
 }

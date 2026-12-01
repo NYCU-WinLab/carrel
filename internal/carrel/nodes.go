@@ -13,7 +13,12 @@ import (
 
 // Nodes come from config "nodes" (PLAN 15.15): each entry names a PVE node and
 // the SSH alias of its node adapter. Every machine record names its node.
-type nodeRef struct{ Name, Target string }
+type nodeRef struct {
+	Name, Target string
+	// Private marks a node of a private site: its host is the owner's, often
+	// small, so admission scales the memory reserve to it (#1200).
+	Private bool
+}
 
 var nodeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
@@ -46,7 +51,7 @@ func UnplacedMachines(s *Store, c Config) []string {
 func (p *Platform) Nodes() []nodeRef {
 	out := []nodeRef{}
 	for _, n := range p.nodeConfigs() {
-		out = append(out, nodeRef{n.Name, n.Target})
+		out = append(out, nodeRef{Name: n.Name, Target: n.Target})
 	}
 	return out
 }
@@ -143,7 +148,7 @@ func (e *Execution) nodeCapacity(node nodeRef, proposed D, cached bool) D {
 		inventory = e.Call(D{"op": "inventory"}, node.Target)
 		must(checkInventoryNode(inventory, node))
 	}
-	return summarize(obj(inventory), reservations, snapshots, at)
+	return summarize(obj(inventory), reservations, snapshots, at, node.Private)
 }
 
 // nodeLoad lists what admission counts against a node: its machines, with
@@ -223,7 +228,7 @@ func (e *Execution) nodeCapacities(s site, proposed D, cached bool) ([]D, int) {
 			continue
 		}
 		reservations, snapshots := e.nodeLoad(n, proposed)
-		out = append(out, summarize(obj(inventories[i]), reservations, snapshots, times[i]))
+		out = append(out, summarize(obj(inventories[i]), reservations, snapshots, times[i], n.Private))
 	}
 	// Observations skip an unreachable node; fresh reads fail closed.
 	if failure != nil && (!cached || len(out) == 0) {
@@ -334,7 +339,15 @@ func (e *Execution) admits(c D, cpu, memory, disk float64, proposed D, snapshot 
 		k, amount := r.k, r.amount
 		allocation := obj(obj(c["allocatable"])[k])
 		if amount+num(allocation["committed"]) > num(allocation["limit"]) {
-			fail("capacity_exhausted", "Node admission limit", D{"dimension": k, "requested": amount, "remaining": allocation["remaining"]})
+			detail := D{"dimension": k, "requested": amount, "remaining": allocation["remaining"]}
+			message := "Node admission limit"
+			if k == "memory_gib" {
+				// Say why a small host admits little (#1200).
+				reserve := num(obj(c["policy"])["memory_reserve_gib"])
+				detail["memory_reserve_gib"] = reserve
+				message = fmt.Sprintf("Node admission limit: %.2f GiB of the node's RAM is kept as a reserve", reserve)
+			}
+			fail("capacity_exhausted", message, detail)
 		}
 	}
 	policy := obj(c["policy"])
@@ -362,7 +375,7 @@ func (e *Execution) Place(s site, cpu, memory, disk float64, skip ...string) (no
 	nodes := []nodeRef{}
 	for _, n := range s.refs() {
 		if !e.drained(n.Name) && !contains(skip, n.Name) {
-			nodes = append(nodes, nodeRef{n.Name, n.Target})
+			nodes = append(nodes, n)
 		}
 	}
 	if len(nodes) == 0 {
@@ -398,7 +411,7 @@ func (e *Execution) Place(s site, cpu, memory, disk float64, skip ...string) (no
 		}
 		if f := attempt(func() {
 			reservations, snapshots := e.nodeLoad(n, nil)
-			c = summarize(obj(inventories[i]), reservations, snapshots, times[i])
+			c = summarize(obj(inventories[i]), reservations, snapshots, times[i], n.Private)
 			accepted = e.admits(c, cpu, memory, disk, nil, false)
 		}); f != nil {
 			if _, ok := f.(Failure); !ok {
