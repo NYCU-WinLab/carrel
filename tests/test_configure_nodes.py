@@ -92,6 +92,23 @@ def test_infra_firewall_lets_the_control_plane_reach_peer_ssh():
     ]
 
 
+def test_infra_firewall_lets_the_control_plane_reach_import_sources_only():
+    module = load("bootstrap-platform.py")
+    assert module.import_sources(SITE) == []
+    site = {**SITE, "import_sources": ["192.168.20.5", "10.10.11.114:8007"]}
+    assert module.import_sources(site) == [
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 192.168.20.5 tcp dport 8006 accept',
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 10.10.11.114 tcp dport 8007 accept',
+    ]
+    rules = module.infra_nft(site, "carrel01")
+    # Before the private-range drop, which would take them otherwise.
+    assert rules.index("ip daddr 192.168.20.5 tcp dport 8006 accept") < rules.index("ip daddr { 10.0.0.0/8,")
+    assert "IMPORT_SOURCES" not in module.infra_nft(SITE, "carrel01")
+    for bad in (["not-an-address"], ["10.0.0.1:0"], ["10.0.0.1/24"]):
+        with pytest.raises((SystemExit, ValueError)):
+            module.import_sources({**SITE, "import_sources": bad})
+
+
 def test_authorized_keys_are_replaced_by_rename(tmp_path):
     module = load("configure-nodes.py")
     target = tmp_path / "authorized_keys"

@@ -176,6 +176,22 @@ def peer_ssh(config, node):
     return [f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {{ {", ".join(peers)} }} tcp dport 22 accept'] if peers else []
 
 
+def import_sources(config):
+    """The control plane reads and drives machine_import's sources (PLAN 10.6)
+    through their Proxmox API, which the private-range drop below would take.
+    Only the hosts the site file lists under import_sources, on their API port
+    (8006 unless "address:port"). Remove them once the imports are done."""
+    rules = []
+    for entry in config.get("import_sources", []):
+        host, _, port = str(entry).partition(":")
+        address = ipaddress.IPv4Address(host)
+        port = int(port or 8006)
+        if not 1 <= port <= 65535:
+            raise SystemExit(f"import_sources: bad port in {entry!r}")
+        rules.append(f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {address} tcp dport {port} accept')
+    return rules
+
+
 def peer_agent(config, node):
     # The other nodes' carrel-agent reaches the agent listener over the underlay,
     # routed (not masqueraded) so the control plane sees each node's own address.
@@ -410,6 +426,7 @@ UNDERLAY
   # TCP only; carrel_site on the tunnel admits the approved address and port alone.
   iifname "vmbr98" ip saddr 10.200.0.2 ip daddr { 10.1.0.0/16, 10.2.0.0/15, 10.4.0.0/14, 10.8.0.0/15, 10.11.0.0/16, 10.12.0.0/14, 10.16.0.0/12, 10.32.0.0/11, 10.64.0.0/11, 10.96.0.0/14 } meta l4proto tcp accept
 PEER_SSH
+IMPORT_SOURCES
   iifname "vmbr98" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop
   iifname "vmbr98" tcp dport 25 drop
   oifname "vmbr98" ct state established,related accept
@@ -437,6 +454,7 @@ PEER_AGENT
     rules = rules.replace("MANAGEMENT", config.get("management_interface", config["underlay_interface"]))
     rules = rules.replace("UNDERLAY", "\n".join("  " + rule for rule in underlay(config, host)))
     rules = rules.replace("PEER_SSH\n", "".join("  " + rule + "\n" for rule in peer_ssh(config, host)))
+    rules = rules.replace("IMPORT_SOURCES\n", "".join("  " + rule + "\n" for rule in import_sources(config)))
     rules = rules.replace("PEER_AGENT\n", "".join("  " + rule + "\n" for rule in peer_agent(config, host)))
     return rules
 

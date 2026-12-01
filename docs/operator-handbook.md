@@ -963,7 +963,12 @@ ran with exactly these privileges:
 
 Put the source secret in `source_dir/<name>.secret` and the target secret in
 `source_dir/_target.secret` (owner `carrel`, mode 0600), then call `source_add` without `secret`.
-The control plane must reach the source's API port. On `import_target_node`, the storage named by
+The control plane must reach the source's API port. The infra firewall drops its traffic to
+private ranges, so a source on a private address goes in the site file
+(`sites/<site>/cluster.json`, installed as `/etc/carrel/site.json`) as
+`"import_sources": ["192.168.20.5"]` (`"address:port"` for a port other than 8006); then run
+`bootstrap-platform.py --firewall` on the first exit node. Remove the entry and run it again once
+the imports are done. On `import_target_node`, the storage named by
 `import_hop_storage` (default `local`) must accept `images` and `rootdir`; a stock `local` does
 not, and the migration then fails after the guest was shut down. Revoke both tokens after the
 imports.
