@@ -75,18 +75,18 @@ func badReport(v any, own map[int]bool, key string) string {
 		if (key == "user" || key == "network") && len(s) > maxCloudInitFile {
 			return "cloud_init file too long: " + key
 		}
-		// num and integer read a numeric string as its number, so it gets
-		// the same checks; under a numeric key, any other string is wrong.
+		// num and integer read a numeric string as its number only under
+		// these keys, so only there it gets the same checks; any other
+		// string (a machine named "nan" or "inf") is left alone.
+		if !numericKey(key) {
+			return ""
+		}
 		n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
 		if errors.Is(err, strconv.ErrRange) {
-			// "1e999": num reads it as ±Inf whatever the key.
 			return "number out of range: " + key
 		}
 		if err != nil {
-			if key == "vmid" || capacityKeys[key] {
-				return "not a number: " + key
-			}
-			return ""
+			return "not a number: " + key
 		}
 		v = n
 	}
@@ -128,3 +128,12 @@ func badReport(v any, own map[int]bool, key string) string {
 // capacityKeys are the inventory numbers admission adds up.
 var capacityKeys = map[string]bool{"cpus": true, "cores": true, "sockets": true, "total": true, "used": true,
 	"maxcpu": true, "maxmem": true, "maxdisk": true, "disk_committed_bytes": true, "free": true, "avail": true}
+
+// numericKey reports whether num reads a string under key as a number.
+func numericKey(key string) bool {
+	switch key {
+	case "vmid", "snapshot_bytes", "thin_metadata_fraction", "bytes":
+		return true
+	}
+	return capacityKeys[key]
+}

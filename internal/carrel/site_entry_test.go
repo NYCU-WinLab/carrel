@@ -343,6 +343,11 @@ func TestReviewFindingsOfPrivateSites(t *testing.T) {
 			t.Fatal("accepted", bad)
 		}
 	}
+	for _, name := range []string{"nan", "inf", "infinity", "NaN", "-Inf"} {
+		if why := badReport(D{"machines": []any{D{"name": name, "snapshot": name, "storage": name}}}, own, ""); why != "" {
+			t.Fatal("refused a name:", name, why)
+		}
+	}
 	if why := badReport(D{"vmid": "10190", "status": D{"memory": D{"total": "1024"}}, "name": "home"}, own, ""); why != "" {
 		t.Fatal("refused a good reply:", why)
 	}
