@@ -36,6 +36,7 @@ def test_a_private_guest_reaches_its_gateway_for_dns_and_reports(agent):
         assert rules.index(r) < drop
     assert "OUT ACCEPT -dest 10.7.17.0/24" in rules
     assert "IN ACCEPT -source 10.7.17.0/24" in rules and "IN ACCEPT -source 10.200.17.0/24" in rules
+    assert rules.index("OUT ACCEPT -dest 10.200.17.0/24") < rules.index("OUT DROP -dest 10.0.0.0/8")
     assert "IN ACCEPT -source 10.7.17.1 -p tcp -dport 22" in rules
     assert not any("10.200.0.2" in r for r in rules)
     restricted = agent.guest_firewall(private(network_access="restricted"), STATE, CONFIG)
@@ -72,3 +73,18 @@ def test_a_lab_node_keeps_the_lab_range(agent, tmp_path):
     (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["pve1"]}))
     assert agent.tenant_base() == "10.200" and agent.nameserver(17) == "10.200.0.2"
     agent.machine(machine())
+
+
+def test_private_guest_firewall_golden(agent):
+    from test_ipv6_off_golden import GOLDEN
+
+    state = {
+        "peers": [{"source": "10.7.17.12/32", "target": "10.7.17.11", "port": 5432, "proto": "tcp"}],
+        "ports": [],
+        "domains": [],
+        "vips": [],
+    }
+    config = {"protected_addresses": ["192.168.1.2/32"], "public_entries": []}
+    assert (
+        agent.guest_firewall(private(), state, config) == (GOLDEN / "guest-firewall-private.fw").read_text()
+    )

@@ -80,6 +80,10 @@ def test_before_the_lab_answers_the_key_exists_and_no_link(link):
     "bad",
     [
         {"endpoint": "10.0.0.1:31300"},
+        {"endpoint": "127.0.0.1:31300"},
+        {"endpoint": "169.254.1.1:31300"},
+        {"endpoint": "0.0.0.0:31300"},
+        {"endpoint": "140.113.1.2:0"},
         {"public_key": "nope"},
         {"allowed_ips": ["10.200.0.0/24"]},
         {"allowed_ips": ["10.0.0.0/8"]},
@@ -97,3 +101,9 @@ def test_a_lab_node_does_nothing(link):
     (tmp / "site.json").write_text(json.dumps({"exit_nodes": ["pve1"]}))
     assert module.site_link({"lab_peer": PEER}) == {}
     assert calls == [] and files == {}
+
+
+def test_a_staging_endpoint_is_accepted(link):
+    # Staging's public address is in 198.18.0.0/15, which is not global.
+    module, *_ = link
+    assert module.site_link({"lab_peer": {**PEER, "endpoint": "198.18.61.1:31300"}}) == {"linked": True}

@@ -443,8 +443,10 @@ def guest_firewall(m, state, config):
         # The tenant's VPN clients count as its network (PLAN 6.11).
         rules.append(f"IN ACCEPT -source 10.201.{n}.0/24")
         if base != "10.200":
-            # The owner's lab machines, over the site's tunnel (PLAN 8.4).
+            # The owner's lab machines, over the site's tunnel (PLAN 8.4),
+            # both ways: the 10/8 drop below would take the way out.
             rules.append(f"IN ACCEPT -source 10.200.{n}.0/24")
+            rules.append(f"OUT ACCEPT -dest 10.200.{n}.0/24")
     if address6:
         # Rules without an address apply to IPv6 too; these are the IPv6 twins
         # of the tenant and private-range rules (PLAN 6.13).
@@ -726,8 +728,9 @@ def mirror_command(image):
 
 def public_ingress():
     # The first exit node holds the public address and terminates ingress (PLAN 15.15).
+    # A private site has neither (PLAN 8.4).
     s = site()
-    if s["exit_nodes"][0] != NODE:
+    if s.get("private") is True or s["exit_nodes"][0] != NODE:
         return None
     return str(ipaddress.IPv4Interface(s["public"]["address"]).ip)
 
@@ -1236,7 +1239,19 @@ def lab_peer(state):
     if not WG_KEY.fullmatch(str(peer["public_key"])):
         raise ValueError("invalid lab public key")
     host, _, port = str(peer["endpoint"]).rpartition(":")
-    if not ipaddress.IPv4Address(host).is_global or not port.isdigit() or not 1 <= int(port) <= 65535:
+    # Any address the site can route to, such as staging's 198.18.61.0/24,
+    # but never one inside the tenant ranges or one that leaves no host.
+    address = ipaddress.IPv4Address(host)
+    if (
+        address in ipaddress.IPv4Network("10.0.0.0/8")
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address.is_reserved
+        or not port.isdigit()
+        or not 1 <= int(port) <= 65535
+    ):
         raise ValueError("invalid lab endpoint")
     allowed = []
     for a in peer["allowed_ips"]:
@@ -1734,7 +1749,11 @@ def first_exit_node():
     # The first exit node reconciles before the others. It alone serves
     # private DHCP (a private network is one layer 2 segment across the
     # nodes: one DHCP server and one .1) and writes cluster-wide files.
-    return site()["exit_nodes"][0] == NODE
+    # A private site has no exit node: its first node does this (PLAN 8.4).
+    s = site()
+    if s.get("private") is True:
+        return s["nodes"][0]["name"] == NODE
+    return s["exit_nodes"][0] == NODE
 
 
 def private_dhcp(state, serve=True):
