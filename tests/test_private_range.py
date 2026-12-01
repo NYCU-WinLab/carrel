@@ -1,0 +1,74 @@
+import json
+
+import pytest
+from test_ipv6_off_golden import CONFIG, load, machine
+
+STATE = {"peers": [], "ports": [], "domains": [], "vips": []}
+
+
+@pytest.fixture
+def agent(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    site = tmp_path / "site.json"
+    site.write_text(json.dumps({"private": True}))
+    monkeypatch.setattr(module, "SITE", site)
+    monkeypatch.setattr(module, "SITE_PREFIX", tmp_path / "site-prefix")
+    (tmp_path / "site-prefix").write_text("10.7.0.0/16\n")
+    return module
+
+
+def private(**kw):
+    return machine(ip="10.7.17.11", **kw)
+
+
+def test_a_private_node_places_machines_in_its_own_range(agent):
+    assert agent.tenant_base() == "10.7"
+    agent.machine(private())
+    with pytest.raises(ValueError, match="address does not match tenant"):
+        agent.machine(machine())
+    assert agent.nameserver(17) == "10.7.17.1"
+
+
+def test_a_private_guest_reaches_its_gateway_for_dns_and_reports(agent):
+    rules = agent.guest_firewall(private(), STATE, CONFIG).splitlines()
+    drop = rules.index("OUT DROP -dest 10.7.17.1")
+    for r in ("OUT ACCEPT -dest 10.7.17.1 -p udp -dport 53", "OUT ACCEPT -dest 10.7.17.1 -p tcp -dport 8080"):
+        assert rules.index(r) < drop
+    assert "OUT ACCEPT -dest 10.7.17.0/24" in rules
+    assert "IN ACCEPT -source 10.7.17.0/24" in rules and "IN ACCEPT -source 10.200.17.0/24" in rules
+    assert "IN ACCEPT -source 10.7.17.1 -p tcp -dport 22" in rules
+    assert not any("10.200.0.2" in r for r in rules)
+    restricted = agent.guest_firewall(private(network_access="restricted"), STATE, CONFIG)
+    assert (
+        "IN ACCEPT -source 10.200.17.0/24" not in restricted
+        and "IN ACCEPT -source 10.7.17.0/24" not in restricted
+    )
+
+
+def test_a_private_guest_gets_its_gateway_and_resolver(agent, monkeypatch):
+    files = {}
+    monkeypatch.setattr(agent, "write", lambda path, data, mode=0o644: files.update({path: data}) or True)
+    agent.network_file(private())
+    text = "".join(files.values()).replace(" ", "")
+    assert '"via":"10.7.17.1"' in text and '"addresses":["10.7.17.1"]' in text
+    assert "10.200" not in text
+
+
+def test_a_private_node_without_its_prefix_refuses(agent):
+    agent.SITE_PREFIX.unlink()
+    with pytest.raises(ValueError, match="no prefix yet"):
+        agent.tenant_base()
+
+
+@pytest.mark.parametrize(
+    "prefix", ["10.10.0.0/16", "10.200.0.0/16", "10.0.0.0/16", "10.7.0.0/24", "192.168.0.0/16", "x"]
+)
+def test_a_bad_site_prefix_is_refused(agent, prefix):
+    with pytest.raises(ValueError):
+        agent.checked_site_prefix(prefix)
+
+
+def test_a_lab_node_keeps_the_lab_range(agent, tmp_path):
+    (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["pve1"]}))
+    assert agent.tenant_base() == "10.200" and agent.nameserver(17) == "10.200.0.2"
+    agent.machine(machine())

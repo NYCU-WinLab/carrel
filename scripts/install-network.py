@@ -59,6 +59,45 @@ def site_ipv6(site):
         raise SystemExit("ipv6.mtu must be 1280 to 1420")
     return {"prefix": str(prefix), "tenants": str(tenants), "endpoint": f"{host}:{port}", "public_key": block["peer"]["public_key"], "mtu": mtu}
 
+# A private site has no CT 101: each node resolves for its own guests at
+# their gateways (#1115), so names keep resolving while the link to the lab
+# is down. The .internal names come from node-agent (PRIVATE_HOSTS), in the
+# format gateway-sync.py writes for CT 101; the rest goes to the node's own
+# resolvers. Only the tenant vnets (t001...) are listened on, never the
+# uplink or tailscale0.
+PRIVATE_HOSTS = "/var/lib/carrel/private-hosts"
+RESOLVER_CONF = "/etc/carrel/resolver.conf"
+
+
+def private_resolver_conf():
+    return "".join(
+        [
+            "port=53\n",
+            "bind-dynamic\n",
+            *[f"interface=t{d}*\n" for d in range(10)],
+            "domain-needed\n",
+            "bogus-priv\n",
+            "local=/internal/\n",
+            f"addn-hosts={PRIVATE_HOSTS}\n",
+        ]
+    )
+
+
+RESOLVER_UNIT = f"""[Unit]
+Description=Carrel tenant resolver of a private site
+After=network-online.target carrel-tenant-host.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file={RESOLVER_CONF}
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 def private_snat_nft(uplink):
     """A private site's egress (#1113): every node masquerades its own tenants'
     traffic out of its own uplink. Only what leaves the tenant VRF through the
@@ -474,6 +513,10 @@ WantedBy=multi-user.target
 """)
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "carrel-snat")
+        Path(RESOLVER_CONF).write_text(private_resolver_conf())
+        Path(PRIVATE_HOSTS).touch()
+        run("dnsmasq", "--test", f"--conf-file={RESOLVER_CONF}")
+        Path("/etc/systemd/system/carrel-resolver.service").write_text(RESOLVER_UNIT)
     public = layout.get("public")
     if public:
         # Load the protection before the address exists, at boot and now.
@@ -539,6 +582,9 @@ WantedBy=multi-user.target
         forward6_mark.unlink()
     Path("/etc/sysctl.d/91-carrel-tenants.conf").write_text(
         "net.ipv4.ip_forward=1\nnet.ipv4.udp_l3mdev_accept=1\nnet.ipv4.conf.all.rp_filter=0\nnet.ipv4.conf.default.rp_filter=0\n"
+        # The resolver and the readiness relay take TCP from the tenant VRF
+        # on a private node; carrel_tenant_host limits what (#1115).
+        + ("net.ipv4.tcp_l3mdev_accept=1\n" if layout["private"] else "")
     )
     Path("/etc/network/if-up.d/carrel-vrf").write_text(
         '#!/bin/sh\n[ "$IFACE" = xvrfp_tenants ] || exit 0\nip route replace vrf vrf_tenants default via 10.255.255.1 dev xvrfp_tenants\n'
@@ -576,6 +622,10 @@ WantedBy=multi-user.target
     )
     # enable --now leaves an already active oneshot unit with its old rules.
     run("systemctl", "reload", "carrel-tenant-host")
+    if layout["private"]:
+        # After carrel_tenant_host, which admits the guests' queries (#1113).
+        run("systemctl", "enable", "carrel-resolver")
+        run("systemctl", "restart", "carrel-resolver")
     storage = json.loads(run("pvesh", "get", "/storage/local", "--output-format", "json"))
     content = set(storage["content"].split(","))
     wanted = local_content(site, content)

@@ -60,6 +60,8 @@ func (e *Execution) siteState(lab D, st site) D {
 		}
 	}
 	out["domains"] = domains
+	// The node's tenant range, 10.O.N.0/24 (#1185).
+	out["site_prefix"] = st.Prefix
 	if peer := e.labPeer(st); peer != nil {
 		out["lab_peer"] = peer
 	}

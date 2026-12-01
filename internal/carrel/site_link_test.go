@@ -13,6 +13,12 @@ func TestAPrivateSiteGetsItsLabPeer(t *testing.T) {
 	if _, ok := e.siteState(e.S.Desired(), st)["lab_peer"]; ok {
 		t.Fatal("a lab peer before the exit node reported")
 	}
+	if got := e.siteState(e.S.Desired(), st)["site_prefix"]; got != st.Prefix || got != "10.1.0.0/16" {
+		t.Fatal("the site prefix", got)
+	}
+	if _, ok := e.siteState(e.S.Desired(), e.P.home())["site_prefix"]; ok {
+		t.Fatal("the lab state got a site prefix")
+	}
 	e.recordSiteHub(D{"sites": D{"public_key": keyA, "port": 31300}})
 	peer := obj(e.siteState(e.S.Desired(), st)["lab_peer"])
 	if peer["public_key"] != keyA || !reflect.DeepEqual(peer["allowed_ips"], []string{"10.200.1.0/24", "10.200.0.4/32"}) {

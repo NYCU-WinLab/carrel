@@ -121,12 +121,78 @@ def test_templates_are_built_with_a_prepared_dir(tmp_path):
     )
 
 
+def archive(tmp_path, tag="v0.26.0"):
+    """A release archive as release-please.yml builds it, and its digest."""
+    import hashlib
+    import tarfile
+
+    top = tmp_path / f"carrel-{tag}-linux-amd64"
+    for rel in ("dist/carrel-agent", "scripts/node-agent.py", "scripts/guest-report.py"):
+        (top / rel).parent.mkdir(parents=True, exist_ok=True)
+        (top / rel).write_text("#!/bin/sh\n")
+    path = tmp_path / f"{top.name}.tar.gz"
+    with tarfile.open(path, "w:gz") as t:
+        t.add(top, arcname=top.name)
+    return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+PRIVATE = {k: v for k, v in SITE.items() if k != "exit_nodes"} | {"private": True}
+
+
+def private_install(tmp_path, node, *args):
+    global SITE
+    saved = SITE
+    SITE = PRIVATE
+    try:
+        return install(tmp_path, node, *args)
+    finally:
+        SITE = saved
+
+
+def test_a_private_site_installs_the_agent_from_the_archive(tmp_path):
+    path, digest = archive(tmp_path)
+    r = private_install(tmp_path, "n1", "--agent-archive", path, "--agent-sha256", digest)
+    assert r.returncode == 0, r.stderr
+    lines = [l for l in r.stdout.splitlines() if l.startswith("+ ")]
+    text = "\n".join(lines)
+    assert "/usr/local/lib/carrel/carrel-agent" in text and "/usr/local/lib/carrel/node-agent.py" in text
+    assert "0.26.0" in text and "v0.26.0" not in text
+    assert "+ systemctl enable carrel-agent.service" in lines
+    assert "wg genkey > /etc/carrel/wg/site.key" in text
+    # Nothing over SSH, and the agent waits for its pairing.
+    assert not any(l.split()[1] in ("ssh", "scp") for l in lines)
+    assert "carrel-agent -pair" in r.stdout
+
+
+def test_a_wrong_digest_installs_nothing(tmp_path):
+    path, digest = archive(tmp_path)
+    wrong = ("0" if digest[0] != "0" else "1") + digest[1:]
+    r = private_install(tmp_path, "n1", "--agent-archive", path, "--agent-sha256", wrong)
+    assert r.returncode != 0 and "does not match" in r.stderr
+    assert "+ " not in r.stdout
+    for bad in ("", "XYZ", digest.upper()):
+        r = private_install(tmp_path, "n1", "--agent-archive", path, "--agent-sha256", bad)
+        assert r.returncode != 0 and "64 lowercase hex" in r.stderr
+
+
+def test_a_private_site_needs_the_archive(tmp_path):
+    r = private_install(tmp_path, "n1")
+    assert r.returncode != 0 and "--agent-archive" in r.stderr
+
+
+def test_a_lab_site_refuses_the_archive(tmp_path):
+    path, digest = archive(tmp_path)
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--agent-archive", path, "--agent-sha256", digest)
+    assert r.returncode != 0 and "deploy-go.py" in r.stderr
+
+
 def test_private_site_skips_bootstrap_and_needs_no_admin_key(tmp_path):
     global SITE
     saved = SITE
     SITE = {k: v for k, v in saved.items() if k != "exit_nodes"} | {"private": True}
+    path, digest = archive(tmp_path)
     try:
-        r = install(tmp_path, "n1")
+        r = install(tmp_path, "n1", "--agent-archive", path, "--agent-sha256", digest)
     finally:
         SITE = saved
     assert r.returncode == 0, r.stderr
@@ -153,9 +219,10 @@ def test_private_site_other_node_still_needs_join(tmp_path):
     global SITE
     saved = SITE
     SITE = {k: v for k, v in saved.items() if k != "exit_nodes"} | {"private": True}
+    path, digest = archive(tmp_path)
     try:
-        r = install(tmp_path, "n2")
-        joined = install(tmp_path, "n2", "--join", "n1")
+        r = install(tmp_path, "n2", "--agent-archive", path, "--agent-sha256", digest)
+        joined = install(tmp_path, "n2", "--join", "n1", "--agent-archive", path, "--agent-sha256", digest)
     finally:
         SITE = saved
     assert r.returncode != 0 and "--join" in r.stderr

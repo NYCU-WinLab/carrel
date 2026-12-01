@@ -7,9 +7,13 @@
 #   3. on the site's first exit node: bootstrap-platform.py (CT 100, CT 101);
 #      a site file with "private": true has none, so this step is skipped
 #   4. with --prepared-dir: build-templates.py
+#   5. on a private site: carrel-agent and the node programs from the release
+#      archive (--agent-archive, checked against --agent-sha256), and the
+#      site's WireGuard key; the agent starts once it is paired (-pair)
 #
 # The first exit node:  install.sh --site sites/<site>/cluster.json --admin-key KEY.pub
 # Another node:         install.sh --site sites/<site>/cluster.json --join <existing node>
+# A private site:       install.sh --site site.json --agent-archive carrel-vX-linux-amd64.tar.gz --agent-sha256 HEX
 #
 # --join adds this host to the existing node's Proxmox cluster first (over
 # SSH as root, so its key must be trusted there). The host must hold no
@@ -18,7 +22,7 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-site="" admin_key="" join="" storage="" prepared="" vmid_base="" images=()
+site="" admin_key="" join="" storage="" prepared="" vmid_base="" images=() agent_archive="" agent_sha256=""
 # CARREL_DRY_RUN=1 prints each change instead of making it; checks still run.
 run() {
 	if [[ ${CARREL_DRY_RUN:-} == 1 ]]; then
@@ -41,7 +45,9 @@ while (($#)); do
 	--prepared-dir) prepared=$2; shift 2 ;;
 	--image) images+=(--image "$2"); shift 2 ;;
 	--vmid-base) vmid_base=$2; shift 2 ;;
-	-h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	--agent-archive) agent_archive=$2; shift 2 ;;
+	--agent-sha256) agent_sha256=$2; shift 2 ;;
+	-h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -75,6 +81,23 @@ print("private" if private else "")
 PY
 ) || die "the site file does not fit this host"
 first_exit=${facts[0]} storage=${facts[1]} private=${facts[2]:-}
+
+# A private site gets its node programs from the release archive, never over
+# SSH from the lab (#1116). The archive comes over the internet and runs as
+# root, so its digest is required and checked before anything changes.
+lib=/usr/local/lib/carrel
+if [[ -n $private ]]; then
+	if [[ -z $agent_archive && ! -x $lib/carrel-agent ]]; then
+		die "a private site needs --agent-archive <carrel-vX-linux-amd64.tar.gz> and --agent-sha256 <its digest>"
+	fi
+	if [[ -n $agent_archive ]]; then
+		[[ -f $agent_archive ]] || die "--agent-archive $agent_archive is not a file"
+		[[ $agent_sha256 =~ ^[0-9a-f]{64}$ ]] || die "--agent-sha256 must be the archive's SHA-256, 64 lowercase hex digits"
+		[[ $(sha256sum "$agent_archive" | cut -d' ' -f1) == "$agent_sha256" ]] || die "the archive's SHA-256 does not match --agent-sha256: nothing was installed"
+	fi
+elif [[ -n $agent_archive || -n $agent_sha256 ]]; then
+	die "--agent-archive is for a private site; a lab site gets its programs from deploy-go.py"
+fi
 
 # node-agent.py takes a ZFS pool or an LVM thin pool for guests (PLAN 8.2).
 type=$(pvesh get "/storage/$storage" --output-format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("type",""))' || true)
@@ -150,6 +173,49 @@ if [[ -z $private && $node == "$first_exit" ]]; then
 		run python3 "$here/bootstrap-platform.py" --firewall
 	fi
 fi
+if [[ -n $private && -n $agent_archive ]]; then
+	unpacked=$(mktemp -d)
+	trap 'rm -rf "$unpacked"' EXIT
+	# The archive is carrel-<tag>-linux-amd64/{dist,scripts}.
+	tar -xzf "$agent_archive" -C "$unpacked" --strip-components=1
+	release=$(basename "$agent_archive" .tar.gz)
+	release=${release#carrel-}
+	release=${release%-linux-amd64}
+	release=${release#v} # the version as the lab's release.json holds it
+	run install -d -m 755 "$lib" /var/lib/carrel
+	run install -m 755 "$unpacked/dist/carrel-agent" "$lib/carrel-agent"
+	for program in node-agent.py guest-report.py; do
+		run install -m 755 "$unpacked/scripts/$program" "$lib/$program"
+	done
+	run sh -c "printf '{\"version\": \"%s\"}\n' '$release' > $lib/release.json"
+	# Not started until carrel-agent -pair has written its configuration.
+	run sh -c "cat > /etc/systemd/system/carrel-agent.service" <<'UNIT'
+[Unit]
+Description=Carrel node agent of a private site (PLAN 8.4)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/carrel/agent.json
+[Service]
+ExecStart=/usr/local/lib/carrel/carrel-agent -config /etc/carrel/agent.json
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=4h30min
+[Install]
+WantedBy=multi-user.target
+UNIT
+	run systemctl daemon-reload
+	run systemctl enable carrel-agent.service
+fi
+if [[ -n $private ]]; then
+	# The site's own WireGuard key, made once: the agent reports site.pub for
+	# its peer on the lab exit node (#1108, #1182).
+	run install -d -m 700 /etc/carrel/wg
+	if [[ ! -f /etc/carrel/wg/site.key ]]; then
+		run sh -c "umask 077 && wg genkey > /etc/carrel/wg/site.key"
+	fi
+	run sh -c "wg pubkey < /etc/carrel/wg/site.key > /etc/carrel/wg/site.pub && chmod 644 /etc/carrel/wg/site.pub"
+fi
 if [[ -n $prepared ]]; then
 	args=(--prepared-dir "$prepared" "${images[@]}")
 	[[ -n $vmid_base ]] && args+=(--vmid-base "$vmid_base")
@@ -166,4 +232,9 @@ if [[ -n $join && $node != "$first_exit" ]]; then
 fi
 if [[ -z $private && $node == "$first_exit" ]]; then
 	echo "Next: write CT 100's /etc/carrel/config.json, then run deploy-go.py --host root@$first_exit from a workstation."
+fi
+if [[ -n $private ]]; then
+	echo "Next: pair this node with site_pair's pairing_url and ca_sha256:"
+	echo "  $lib/carrel-agent -pair <pairing_url> -ca-sha256 <ca_sha256> -node $node < token-file"
+	echo "then: systemctl start carrel-agent"
 fi
