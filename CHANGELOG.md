@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.25.0](https://github.com/NYCU-WinLab/carrel/compare/v0.24.0...v0.25.0) (2026-12-01)
+
+
+### Features
+
+* **agent:** carrel-agent -pair pairs a private site with a pinned CA ([#1158](https://github.com/NYCU-WinLab/carrel/issues/1158)) ([2fb7619](https://github.com/NYCU-WinLab/carrel/commit/2fb76195e004bdf8d4d4411a8cae1d6d5da6d8cb)), closes [#1149](https://github.com/NYCU-WinLab/carrel/issues/1149)
+* **deploy:** turn on the pairing listener from the site file ([#1165](https://github.com/NYCU-WinLab/carrel/issues/1165)) ([7c9b0cc](https://github.com/NYCU-WinLab/carrel/commit/7c9b0cce9743bdd40a4a70c25734267787920cc0))
+* **pairing:** the private site agent fetches its certificate and signs in ([#1156](https://github.com/NYCU-WinLab/carrel/issues/1156)) ([e880696](https://github.com/NYCU-WinLab/carrel/commit/e880696e8e5a0c5d9b221715b4571373ae5d2072))
+
+
+### Bug fixes
+
+* **pairing:** close the step 3 review findings ([#1161](https://github.com/NYCU-WinLab/carrel/issues/1161)) ([a64e327](https://github.com/NYCU-WinLab/carrel/commit/a64e32779f49d5b96df835e86299b18d5a25e7a2))
+
 ## [0.24.0](https://github.com/NYCU-WinLab/carrel/compare/v0.23.0...v0.24.0) (2026-11-30)
 
 
