@@ -268,19 +268,21 @@ To restore the control plane (rehearsed on staging, #571):
    caught midway, which only the restored service can finish, and removes the file once healthy.
    Jobs that had changed nothing are cancelled instead (their owner may have cancelled them since);
    the installer lists them under `cancelled_by_restore`, and their owners submit them again.
-   An installer older than this file refuses any active operation: restore with this checkout's
-   scripts, or from an archive with none.
+   An installer older than this file refuses any active operation. With such a release, take an
+   earlier nightly archive with none, or install a release that has the file: it migrates the
+   database as an upgrade would.
    If the install fails, delete the file by hand before any later upgrade.
 4. A node that lost its own files takes `nodes/<name>/{node.json,templates.json,site.json}` back
    under `/etc/carrel`, mode 0644 root, before the service starts: a node without its `site.json`
    fails every reconcile.
 5. If the site has private sites, keep the private site CA (`files/etc/carrel/private-site-ca/`)
-   aside for now. The restored database shows a site revoked after the archive as active, and
-   with the CA its nodes would sign in again. Without it they get `403 Invalid agent token`.
-   The deploy makes a new CA in its place, which step 7 replaces. Keeping the old CA aside does not
-   stop the owner of such a site from redeeming a new certificate, and the service puts the site's
-   WireGuard peer back: until step 7, keep the pairing listener's port and the private sites'
-   WireGuard port closed at the exit node.
+   aside for now, and on a CT 100 that survived move `/etc/carrel/private-site-ca` aside too.
+   The restored database shows a site revoked after the archive as active, and with the CA its
+   nodes would sign in again. Without it they get `403 Invalid agent token`, and the deploy makes
+   a new CA in its place, which step 7 replaces.
+   This does not fence such a site completely: until `site_revoke` in step 7, its owner can still
+   redeem a new certificate, and the service puts its WireGuard peer back (#1237). Know which sites
+   were revoked after the archive before step 6, and revoke them first.
    An archive from before #571 has no `files/`; its private sites must pair again.
 6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
    at the archive's date); a newer one migrates the database. It starts the service on the

@@ -162,23 +162,23 @@ def cancel_restored(db):
     the owner kept). The owner submits it again if it is still wanted.
     """
     cancelled = []
-    for (data,) in db.execute("SELECT data FROM objects WHERE kind='operations'").fetchall():
+    for key, data in db.execute("SELECT id, data FROM objects WHERE kind='operations'").fetchall():
         op = json.loads(data)
         reserved = db.execute(
             "SELECT 1 FROM objects WHERE kind != 'operations' AND json_extract(data,'$.operation_id') = ? LIMIT 1",
-            (op["id"],)).fetchone()
-        fresh = op["state"] == "queued" and not op.get("attempts") and op.get("tool") != "tenant_suspend"
-        waiting = (op["state"] == "waiting" and op.get("phase") in CANCEL_PHASES and op.get("dispatched") is False
+            (key,)).fetchone()
+        fresh = op.get("state") == "queued" and not op.get("attempts") and op.get("tool") != "tenant_suspend"
+        waiting = (op.get("state") == "waiting" and op.get("phase") in CANCEL_PHASES and op.get("dispatched") is False
                    and op.get("resource_changes") is False and op.get("prepared_result") is None and not reserved)
         if not fresh and not waiting:
             continue
-        op.update(state="failed", phase="cancelled", cancelled_by="restore",
+        op.update(state="failed", phase="cancelled", cancelled_by="restore", updated_at=time.time(),
                   error={"code": "cancelled", "recovery": "retry",
                          "message": "Cancelled by a restore of the control plane; submit it again if still wanted"})
         for k in ("ready_at", "waiting_for"):
             op.pop(k, None)
-        db.execute("UPDATE objects SET data = ? WHERE kind='operations' AND id = ?", (json.dumps(op), op["id"]))
-        cancelled.append(op["id"])
+        db.execute("UPDATE objects SET data = ? WHERE kind='operations' AND id = ?", (json.dumps(op), key))
+        cancelled.append(key)
     db.commit()
     return cancelled
 
@@ -194,6 +194,11 @@ def ct_preflight():
         rw = sqlite3.connect(DATABASE)
         cancelled = cancel_restored(rw)
         rw.close()
+        # Written as root: the service, which runs as carrel, must still own its files.
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(str(DATABASE) + suffix)
+            if path.exists() and DATABASE.exists() and os.geteuid() == 0:
+                shutil.chown(path, "carrel", "carrel")
     db = sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)
     rows = db.execute("SELECT data FROM objects WHERE kind='operations'").fetchall()
     active = [json.loads(v)["id"] for (v,) in rows if json.loads(v)["state"] not in TERMINAL]
