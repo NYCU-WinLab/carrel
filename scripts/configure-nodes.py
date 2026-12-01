@@ -1079,6 +1079,12 @@ def retire_node_key(restored=False):
 
 def main():
     site = json.loads(SITE.read_text())
+    if site.get("private") is True:
+        # A private site's nodes take nothing over SSH from the lab (#1116):
+        # install.sh installs their programs from the release archive and
+        # carrel-agent -pair signs them in.
+        print(json.dumps({"private": True, "pushed": []}))
+        return
     node = socket.gethostname().split(".")[0]
     if site["exit_nodes"][0] != node:
         raise SystemExit("run on the first exit node, which holds CT 100")

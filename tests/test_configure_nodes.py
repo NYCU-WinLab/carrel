@@ -1610,3 +1610,19 @@ def test_the_infra_firewall_admits_the_pairing_dnat_to_the_control_plane_only(mo
     rule = 'oifname "vmbr98" ct status dnat ip daddr 10.200.0.3 tcp dport 8444 accept'
     assert [r for r in rules if "8444" in r] == [rule]
     assert rules.index(rule) < rules.index('oifname "vmbr98" counter drop')
+
+
+def test_a_private_site_takes_no_ssh_push(monkeypatch, tmp_path, capsys):
+    # #1116: install.sh and carrel-agent -pair set a private node up; nothing
+    # goes to it over SSH, and no command runs at all.
+    module = load("configure-nodes.py")
+    (tmp_path / "site.json").write_text(
+        json.dumps({"private": True, "nodes": [{"name": "n1", "address": "10.9.0.1"}]})
+    )
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: calls.append(a))
+    module.main()
+    assert calls == []
+    assert json.loads(capsys.readouterr().out) == {"private": True, "pushed": []}
