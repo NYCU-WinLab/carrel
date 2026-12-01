@@ -240,9 +240,11 @@ func TestAnOwnAddressIsOnlyRecorded(t *testing.T) {
 	if len(arr(list["own_address_ports"])) != 1 || len(arr(list["ports"])) != 0 {
 		t.Fatal("list:", string(encoded(list)))
 	}
-	p.Store.SitePut("public_pool", "netbox", D{"ranges": []any{D{"start": "203.0.113.10/24", "end": "203.0.113.20/24"}}})
+	p.Store.SitePut("public_pool", "netbox", D{"ranges": []any{D{"start": "9.9.9.10/24", "end": "9.9.9.20/24"}}})
 	for _, bad := range []D{
-		{"address": "203.0.113.15"},                // the lab's public pool
+		{"address": "9.9.9.10"},                    // the lab's public pool, first address
+		{"address": "9.9.9.20"},                    // the lab's public pool, last address
+		{"address": "::ffff:9.9.9.15"},             // the lab's public pool, IPv4-mapped
 		{"address": "140.113.60.184"},              // the lab's address
 		{"address": "10.0.0.1"},                    // private
 		{"address": "home.winlab.tw"},              // the lab's zone
@@ -253,6 +255,9 @@ func TestAnOwnAddressIsOnlyRecorded(t *testing.T) {
 		if out := app.Call(ctx, "port_open", merge(open, bad), member); failure(out)["code"] != "invalid" {
 			t.Fatal(bad, string(encoded(out)))
 		}
+	}
+	if out := app.Call(ctx, "port_open", merge(open, D{"address": "9.9.9.21", "public_port": 2224, "dry_run": true}), member); failure(out)["code"] != nil {
+		t.Fatal("an address next to the pool:", string(encoded(out)))
 	}
 	if out := app.Call(ctx, "port_open", merge(open, D{"address": "8.8.8.8"}), member); failure(out)["code"] != "conflict" {
 		t.Fatal("another address on the same port:", string(encoded(out)))
