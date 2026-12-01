@@ -58,7 +58,11 @@ type config struct {
 	// redeem again: the pairing token and the Proxmox node name it paired
 	// with. Node is then the carrel node name, s<id>-<node>.
 	PairingTokenFile string `json:"pairing_token_file,omitempty"`
-	PairingNode      string `json:"pairing_node,omitempty"`
+	// GuestRelay is where a private site's agent takes its guests' reports
+	// and key pulls, inside the tenant VRF (#1099): ":8080", the port the
+	// guests post to on their gateway. Empty on a lab node.
+	GuestRelay  string `json:"guest_relay,omitempty"`
+	PairingNode string `json:"pairing_node,omitempty"`
 }
 
 const (
@@ -577,6 +581,9 @@ func main() {
 	slog.Info("agent_started", "node", a.cfg.Node, "control", a.cfg.Control, "certificate", a.cert.Load() != nil)
 	if a.cfg.CertFile != "" {
 		go a.renewLoop(ctx)
+	}
+	if a.cfg.GuestRelay != "" {
+		go a.relayLoop(ctx)
 	}
 	a.loop(ctx)
 }
