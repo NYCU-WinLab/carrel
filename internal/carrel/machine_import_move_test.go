@@ -1034,3 +1034,22 @@ func TestMachineImportRedispatchAfterCommitResumes(t *testing.T) {
 		t.Fatalf("grants: %s", encoded(got))
 	}
 }
+
+// A grant the tenant used during the import stays when the import fails
+// before the source changed; an unused one goes (#898 review round 2).
+func TestReleaseImportGrantsKeepsGrantsInUse(t *testing.T) {
+	p, _, _ := importSite(t)
+	e := p.execution(context.Background())
+	e.Op = D{"id": "op1"}
+	used := specialPort{ID: "pg1", TenantN: 1, PublicPort: 25565, Proto: "tcp", RequestID: "r1"}
+	unused := specialPort{ID: "pg2", TenantN: 1, PublicPort: 25566, Proto: "tcp", RequestID: "r2"}
+	p.Store.Put("port_grants", used.ID, 1, used.D())
+	p.Store.Put("port_grants", unused.ID, 1, unused.D())
+	p.Store.Put("ports", "1-25565-tcp", 1, D{"id": "1-25565-tcp", "tenant_n": 1, "vmid": 10050, "port": 25565, "proto": "tcp", "public_port": 25565, "special": true, "state": "ready"})
+	published := domainGrant{ID: "dg1", TenantN: 1, Kind: "exact", Name: "old.winlab.tw", RequestID: "r3"}
+	p.Store.Put("domain_grants", published.ID, 1, published.D())
+	e.releaseImportGrants(D{"grants": []any{D{"kind": "port", "grant": "pg1"}, D{"kind": "port", "grant": "pg2"}, D{"kind": "domain", "grant": "dg1"}}})
+	if p.Store.Get("port_grants", "pg1") == nil || p.Store.Get("port_grants", "pg2") != nil || p.Store.Get("domain_grants", "dg1") == nil {
+		t.Fatalf("grants: %s %s", encoded(p.Store.Objects("port_grants", 1)), encoded(p.Store.Objects("domain_grants", 1)))
+	}
+}

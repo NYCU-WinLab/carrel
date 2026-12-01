@@ -93,13 +93,14 @@ func (e *Execution) grantImport(gs []importGrant, w, t D, why string) []D {
 
 // releaseImportGrants gives back the grants an import wrote, when the import
 // failed before the source was changed and its machine record is removed.
-// A name's DNS record, if maintenance wrote one, goes as on any release.
+// One the tenant already used meanwhile (a name published, a port open on
+// another machine) stays theirs, as any grant in use does (#898 review).
 func (e *Execution) releaseImportGrants(job D) {
 	why := "machine_import failed before the source was changed"
 	for _, g := range dicts(job["grants"]) {
 		id := str(g["grant"])
 		if g["kind"] == "domain" {
-			if dg, ok := rowOf[domainGrant](e.S, "domain_grants", id); ok {
+			if dg, ok := rowOf[domainGrant](e.S, "domain_grants", id); ok && dg.Importing != "" && len(e.grantDomains(dg)) == 0 {
 				if err := attempt(func() { e.releaseGrant(dg, why) }); err != nil {
 					slog.Warn("import_grant_release_failed", "grant", id, "error", describe(err))
 				}
@@ -107,7 +108,7 @@ func (e *Execution) releaseImportGrants(job D) {
 			continue
 		}
 		sp, ok := rowOf[specialPort](e.S, "port_grants", id)
-		if !ok {
+		if !ok || e.specialPortInUse(sp) {
 			continue
 		}
 		e.Transaction(func(tx *Execution) {
@@ -130,4 +131,15 @@ func (e *Execution) settleImportGrants(job D) {
 			e.Put("domain_grants", dg.ID, dg.TenantN, dg)
 		}
 	}
+}
+
+// specialPortInUse says whether a port of the tenant forwards on the grant's
+// public port.
+func (e *Execution) specialPortInUse(sp specialPort) bool {
+	for _, p := range e.ports(sp.TenantN) {
+		if p.Special && p.PublicPort == sp.PublicPort && p.Proto == sp.Proto {
+			return true
+		}
+	}
+	return false
 }

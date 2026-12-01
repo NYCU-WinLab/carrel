@@ -633,7 +633,11 @@ func (e *Execution) FinishMachineImport(t D) D {
 	}
 	m["state"] = state
 	e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
-	e.settleImportGrants(job)
+	// A guest left stopped (imported_unverified) keeps its names held: the
+	// old host still answers for them until the owner publishes one.
+	if verify["gated"] != true {
+		e.settleImportGrants(job)
+	}
 	e.P.invalidateInventory()
 	r := D{"machine": D{"name": m["name"]}, "state": state, "source": D{"name": job["source"], "guest": job["guest"], "state": "stopped", "lock": "migrate"}}
 	if used := str(job["stopped_with"]); used != "" {
