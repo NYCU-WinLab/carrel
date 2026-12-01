@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -71,5 +72,37 @@ func TestRevokedSiteMachineNamesTheSite(t *testing.T) {
 	got := obj(failureResult(f)["error"])
 	if got["site"] != st.Name || got["recovery"] == "retry_infrastructure" || !strings.Contains(str(got["message"]), "revoked") {
 		t.Fatal(got)
+	}
+}
+
+// An owner can remove a machine kept on a revoked site: the record goes and
+// the quota returns without a call to the node (#1201).
+func TestDeleteMachineKeptOnRevokedSite(t *testing.T) {
+	e, st, alice, _ := privateStateFixture(t)
+	backend := &recordingBackend{}
+	e.P.Backend = backend
+	e.P.Hub = NewAgentHub()
+	e.P.gateway = newGatewaySender(func(gatewaySync) error { return nil }, &atomic.Value{})
+	must(e.S.PairedSiteState(st.ID, siteRevoked))
+	tenant := D{"n": alice}
+	args := D{"machine": "home", "confirm": "home"}
+	dry := e.MachineAction("machine_delete", merge(args, D{"dry_run": true}), tenant)
+	if dry["dry_run"] != true || e.S.Get("machines", "10110") == nil {
+		t.Fatal("dry run", dry)
+	}
+	out := e.MachineAction("machine_delete", args, tenant)
+	if e.S.Get("machines", "10110") != nil {
+		t.Fatal("the record stayed", out)
+	}
+	for target, sent := range backend.sent {
+		for _, r := range sent {
+			if r["op"] == "action" {
+				t.Fatal("the node was called", target, r)
+			}
+		}
+	}
+	deleted := obj(out["deleted"])
+	if deleted["guest_kept"] != true || deleted["site"] != st.Name || len(dicts(out["warnings"])) != 1 {
+		t.Fatal(out)
 	}
 }

@@ -431,7 +431,13 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			}
 			e.Put("machines", m["vmid"], n, m)
 		}
-		e.Call(request)
+		// A machine kept on a revoked private site has no node to call: carrel
+		// drops its record and returns the quota, and the guest stays on the
+		// owner's host (#1201).
+		_, keptOnRevoked := e.P.revokedSiteOf(m)
+		if !(tool == "machine_delete" && keptOnRevoked) {
+			e.Call(request)
+		}
 		e.P.invalidateInventory()
 		switch tool {
 		case "machine_delete":
@@ -488,8 +494,12 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 	if !dry {
 		if tool == "machine_delete" {
 			r["deleted"] = D{"name": m["name"], "state": "deleted"}
+			if s, ok := e.P.revokedSiteOf(m); ok {
+				r["deleted"] = D{"name": m["name"], "state": "deleted", "site": s.Name, "site_state": s.State, "guest_kept": true}
+				r["warnings"] = []D{{"code": "guest_kept", "message": "The private site is revoked, so carrel removed its record and returned the quota without calling the node. The guest stays on the owner's host, which carrel no longer manages."}}
+			}
 			if reconcileFailed {
-				r["warnings"] = []D{{"code": "reconcile_failed", "message": "the machine is deleted, but the follow-up reconcile failed; the next reconcile pass will catch up"}}
+				r["warnings"] = append(dicts(r["warnings"]), D{"code": "reconcile_failed", "message": "the machine is deleted, but the follow-up reconcile failed; the next reconcile pass will catch up"})
 			}
 		} else if tool == "machine_resize" {
 			r["machine"] = e.PublicMachine(m, e.ports(n))

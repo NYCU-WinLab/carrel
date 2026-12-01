@@ -76,6 +76,20 @@ func (p *Platform) nodeOf(m D) nodeRef {
 	return n
 }
 
+// revokedSiteOf finds the revoked private site that keeps a machine record,
+// when the machine's node no longer resolves (#1201).
+func (p *Platform) revokedSiteOf(m D) (site, bool) {
+	if _, ok := p.lookupNode(m); ok {
+		return site{}, false
+	}
+	for _, s := range p.privateSites(siteRevoked) {
+		if s.Owner == integer(m["tenant_n"]) && s.has(str(m["node"])) {
+			return s, true
+		}
+	}
+	return site{}, false
+}
+
 // nodeNameOf names the node behind an SSH target, or the target itself.
 func (p *Platform) nodeNameOf(target string) string {
 	for _, n := range p.Nodes() {
