@@ -1155,6 +1155,91 @@ def site_apply(state):
     return {"public_key": run("wg", "pubkey", input=private), "port": SITE_PORT}
 
 
+# A private site's end of the tunnel to the lab (#1182, PLAN 8.4): its own key,
+# made once, and wg-lab in the tenant VRF with the exit node as the only peer.
+LAB_DEV = "wg-lab"
+LAB_KEY = VPN_KEYS / "site.key"
+LAB_PUB = VPN_KEYS / "site.pub"
+
+
+def lab_peer(state):
+    """The checked lab peer: (public key, endpoint, [allowed prefixes]), or None."""
+    p = state.get("lab_peer")
+    if not p:
+        return None
+    key = str(p["public_key"])
+    if not WG_KEY.fullmatch(key):
+        raise ValueError("invalid lab public key")
+    host, _, port = str(p["endpoint"]).rpartition(":")
+    try:
+        ipaddress.IPv4Address(host)
+        port = int(port)
+    except ValueError:
+        raise ValueError("lab endpoint must be IPv4:port") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("lab endpoint must be IPv4:port")
+    allowed = []
+    for a in p["allowed_ips"]:
+        try:
+            allowed.append(str(ipaddress.IPv4Network(str(a))))
+        except ValueError:
+            raise ValueError("invalid lab address") from None
+    if not allowed:
+        raise ValueError("lab peer allows no address")
+    return key, f"{host}:{port}", sorted(set(allowed))
+
+
+def lab_wg_conf(private_key, peer):
+    key, endpoint, allowed = peer
+    return (f"[Interface]\nPrivateKey = {private_key}\n\n[Peer]\nPublicKey = {key}\nEndpoint = {endpoint}\n"
+            f"AllowedIPs = {', '.join(allowed)}\nPersistentKeepalive = 25\n")
+
+
+def lab(state):
+    """On a private site's node: make the site key once, report it in site.pub, and
+    bring wg-lab to the lab peer. A lab node does nothing. A failure stays here."""
+    try:
+        if not SITE.exists() or site().get("private") is not True:
+            return {}
+        return lab_apply(state)
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def lab_apply(state):
+    peer = lab_peer(state)
+    if not shutil.which("wg"):
+        raise CommandFailure("wireguard-tools is not installed on the site node")
+    if not LAB_KEY.exists():
+        VPN_KEYS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private = run("wg", "genkey")
+        with os.fdopen(os.open(LAB_KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(private + "\n")
+    private = LAB_KEY.read_text().strip()
+    public = run("wg", "pubkey", input=private)
+    write(LAB_PUB, public + "\n", 0o644)
+    dev = LAB_DEV
+    if peer is None:
+        if (NET / dev).exists():
+            run("ip", "link", "del", dev)
+        (VPN_KEYS / f"{dev}.conf").unlink(missing_ok=True)
+        return {"public_key": public}
+    if not (NET / dev).exists():
+        run("ip", "link", "add", dev, "type", "wireguard")
+    run("ip", "link", "set", dev, "master", "vrf_tenants", "mtu", str(VPN_MTU))
+    conf = VPN_KEYS / f"{dev}.conf"
+    write(conf, lab_wg_conf(private, peer), 0o600)
+    run("wg", "syncconf", dev, conf)
+    run("ip", "link", "set", dev, "up")
+    wanted = set(peer[2])
+    for prefix in sorted(wanted):
+        run("ip", "route", "replace", prefix, "dev", dev, "vrf", "vrf_tenants")
+    for r in json.loads(run("ip", "-j", "route", "show", "vrf", "vrf_tenants", "dev", dev) or "[]"):
+        if r.get("dst") not in wanted:
+            run("ip", "route", "del", str(r.get("dst")), "dev", dev, "vrf", "vrf_tenants")
+    return {"public_key": public}
+
+
 def vpn(state):
     """Bring each tenant's WireGuard interface to the desired peers; returns
     the public key and port of each, which the control plane hands to clients.
@@ -1984,6 +2069,7 @@ WantedBy=multi-user.target
             run("systemctl", "enable", "carrel-ports")
     tunnels = vpn(state)
     star = sites(state)
+    labtunnel = lab(state)
     site6 = ipv6(state, v6)
     write(STATE / "vips.json", json.dumps(vip_targets(state)))
     if write("/etc/systemd/system/carrel-vip-probe.service", VIP_PROBE_UNIT):
@@ -2004,6 +2090,8 @@ WantedBy=multi-user.target
         out["vpn"] = tunnels
     if star:
         out["sites"] = star
+    if labtunnel:
+        out["lab"] = labtunnel
     if site6:
         out["ipv6"] = site6
     # Last, so a failure above never leaves the node reporting a revision it

@@ -60,6 +60,9 @@ func (e *Execution) siteState(lab D, st site) D {
 		}
 	}
 	out["domains"] = domains
+	if peer := e.labPeer(st); peer != nil {
+		out["lab_peer"] = peer
+	}
 	return out
 }
 

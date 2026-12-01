@@ -103,3 +103,100 @@ def test_a_node_without_public_ingress_does_nothing(star, monkeypatch):
     monkeypatch.setattr(module, "public_ingress", lambda: False)
     assert module.sites(STATE) == {}
     assert calls == [] and files == {}
+
+
+@pytest.fixture
+def lab_node(monkeypatch, tmp_path):
+    module = load()
+    calls, files, routes = [], {}, []
+    net = tmp_path / "net"
+    net.mkdir()
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("ip", "-j"):
+            return json.dumps(routes)
+        if args[:3] == ("ip", "link", "add"):
+            (net / args[3]).mkdir()
+        if args[:3] == ("ip", "link", "del"):
+            (net / args[3]).rmdir()
+        return {"genkey": "PRIVATE", "pubkey": "PUBLIC"}.get(args[1], "")
+
+    def write(path, data, mode=0o644):
+        files[str(path)] = data
+        return True
+
+    monkeypatch.setattr(module, "run", run)
+    monkeypatch.setattr(module, "write", write)
+    monkeypatch.setattr(module.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(module, "VPN_KEYS", tmp_path / "wg")
+    monkeypatch.setattr(module, "LAB_KEY", tmp_path / "wg" / "site.key")
+    monkeypatch.setattr(module, "LAB_PUB", tmp_path / "wg" / "site.pub")
+    monkeypatch.setattr(module, "NET", net)
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    (tmp_path / "site.json").write_text('{"private": true}')
+    return module, calls, files, routes, tmp_path
+
+
+LAB_STATE = {
+    "lab_peer": {
+        "public_key": KEY_B,
+        "endpoint": "140.113.1.2:31300",
+        "allowed_ips": ["10.200.3.0/24", "10.200.0.4/32"],
+    }
+}
+
+
+def test_the_site_key_is_made_once_and_is_private(lab_node):
+    module, calls, files, _, tmp = lab_node
+    assert module.lab({}) == {"public_key": "PUBLIC"}
+    key = tmp / "wg" / "site.key"
+    assert key.read_text() == "PRIVATE\n"
+    assert key.stat().st_mode & 0o777 == 0o600
+    assert files[str(tmp / "wg" / "site.pub")] == "PUBLIC\n"
+    module.lab({})
+    assert [c for c in calls if c[:2] == ("wg", "genkey")] == [("wg", "genkey")]
+
+
+def test_without_a_peer_there_is_a_key_and_no_interface(lab_node):
+    module, calls, _, _, _ = lab_node
+    module.lab({})
+    assert not any(c[:2] == ("ip", "link") for c in calls)
+
+
+def test_the_interface_comes_up_and_its_routes_follow(lab_node):
+    module, calls, files, routes, tmp = lab_node
+    routes.append({"dst": "10.9.9.0/24"})  # a lab address the site no longer has
+    assert module.lab(LAB_STATE) == {"public_key": "PUBLIC"}
+    text = [" ".join(map(str, c)) for c in calls]
+    assert "ip link add wg-lab type wireguard" in text
+    assert any(t.startswith("ip link set wg-lab master vrf_tenants") for t in text)
+    assert "ip route replace 10.200.0.4/32 dev wg-lab vrf vrf_tenants" in text
+    assert "ip route replace 10.200.3.0/24 dev wg-lab vrf vrf_tenants" in text
+    assert "ip route del 10.9.9.0/24 dev wg-lab vrf vrf_tenants" in text
+    conf = files[str(tmp / "wg" / "wg-lab.conf")]
+    assert f"PublicKey = {KEY_B}" in conf
+    assert "Endpoint = 140.113.1.2:31300" in conf
+    assert "AllowedIPs = 10.200.0.4/32, 10.200.3.0/24" in conf
+    assert "PersistentKeepalive = 25" in conf
+
+
+def test_a_peer_that_goes_takes_the_interface_with_it(lab_node):
+    module, calls, _, _, _ = lab_node
+    module.lab(LAB_STATE)
+    module.lab({})
+    assert ("ip", "link", "del", "wg-lab") in calls
+
+
+def test_a_bad_peer_is_reported_not_raised(lab_node):
+    module, _, _, _, _ = lab_node
+    bad = {"lab_peer": {**LAB_STATE["lab_peer"], "endpoint": "nope"}}
+    assert "error" in module.lab(bad)
+
+
+def test_a_lab_node_does_nothing(lab_node):
+    module, calls, _, _, tmp = lab_node
+    (tmp / "site.json").write_text('{"public": {}}')
+    assert module.lab(LAB_STATE) == {}
+    assert calls == []
+    assert not (tmp / "wg").exists()
