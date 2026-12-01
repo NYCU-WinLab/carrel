@@ -319,6 +319,11 @@ func TestAgentSessionsAreBounded(t *testing.T) {
 	if retired > maxRetiredSessions {
 		t.Fatalf("%d retired sessions", retired)
 	}
+	// The one replaced last is still refused after the cap is reached.
+	last := maxRetiredSessions*3 - 2
+	if h.accept("n", fmt.Sprintf("session-%d", last), 99, nil) {
+		t.Fatal("a session replaced just now came back")
+	}
 	p, _ := fixture(t)
 	withPairing(t, p)
 	withPrivateCA(t, p)

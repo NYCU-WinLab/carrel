@@ -38,6 +38,8 @@ type agentNode struct {
 	session string
 	seq     uint64
 	retired map[string]bool
+	// retiredOrder is retired oldest first, so the oldest goes at the cap.
+	retiredOrder []string
 	// seen is when the node's agent last polled.
 	seen time.Time
 	// protocol, release and capabilities are what the agent reported in its
@@ -228,11 +230,14 @@ func (h *AgentHub) accept(node, session string, seq uint64, held []string) bool 
 	if session != n.session && n.session != "" {
 		// Bounded: an agent that restarts in a loop, or a private agent
 		// that sends a new session each poll, cannot grow it without end.
-		// A session retired that long ago belongs to a process long gone.
-		if len(n.retired) >= maxRetiredSessions {
-			clear(n.retired)
+		// Only the oldest is forgotten: a session retired that long ago
+		// belongs to a process long gone.
+		if len(n.retiredOrder) >= maxRetiredSessions {
+			delete(n.retired, n.retiredOrder[0])
+			n.retiredOrder = n.retiredOrder[1:]
 		}
 		n.retired[n.session] = true
+		n.retiredOrder = append(n.retiredOrder, n.session)
 	}
 	n.session, n.seq, n.seen = session, seq, time.Now()
 	for id, job := range n.jobs {
