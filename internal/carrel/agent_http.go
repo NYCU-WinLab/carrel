@@ -81,6 +81,12 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 			slog.Warn("agent plugin report refused", "node", node, "reason", msg)
 			in.Plugins = nil
 		}
+		// What an agent says of itself is shown in node_list: an agent on a
+		// private site is its owner's program, so it is bounded (#1097).
+		if len(in.Release) > maxAgentRelease || len(in.Capabilities) > maxAgentCapabilities || slices.ContainsFunc(in.Capabilities, func(c string) bool { return len(c) > maxAgentRelease }) {
+			http.Error(w, "agent report too large", http.StatusBadRequest)
+			return
+		}
 		capabilities := in.Capabilities
 		if in.Drain {
 			// An agent shutting down claims nothing, so it takes no console:
@@ -242,7 +248,7 @@ func (p *Platform) onAgent(name string) bool {
 // follow the sites as they are now, so a stored site activated or revoked
 // after start moves its nodes at once (#1133).
 func (p *Platform) UseAgents() {
-	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.routedNodes, StoredKind: p.storedKind}
+	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.routedNodes, StoredKind: p.storedKind, OwnVMIDs: p.privateVMIDs}
 }
 
 // storedKind is the kind of the stored site whose node target is, in any

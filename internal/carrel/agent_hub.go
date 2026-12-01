@@ -487,6 +487,9 @@ type RoutedBackend struct {
 	// target belongs to, in any state, or "". A stored target with no route
 	// never falls back to SSH: a site that is not active has none.
 	StoredKind func(target string) string
+	// OwnVMIDs are the VMIDs carrel placed on a private site's node: the
+	// only ones its replies may name (#1097).
+	OwnVMIDs func(target string) map[int]bool
 }
 
 // route is the node carrel routes target to now, if any. As with the map
@@ -545,7 +548,15 @@ func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any
 	n, ok := b.route(target)
 	switch {
 	case ok && n.Transport == "agent" && b.storedKind(target) == siteKindPrivate:
-		return b.Hub.CallPrivate(ctx, request, n.Name, target)
+		out, err := b.Hub.CallPrivate(ctx, request, n.Name, target)
+		if err != nil {
+			return out, err
+		}
+		own := map[int]bool{}
+		if b.OwnVMIDs != nil {
+			own = b.OwnVMIDs(target)
+		}
+		return checkPrivateReply(request, out, own)
 	case ok && n.Transport == "agent":
 		return b.Hub.Call(ctx, request, n.Name, target)
 	case !ok && b.storedKind(target) != "":
