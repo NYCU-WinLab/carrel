@@ -296,7 +296,7 @@ from outside still needs a client-side check.
 ### 4.4 Admin tools
 
 Callable only by `winlab-admin`: `quota_set`, `request_approve`, `request_reject`, `tenant_list`,
-`tenant_suspend`, `usage_report`, `node_list`, `node_drain`, `node_undrain`, `machine_migrate`, `reconcile_run`, `platform_power` (section 7.5), `image_build`,
+`tenant_suspend`, `tenant_resume`, `usage_report`, `node_list`, `node_drain`, `node_undrain`, `machine_migrate`, `reconcile_run`, `platform_power` (section 7.5), `image_build`,
 `issue_triage` (label, merge a duplicate), `issue_resolve` (`id`, `fixed_in`, `note`),
 `machine_import` and `source_add` (section 10.6), `zone_add` and `zone_list` (section 6.10).
 
@@ -2152,7 +2152,7 @@ personal tenant leaves when its account is disabled or gone, or sits only in `la
 a project tenant leaves when its group is gone or none of its members is a current lab member. The
 grace start and reason show in `tenant_list`, and a member back in time clears them. When the grace
 has run `alumni_grace_days` (default 30) and Keycloak still says so, the tenant is suspended as by
-`tenant_suspend` (machines stopped, audit actor `alumni-schedule`); an admin resumes it. An answer
+`tenant_suspend` (machines stopped, audit actor `alumni-schedule`); an admin resumes it with `tenant_resume`. An answer
 Keycloak cannot give changes nothing. Archive or delete after the second 30 days is deferred.
 
 ### 10.4 Releases

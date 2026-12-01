@@ -3293,6 +3293,34 @@
       }
     },
     {
+      "name": "tenant_resume",
+      "description": "Admin: let a suspended tenant act again; its machines stay stopped. Clears a recorded alumni grace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: no resource writes or reservations (audit is recorded). Returns quota_before, delta, quota_after, requirements and ready_to_apply. No follow-up list/quota/key checks are needed to prove it made no changes."
+          }
+        },
+        "required": [
+          "tenant"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "request_list_all",
       "description": "Admin: list all pending and completed requests.",
       "inputSchema": {
@@ -5920,6 +5948,7 @@
     "request_reject",
     "tenant_list",
     "tenant_suspend",
+    "tenant_resume",
     "usage_report",
     "source_add",
     "machine_import",
@@ -5981,6 +6010,7 @@
     "ssh_key_add",
     "ssh_key_remove",
     "tenant_suspend",
+    "tenant_resume",
     "vip_add",
     "vip_remove",
     "vpn_client_add",
@@ -6267,6 +6297,7 @@
       "request_reject",
       "tenant_list",
       "tenant_suspend",
+      "tenant_resume",
       "usage_report",
       "source_add",
       "machine_import",

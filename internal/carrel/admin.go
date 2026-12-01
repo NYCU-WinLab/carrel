@@ -277,6 +277,22 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		if !dry {
 			e.suspendTenant(t)
 		}
+	case "tenant_resume":
+		// The way back from tenant_suspend and the alumni schedule (#856).
+		// Machines stay stopped; the owner starts them. A grace still
+		// recorded is cleared, so the schedule starts a new one if Keycloak
+		// still says the tenant left.
+		if t["status"] != "suspended" {
+			fail("conflict", "Tenant is not suspended", D{"recovery": "revise_request"})
+		}
+		if !dry {
+			e.S.Exec("UPDATE tenants SET status='active',grace_started_at=NULL,grace_reason=NULL WHERE n=? AND status='suspended'", t["n"])
+			e.P.invalidateInventory()
+			if err := attempt(func() { e.Reconcile() }); err != nil {
+				slog.Warn("resume_reconcile_failed", "tenant", t["n"], "error", describe(err))
+			}
+			t["status"] = "active"
+		}
 	}
 	return D{"dry_run": dry, "quota_after": e.Quota(t, "")}
 }

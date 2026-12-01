@@ -609,6 +609,8 @@ func goldenScenario(g *goldenRun) {
 	call("delete", "machine_delete", D{"machine": "box", "confirm": "box", "dry_run": true}, alice)
 	call("delete", "machine_delete", D{"machine": "box", "confirm": "box"}, alice)
 	call("admin", "tenant_suspend", D{"tenant": "bob"}, admin)
+	// An active tenant is not resumed (#856).
+	call("admin", "tenant_resume", D{"tenant": "alice"}, admin)
 
 	call("vips", "vip_add", D{"name": "api", "machines": []any{"api", "db"}}, alice)
 	call("vips", "vip_list", D{}, alice)

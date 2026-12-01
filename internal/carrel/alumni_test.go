@@ -178,6 +178,25 @@ func TestCheckAlumniSuspendsAfterTheGrace(t *testing.T) {
 		t.Fatal("suspended twice")
 	}
 
+	// An admin resumes it: active again, grace cleared, machines stopped.
+	if r := p.Execute(context.Background(), "tenant_resume", D{"tenant": "alice"}, person("alice", false)); obj(r["error"])["code"] != "forbidden" {
+		t.Fatalf("a member resumed: %s", encoded(r))
+	}
+	if r := p.Execute(context.Background(), "tenant_resume", D{"tenant": "alice"}, person("root", true)); r["error"] != nil {
+		t.Fatalf("resume: %s", encoded(r))
+	}
+	if s, _ := graceOf(p, "alice"); status() != "active" || s != nil || p.Store.Get("machines", "10100")["state"] != "stopped" {
+		t.Fatalf("after resume: %v %v", status(), s)
+	}
+	if r := p.Execute(context.Background(), "tenant_resume", D{"tenant": "alice"}, person("root", true)); obj(r["error"])["code"] != "conflict" {
+		t.Fatalf("resumed an active tenant: %s", encoded(r))
+	}
+	// Keycloak still says alice left: a new grace starts, not a suspension.
+	e.CheckAlumni(t0.Add(36*day), k)
+	if s, _ := graceOf(p, "alice"); status() != "active" || integer(s) != int(t0.Add(36*day).Unix()) {
+		t.Fatalf("after resume, next pass: %v %v", status(), s)
+	}
+
 	// A member back before the grace ends keeps the tenant.
 	p2, _ := fixture(t)
 	p2.Config.AlumniGraceDays = 30
