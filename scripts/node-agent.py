@@ -1369,7 +1369,10 @@ def site_link(state):
         if not (NET / dev).exists():
             run("ip", "link", "add", dev, "type", "wireguard")
         run("ip", "link", "set", dev, "master", "vrf_tenants", "mtu", str(VPN_MTU))
-        text = f"[Interface]\nPrivateKey = {private}\n\n[Peer]\nPublicKey = {peer['public_key']}\nEndpoint = {peer['endpoint']}\n"
+        # A fixed port: wg syncconf without one picks a new port on every
+        # reconcile, and the exit node then sends to a NAT mapping that is gone
+        # until the next keepalive (staging run, #568).
+        text = f"[Interface]\nListenPort = {SITE_PORT}\nPrivateKey = {private}\n\n[Peer]\nPublicKey = {peer['public_key']}\nEndpoint = {peer['endpoint']}\n"
         text += f"AllowedIPs = {', '.join(peer['allowed'])}\nPersistentKeepalive = 25\n"
         write(conf, text, 0o600)
         run("wg", "syncconf", dev, conf)
@@ -2025,11 +2028,22 @@ def reconcile(state, first=True, revision=None):
         ):
             changed.append(vnet)
         subnets = subnets_by_vnet.get(vnet, [])
+        want = f"{base}.{n}.0/24"
+        if private_site():
+            # A site paired again gets a new 10.O (approval never hands an
+            # octet out twice): the old /24 goes, so the new one can be made
+            # (staging run, #568). Guests left on it were the revoked site's.
+            for x in subnets:
+                cidr = str(x.get("cidr", ""))
+                if ":" not in cidr and cidr != want:
+                    api("delete", f"/cluster/sdn/vnets/{vnet}/subnets/{x['subnet']}")
+                    changed.append(f"removed-{x['subnet']}")
+            subnets = [x for x in subnets if ":" in str(x.get("cidr", "")) or str(x.get("cidr", "")) == want]
         if not subnets:
             api(
                 "create",
                 f"/cluster/sdn/vnets/{vnet}/subnets",
-                subnet=f"{base}.{n}.0/24",
+                subnet=want,
                 type="subnet",
                 gateway=f"{base}.{n}.1",
                 snat=1,

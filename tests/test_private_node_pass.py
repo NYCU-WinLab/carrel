@@ -121,3 +121,48 @@ def test_a_private_node_replays_at_boot(tmp_path, monkeypatch):
     assert out["replayed"] is True, out
     # The site's first node serves its private networks' DHCP.
     assert serves == [True]
+
+
+def test_a_site_paired_again_moves_its_subnet_to_the_new_prefix(tmp_path, monkeypatch):
+    # A revoked site paired again gets a new 10.O; the old /24 stayed and the
+    # guests had no gateway (staging run, #568).
+    module, _, mutations, _ = private_node(tmp_path, monkeypatch)
+    old = [{"subnet": "tenants-10.1.1.0-24", "cidr": "10.1.1.0/24"}]
+    monkeypatch.setattr(
+        module,
+        "pve_get",
+        pve_api(
+            {
+                "/cluster/sdn/vnets": [{"vnet": "t001", "zone": "tenants"}],
+                "/cluster/sdn/vnets/t001/subnets": old,
+            },
+            [],
+        ),
+    )
+    out = module.reconcile(STATE)
+    done = [
+        (a, kw.get("subnet")) for a, kw in mutations if a[1].startswith("/cluster/sdn/vnets/t001/subnets")
+    ]
+    assert done == [
+        (("delete", "/cluster/sdn/vnets/t001/subnets/tenants-10.1.1.0-24"), None),
+        (("create", "/cluster/sdn/vnets/t001/subnets"), "10.7.1.0/24"),
+    ], done
+    assert "removed-tenants-10.1.1.0-24" in out["changed"] and "subnet-1" in out["changed"]
+
+
+def test_a_subnet_in_the_current_prefix_stays(tmp_path, monkeypatch):
+    module, _, mutations, _ = private_node(tmp_path, monkeypatch)
+    now = [{"subnet": "tenants-10.7.1.0-24", "cidr": "10.7.1.0/24"}]
+    monkeypatch.setattr(
+        module,
+        "pve_get",
+        pve_api(
+            {
+                "/cluster/sdn/vnets": [{"vnet": "t001", "zone": "tenants"}],
+                "/cluster/sdn/vnets/t001/subnets": now,
+            },
+            [],
+        ),
+    )
+    module.reconcile(STATE)
+    assert not [a for a, kw in mutations if a[1].startswith("/cluster/sdn/vnets/t001/subnets")]
