@@ -904,6 +904,7 @@ func TestMachineImportGrantsNamesAndPorts(t *testing.T) {
 	for _, bad := range []D{
 		{"domains": []any{D{"name": "video.winlab.tw"}, D{"name": "video.winlab.tw"}}},
 		{"ports": []any{D{"public_port": 22}}},
+		{"domains": []any{D{"name": "*.lab.winlab.tw", "kind": "wildcard"}, D{"name": "*.lab.winlab.tw", "kind": "delegated"}}},
 	} {
 		if r := call(D{"dry_run": true, "grants": bad}); r["ok"] != false {
 			t.Fatalf("accepted %v", bad)
@@ -941,8 +942,9 @@ func TestMachineImportGrantsNamesAndPorts(t *testing.T) {
 	}
 }
 
-// A grant refused at confirm (the port was granted to another tenant since
-// the plan) leaves no machine record and asks the source nothing.
+// A grant refused when the import is confirmed (the port went to another
+// tenant since the plan) is refused before a machine is allocated or the
+// source is asked anything.
 func TestMachineImportGrantRefusedAtConfirmLeavesNothing(t *testing.T) {
 	p, _, run := importSite(t)
 	p.Store.Put("port_grants", "other", 2, specialPort{ID: "other", TenantN: 2, PublicPort: 25565, Proto: "tcp", RequestID: "r", GrantedAt: 1}.D())
@@ -957,5 +959,78 @@ func TestMachineImportGrantRefusedAtConfirmLeavesNothing(t *testing.T) {
 	}
 	if p.Store.Get("machines", "10100") != nil || len(p.Store.Objects("port_grants", 1)) != 0 || len(seenForms) != 0 {
 		t.Fatalf("left behind: machine %v, grants %d, source calls %v", p.Store.Get("machines", "10100"), len(p.Store.Objects("port_grants", 1)), seenForms)
+	}
+}
+
+// An import that fails before the source is changed removes its record and
+// gives its grants back, so the retry with the same grants goes through and
+// holds them once (#898 review).
+func TestMachineImportEarlyFailureReleasesGrantsAndRetries(t *testing.T) {
+	p, _, _ := importSite(t)
+	ctx, admin, t1 := context.Background(), person("root", true), p.Store.TenantN(1)
+	importRefuse = "403 Permission check failed (/, Sys.Audit)"
+	r := p.Execute(ctx, "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 107, "confirm": true, "grants": D{"ports": []any{D{"public_port": 25565}}}}, admin)
+	id := str(obj(r["operation"])["id"])
+	wait := func() D {
+		op := p.Operations.Wait(ctx, t1, id, 20)
+		for i := 0; i < 400 && !boolean(op["done"]); i++ {
+			time.Sleep(10 * time.Millisecond)
+			op = publicOperation(p.Store.Get("operations", id))
+		}
+		return op
+	}
+	if op := wait(); op["state"] != "failed" {
+		t.Fatalf("operation: %v", op)
+	}
+	if p.Store.Get("machines", "10100") != nil || len(p.Store.Objects("port_grants", 1)) != 0 {
+		t.Fatalf("left behind: %v, %d grants", p.Store.Get("machines", "10100"), len(p.Store.Objects("port_grants", 1)))
+	}
+	for _, r := range p.Store.Objects("requests", 1) {
+		if r["status"] != "released" {
+			t.Fatalf("request: %s", encoded(r))
+		}
+	}
+	importRefuse = ""
+	p.Operations.Retry(t1, id, admin)
+	if op := wait(); op["state"] != "succeeded" {
+		t.Fatalf("retried operation: %v", op)
+	}
+	if got := p.Store.Objects("port_grants", 1); len(got) != 1 || integer(got[0]["public_port"]) != 25565 {
+		t.Fatalf("grants after retry: %s", encoded(got))
+	}
+}
+
+// A restart after the import's machine, grants and job committed, but before
+// its result was saved, dispatches it again: it resumes from the job instead
+// of refusing its own grants (#898 review).
+func TestMachineImportRedispatchAfterCommitResumes(t *testing.T) {
+	p, _, _ := importSite(t)
+	ctx, admin, t1 := context.Background(), person("root", true), p.Store.TenantN(1)
+	args := D{"tenant": "alice", "source": "old-lab", "guest": 107, "confirm": true, "grants": D{"ports": []any{D{"public_port": 25565}}}}
+	r := p.Execute(ctx, "machine_import", args, admin)
+	id := str(obj(r["operation"])["id"])
+	op := p.Operations.Wait(ctx, t1, id, 20)
+	for i := 0; i < 400 && !boolean(op["done"]); i++ {
+		time.Sleep(10 * time.Millisecond)
+		op = publicOperation(p.Store.Get("operations", id))
+	}
+	if op["state"] != "succeeded" {
+		t.Fatalf("operation: %v", op)
+	}
+	// As the store looks after the commit: the job saved, its machine
+	// importing, its result not yet.
+	saved := p.Store.Get("operations", id)
+	m := p.Store.Get("machines", "10100")
+	m["state"] = "importing"
+	p.Store.Put("machines", "10100", 1, m)
+	e := p.execution(ctx)
+	e.Op = saved
+	var out D
+	err := attempt(func() { out, _ = e.Dispatch("machine_import", args, admin) })
+	if err != nil || out["state"] != "importing" {
+		t.Fatalf("redispatch: %v %v", out, err)
+	}
+	if got := p.Store.Objects("port_grants", 1); len(got) != 1 {
+		t.Fatalf("grants: %s", encoded(got))
 	}
 }

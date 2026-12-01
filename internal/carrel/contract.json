@@ -3463,7 +3463,7 @@
           "grants": {
             "type": "object",
             "additionalProperties": false,
-            "description": "The guest's existing names and public ports, approved for the tenant in the same call as request_approve would (at most 10 of each). dry_run lists them; a name that already has records in the zone needs adopt: true. The confirmed import writes them, with an approved request each, before it asks the source anything; the tenant then publishes them with domain_add and port_open. A grant left unused is released after 30 days.",
+            "description": "The guest's existing names and public ports, approved for the tenant in the same call as request_approve would (at most 10 of each). dry_run lists them; a name that already has records in the zone needs adopt: true. The confirmed import writes them, with an approved request each, before it changes anything on the source; a name's records stay as they are until the guest runs on the target or the tenant publishes it with domain_add, and ports open with port_open. An import that fails before the source changes gives them back. A grant left unused is released after 30 days.",
             "properties": {
               "domains": {
                 "type": "array",

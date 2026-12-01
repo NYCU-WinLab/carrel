@@ -210,27 +210,33 @@ func (e *Execution) importStart(a, w D, c importContext, plan D, grants []import
 		// An imported guest has no carrel reporter: unmanaged, so its
 		// readiness follows SSH alone, as the verification does.
 		"guest_management": 0}
-	m, _ := e.AllocateMachine(t, spec)
-	if integer(m["vmid"]) != integer(job["target_vmid"]) {
-		e.S.Remove("machines", m["vmid"])
-		fail("conflict", "The target slot changed; plan the import again", D{"recovery": "revise_request"})
-	}
-	// The grants before the job: a refusal (a name taken since the plan)
-	// leaves nothing behind, as the source has not been asked anything yet.
+	// The machine, its grants and the job commit together (#898 review): a
+	// refusal (the slot or a name taken since the plan) leaves nothing, as
+	// the source has not been changed, and a restart after the commit finds
+	// the job with its machine instead of checking its own grants again.
 	granted := []D{}
-	if len(grants) > 0 {
-		if err := attempt(func() {
-			granted = e.grantImport(grants, w, t, fmt.Sprintf("machine_import of guest %d from %s", c.VMID, c.Source))
-		}); err != nil {
-			e.S.Remove("machines", m["vmid"])
-			panic(err)
+	e.Transaction(func(tx *Execution) {
+		m, _ := tx.AllocateMachine(t, spec)
+		if integer(m["vmid"]) != integer(job["target_vmid"]) {
+			fail("conflict", "The target slot changed; plan the import again", D{"recovery": "revise_request"})
 		}
-	}
-	// Not provisioning: nothing waits for a guest report on this machine yet.
-	m["state"] = "importing"
-	e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
-	e.Op["import"] = job
-	e.P.Operations.Save(e.Op)
+		if len(grants) > 0 {
+			granted = tx.grantImport(grants, w, t, fmt.Sprintf("machine_import of guest %d from %s", c.VMID, c.Source))
+			// Kept with the job: a failure that removes the record releases them.
+			kept := []any{}
+			for _, g := range granted {
+				kept = append(kept, pick(g, "kind", "grant"))
+			}
+			job["grants"] = kept
+		}
+		// Not provisioning: nothing waits for a guest report on this machine yet.
+		m["state"] = "importing"
+		tx.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
+		e.Op["import"] = job
+		e.Op["updated_at"] = now()
+		tx.S.Put("operations", e.Op["id"], integer(e.Op["tenant_n"]), e.Op)
+	})
+	e.P.NetBoxKick()
 	out := D{"machine": D{"name": name}, "state": "importing", "plan": plan["plan"]}
 	if len(granted) > 0 {
 		out["grants"] = granted
@@ -249,7 +255,9 @@ func (e *Execution) importResume() (D, bool) {
 		return nil, false
 	}
 	m := e.S.Get("machines", str(integer(job["target_vmid"])))
-	if m == nil || m["state"] != "import_failed" || m["operation_id"] != e.Op["id"] {
+	// importing too: a restart between the commit of the job and the save
+	// of its result dispatches the operation again.
+	if m == nil || (m["state"] != "import_failed" && m["state"] != "importing") || m["operation_id"] != e.Op["id"] {
 		return nil, false
 	}
 	m["state"] = "importing"
@@ -295,6 +303,9 @@ func (e *Execution) PerformMachineImport() {
 			e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
 		} else {
 			e.S.Remove("machines", vmid)
+			// Nothing was imported: its grants go with the record, so a
+			// retry with the same grants is not refused by them (#898).
+			e.releaseImportGrants(obj(e.Op["import"]))
 		}
 	}
 	panic(problem)
@@ -622,6 +633,7 @@ func (e *Execution) FinishMachineImport(t D) D {
 	}
 	m["state"] = state
 	e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
+	e.settleImportGrants(job)
 	e.P.invalidateInventory()
 	r := D{"machine": D{"name": m["name"]}, "state": state, "source": D{"name": job["source"], "guest": job["guest"], "state": "stopped", "lock": "migrate"}}
 	if used := str(job["stopped_with"]); used != "" {

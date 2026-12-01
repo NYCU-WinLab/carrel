@@ -329,8 +329,9 @@ func (e *Execution) domainPublish(t D, record domainRecord) D {
 		// The gateway was given the routes, so the record may move;
 		// the grant is in use from now on.
 		g, _ := rowOf[domainGrant](e.S, "domain_grants", record.Grant)
-		if g.UnusedSince != 0 {
-			g.UnusedSince = 0
+		// Publishing a name an import brought ends its hold (#898).
+		if g.UnusedSince != 0 || g.Importing != "" {
+			g.UnusedSince, g.Importing = 0, ""
 			e.S.Put("domain_grants", g.ID, g.TenantN, g.D())
 		}
 		e.GrantRecord(g, false)

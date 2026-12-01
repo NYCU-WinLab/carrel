@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -37,7 +38,8 @@ func (e *Execution) importGrants(a, t D) ([]importGrant, []D) {
 	out, shown, seen := []importGrant{}, []D{}, map[string]bool{}
 	for _, d := range domains {
 		fields := domainRequestKind.check(e, D{"name": d["name"], "kind": fallback(d, "kind", "exact")}, t)
-		key := "domain " + str(fields["domain_kind"]) + " " + str(fields["name"])
+		// One grant per name, whatever its kind, as request_approve allows.
+		key := "domain " + str(fields["name"])
 		if seen[key] {
 			fail("invalid", "A name is listed twice in grants", D{"name": fields["name"], "recovery": "revise_request"})
 		}
@@ -62,30 +64,70 @@ func (e *Execution) importGrants(a, t D) ([]importGrant, []D) {
 	return out, shown
 }
 
-// grantImport writes the grants and their approved requests in one
-// transaction: all of them or none.
+// grantImport writes the grants and their approved requests, in the
+// caller's transaction with the machine. A name stays held for the import:
+// maintenance writes no record for it until the guest is on the target.
 func (e *Execution) grantImport(gs []importGrant, w, t D, why string) []D {
 	n, at := integer(t["n"]), time.Now().Unix()
 	out := []D{}
-	e.Transaction(func(tx *Execution) {
-		for _, g := range gs {
-			r := merge(D{"id": randomID()[:16], "tenant_n": n, "kind": g.kind, "status": "approved", "reason": why, "actor": w["sub"], "decided_by": w["sub"], "created_at": at}, g.fields)
-			if g.kind == "domain" {
-				dg := domainGrant{ID: randomID()[:16], TenantN: n, Kind: str(r["domain_kind"]), Name: str(r["name"]), RequestID: str(r["id"]), Adopt: g.adopt, GrantedAt: at, UnusedSince: now()}
-				if zone := str(r["zone"]); zone != specialZone {
-					dg.Zone = zone
-				}
-				tx.Put("domain_grants", dg.ID, n, dg)
-				r["grant"] = dg.ID
-				out = append(out, D{"kind": "domain", "name": dg.Name, "domain_kind": dg.Kind, "adopt": dg.Adopt, "grant": dg.ID, "request": r["id"]})
-			} else {
-				sp := specialPort{ID: randomID()[:16], TenantN: n, PublicPort: integer(r["public_port"]), Proto: str(r["proto"]), RequestID: str(r["id"]), GrantedAt: at, UnusedSince: now()}
-				tx.Put("port_grants", sp.ID, n, sp)
-				r["grant"] = sp.ID
-				out = append(out, D{"kind": "port", "public_port": sp.PublicPort, "proto": sp.Proto, "grant": sp.ID, "request": r["id"]})
+	for _, g := range gs {
+		r := merge(D{"id": randomID()[:16], "tenant_n": n, "kind": g.kind, "status": "approved", "reason": why, "actor": w["sub"], "decided_by": w["sub"], "created_at": at}, g.fields)
+		if g.kind == "domain" {
+			dg := domainGrant{ID: randomID()[:16], TenantN: n, Kind: str(r["domain_kind"]), Name: str(r["name"]), RequestID: str(r["id"]), Adopt: g.adopt, GrantedAt: at, UnusedSince: now(), Importing: str(e.Op["id"])}
+			if zone := str(r["zone"]); zone != specialZone {
+				dg.Zone = zone
 			}
-			tx.Put("requests", r["id"], n, r)
+			e.Put("domain_grants", dg.ID, n, dg)
+			r["grant"] = dg.ID
+			out = append(out, D{"kind": "domain", "name": dg.Name, "domain_kind": dg.Kind, "adopt": dg.Adopt, "grant": dg.ID, "request": r["id"]})
+		} else {
+			sp := specialPort{ID: randomID()[:16], TenantN: n, PublicPort: integer(r["public_port"]), Proto: str(r["proto"]), RequestID: str(r["id"]), GrantedAt: at, UnusedSince: now()}
+			e.Put("port_grants", sp.ID, n, sp)
+			r["grant"] = sp.ID
+			out = append(out, D{"kind": "port", "public_port": sp.PublicPort, "proto": sp.Proto, "grant": sp.ID, "request": r["id"]})
 		}
-	})
+		e.Put("requests", r["id"], n, r)
+	}
 	return out
+}
+
+// releaseImportGrants gives back the grants an import wrote, when the import
+// failed before the source was changed and its machine record is removed.
+// A name's DNS record, if maintenance wrote one, goes as on any release.
+func (e *Execution) releaseImportGrants(job D) {
+	why := "machine_import failed before the source was changed"
+	for _, g := range dicts(job["grants"]) {
+		id := str(g["grant"])
+		if g["kind"] == "domain" {
+			if dg, ok := rowOf[domainGrant](e.S, "domain_grants", id); ok {
+				if err := attempt(func() { e.releaseGrant(dg, why) }); err != nil {
+					slog.Warn("import_grant_release_failed", "grant", id, "error", describe(err))
+				}
+			}
+			continue
+		}
+		sp, ok := rowOf[specialPort](e.S, "port_grants", id)
+		if !ok {
+			continue
+		}
+		e.Transaction(func(tx *Execution) {
+			tx.S.Remove("port_grants", sp.ID)
+			if r := tx.S.Get("requests", sp.RequestID); r != nil {
+				r["status"], r["released_at"] = "released", time.Now().Unix()
+				tx.S.Put("requests", sp.RequestID, sp.TenantN, r)
+			}
+		})
+		e.S.Log("system", sp.TenantN, "port_grant_released", D{"grant": sp.ID, "public_port": sp.PublicPort, "proto": sp.Proto, "reason": why}, "ok")
+	}
+}
+
+// settleImportGrants ends the hold on the import's names once the guest runs
+// on the target, so maintenance may write their records.
+func (e *Execution) settleImportGrants(job D) {
+	for _, g := range dicts(job["grants"]) {
+		if dg, ok := rowOf[domainGrant](e.S, "domain_grants", str(g["grant"])); ok && dg.Importing != "" {
+			dg.Importing = ""
+			e.Put("domain_grants", dg.ID, dg.TenantN, dg)
+		}
+	}
 }

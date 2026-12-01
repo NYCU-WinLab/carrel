@@ -41,9 +41,12 @@ type domainGrant struct {
 	RequestID string `json:"request_id"`
 	// Target is the allocation of the private site's machine the name is
 	// approved for, with TargetPort and VMID (#1102); empty, any target.
-	Target      string  `json:"target,omitempty"`
-	TargetPort  int     `json:"target_port,omitempty"`
-	TenantN     int     `json:"tenant_n"`
+	Target     string `json:"target,omitempty"`
+	TargetPort int    `json:"target_port,omitempty"`
+	TenantN    int    `json:"tenant_n"`
+	// Importing is the machine_import operation the name came with (#898):
+	// no record is written for it while the guest is still on the source.
+	Importing   string  `json:"importing,omitempty"`
 	UnusedSince float64 `json:"unused_since,omitempty"`
 	VMID        int     `json:"vmid,omitempty"`
 	Zone        string  `json:"zone,omitempty"`
@@ -553,6 +556,11 @@ func (e *Execution) MaintainGrants() {
 				e.S.Put("domain_grants", g.ID, g.TenantN, g.D())
 			case len(live) == 0 && now()-g.UnusedSince > grantUnusedDays*86400:
 				e.releaseGrant(g, "unused")
+				return
+			}
+			// A name an import brought keeps the old host's records until
+			// the guest runs here (#898 review).
+			if g.Importing != "" {
 				return
 			}
 			// With no gateway an address record would point at nothing

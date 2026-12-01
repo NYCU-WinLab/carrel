@@ -972,9 +972,11 @@ The guest's existing names and public ports come over in the same call with `gra
 `{"domains": [{"name": "old.winlab.tw", "adopt": true}], "ports": [{"public_port": 25565}]}`.
 `dry_run` lists them, and a name that already has records in the zone needs `adopt: true`. The
 confirmed import writes them as approved grants, each with an approved request whose reason names
-the source and guest, before it asks the source anything. The tenant then publishes them on the
-imported machine with `domain_add` (`name`) and `port_open` (`public_port`). A grant left unused is
-released after 30 days, so the grants of an import that failed go by themselves.
+the source and guest, together with the machine record and before it changes anything on the
+source. A name's records keep pointing at the old host until the guest runs on the target, or until
+the tenant publishes the name with `domain_add` (`name`); ports open with `port_open`
+(`public_port`). An import that fails before the source changes gives its grants back, so
+`operation_retry` asks for them again. A grant left unused is released after 30 days.
 
 `dry_run` and `confirm` refuse a guest under Proxmox HA, with `protection` set, with a detached
 (`unusedN`) disk, with an ISO attached, or with disks on both ZFS and other storage. Fix those on
