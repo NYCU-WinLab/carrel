@@ -1,0 +1,8 @@
+add table ip carrel_snat
+flush table ip carrel_snat
+table ip carrel_snat {
+ chain postrouting {
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "xvrf_tenants" oifname "vmbr0" counter masquerade
+ }
+}

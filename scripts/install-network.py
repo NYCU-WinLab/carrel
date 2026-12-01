@@ -59,6 +59,24 @@ def site_ipv6(site):
         raise SystemExit("ipv6.mtu must be 1280 to 1420")
     return {"prefix": str(prefix), "tenants": str(tenants), "endpoint": f"{host}:{port}", "public_key": block["peer"]["public_key"], "mtu": mtu}
 
+def private_snat_nft(uplink):
+    """A private site's egress (#1113): every node masquerades its own tenants'
+    traffic out of its own uplink. Only what leaves the tenant VRF through the
+    SDN exit (xvrf_tenants) to the uplink: the tunnel to the lab (wg-lab, in
+    the VRF) and the node's own traffic are never rewritten."""
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink):
+        raise SystemExit(f"invalid uplink interface {uplink!r}")
+    return f"""add table ip carrel_snat
+flush table ip carrel_snat
+table ip carrel_snat {{
+ chain postrouting {{
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "xvrf_tenants" oifname "{uplink}" counter masquerade
+ }}
+}}
+"""
+
+
 def underlay_rules(interface, address, peers, peer_macs=None):
     # PLAN 6.3: VXLAN and BGP only on the underlay interface, to this node's own
     # address, from another node. With no peers both stay dropped everywhere.
@@ -82,8 +100,20 @@ def underlay_rules(interface, address, peers, peer_macs=None):
     return rules + ["udp dport 4789 counter drop", "tcp dport 179 counter drop"]
 
 
-def tenant_host_nft(underlay, ipv6=False, mtu6=1420):
+# A private site's node is its guests' gateway for what the lab's infra CTs
+# give a lab guest (#1113, #1115): the readiness relay (carrel-agent, tcp
+# 8080, #1099) and the tenant resolver (53). Answers to the node's own
+# connections into the VRF (node-agent's probe_ssh) come back too.
+PRIVATE_NODE_INPUT = [
+    f'iifname {{ {TENANT_IFACES}, "vrf_tenants" }} ct direction reply ct state established accept',
+    f'iifname {{ {TENANT_IFACES}, "vrf_tenants" }} tcp dport 8080 accept',
+    f'iifname {{ {TENANT_IFACES}, "vrf_tenants" }} meta l4proto {{ tcp, udp }} th dport 53 accept',
+]
+
+
+def tenant_host_nft(underlay, ipv6=False, mtu6=1420, private=False):
     rules = "\n".join("  " + rule for rule in underlay)
+    own = "".join(f"  {r}\n" for r in PRIVATE_NODE_INPUT) if private else ""
     # Neighbour discovery between a guest and its anycast gateway: the drops
     # below would take it, and IPv6 has no ARP to fall back on.
     nd = (
@@ -106,7 +136,7 @@ table inet carrel_tenant_host {{
   # forwarded to a tenant port (issue #48); nothing new from tenants.
   ip saddr 10.200.0.0/16 ct direction reply ct state established accept
   ip saddr 10.200.0.0/16 counter drop
-{nd}  iifname {{ {TENANT_IFACES} }} counter drop
+{nd}{own}  iifname {{ {TENANT_IFACES} }} counter drop
   iifname "vrf_tenants" counter drop
 {rules}
  }}
@@ -276,6 +306,9 @@ def site_layout(node, site):
         exits, cidr = [], None
         protected = [a + "/32" for a in addresses.values()]
         entries = []
+        uplink = site.get("uplink_interface")
+        if uplink is not None and (type(uplink) is not str or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink)):
+            raise SystemExit("uplink_interface must be an interface name")
     else:
         exits = site["exit_nodes"]
         if not exits or any(e not in addresses for e in exits):
@@ -301,6 +334,11 @@ def site_layout(node, site):
     return {"address": addresses[node], "peers": [a for n, a in addresses.items() if n != node],
             "peer_macs": {addresses[n]: m for n, m in macs.items() if n != node},
             "all": list(addresses.values()), "exit_nodes": exits, "interface": site["underlay_interface"],
+            # The SDN's exit nodes: the lab's, or on a private site every node
+            # for itself, so each sends its own tenants out of its own uplink
+            # (#1113) and none of them depends on another (#1114).
+            "sdn_exits": list(addresses) if private else exits, "private": private,
+            "uplink": site.get("uplink_interface") if private else None,
             "protected": protected, "entries": entries,
             # The first exit node holds the public address and terminates ingress.
             "public": {"interface": f'{site["underlay_interface"]}.{int(site["public"]["vlan"])}',
@@ -345,7 +383,7 @@ def main():
     # with the same name (issue #48): the site's address must be here.
     check_underlay(layout["interface"], address, node)
     peers = ",".join(layout.get("all", [address]))
-    exits = ",".join(layout["exit_nodes"])
+    exits = ",".join(layout["sdn_exits"])
     # PVE's SDN regeneration hook requires dnsmasq@.service; carrel's private
     # network DHCP also runs dnsmasq, in its own namespace.
     run("systemctl", "mask", "dnsmasq.service")
@@ -414,8 +452,28 @@ def main():
     # A separate owned table, never a flush of Proxmox/staging/edge rules.
     Path("/etc/carrel/tenant-host.nft").write_text(
         tenant_host_nft(underlay_rules(layout["interface"], address, layout["peers"], layout["peer_macs"]), ipv6=bool(layout["ipv6"]),
-                        mtu6=layout["ipv6"]["mtu"] if layout["ipv6"] else 1420)
+                        mtu6=layout["ipv6"]["mtu"] if layout["ipv6"] else 1420, private=layout["private"])
     )
+    if layout["private"]:
+        # The uplink is the site file's, else the interface of the default route.
+        uplink = layout["uplink"] or json.loads(run("ip", "-j", "route", "show", "default"))[0]["dev"]
+        Path("/etc/carrel/snat.nft").write_text(private_snat_nft(uplink))
+        run("nft", "-c", "-f", "/etc/carrel/snat.nft")
+        run("nft", "-f", "/etc/carrel/snat.nft")
+        Path("/etc/systemd/system/carrel-snat.service").write_text("""[Unit]
+Description=Carrel private site egress
+After=network.target
+Before=pve-guests.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/carrel/snat.nft
+ExecReload=/usr/sbin/nft -f /etc/carrel/snat.nft
+[Install]
+WantedBy=multi-user.target
+""")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "carrel-snat")
     public = layout.get("public")
     if public:
         # Load the protection before the address exists, at boot and now.
