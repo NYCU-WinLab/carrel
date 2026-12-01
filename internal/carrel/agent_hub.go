@@ -114,9 +114,36 @@ func (h *AgentHub) node(name string) *agentNode {
 // the same timeout an SSH call has. The answer goes through adapterReply, so
 // a caller sees the same results and failures on both transports.
 func (h *AgentHub) Call(ctx context.Context, request D, node, target string) (any, error) {
+	return h.call(ctx, request, node, target, callTimeout(request, target), 0)
+}
+
+// A private site's node is its owner's computer (PLAN 8.4, #1096): its agent
+// may be off, or may take a job and never answer while the caller holds the
+// writer. Its jobs fail when nobody takes them within privateClaimWithin,
+// and every call to it ends within privateCallCeiling.
+var (
+	privateClaimWithin = 10 * time.Second
+	privateCallCeiling = 2 * time.Minute
+)
+
+// CallPrivate is Call for a private site's node, within those bounds.
+func (h *AgentHub) CallPrivate(ctx context.Context, request D, node, target string) (any, error) {
+	return h.call(ctx, request, node, target, min(callTimeout(request, target), privateCallCeiling), privateClaimWithin)
+}
+
+// errAgentDidNotClaim fails a private site's job nobody took in time.
+var errAgentDidNotClaim = errors.New("the site's agent did not take the job")
+
+func (h *AgentHub) call(ctx context.Context, request D, node, target string, timeout, claimWithin time.Duration) (any, error) {
 	parent := ctx
-	ctx, cancel := context.WithTimeout(ctx, callTimeout(request, target))
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var claimed <-chan time.Time
+	if claimWithin > 0 {
+		t := time.NewTimer(claimWithin)
+		defer t.Stop()
+		claimed = t.C
+	}
 	started := time.Now()
 	h.mu.Lock()
 	// Unique per dispatch and across restarts: a job sent again is a new job,
@@ -130,19 +157,34 @@ func (h *AgentHub) Call(ctx context.Context, request D, node, target string) (an
 	n.wake = make(chan struct{})
 	h.mu.Unlock()
 	var got agentOutput
-	select {
-	case got = <-job.done:
-	case <-ctx.Done():
-		h.mu.Lock()
-		_, waiting := n.jobs[job.id]
-		delete(n.jobs, job.id)
-		h.mu.Unlock()
-		got = agentOutput{failed: ctx.Err()}
-		if !waiting {
-			// An answer or a loss was taken just before the deadline: its
-			// sender removed the job and is about to send. The node did
-			// the work, so the caller hears what it did.
-			got = <-job.done
+	for waiting := true; waiting; {
+		waiting = false
+		select {
+		case got = <-job.done:
+		case <-claimed:
+			// A job the agent took keeps waiting, within the call's timeout.
+			h.mu.Lock()
+			_, queued := n.jobs[job.id]
+			if queued && !job.taken {
+				delete(n.jobs, job.id)
+				h.mu.Unlock()
+				got = agentOutput{failed: errAgentDidNotClaim}
+				break
+			}
+			h.mu.Unlock()
+			claimed, waiting = nil, true
+		case <-ctx.Done():
+			h.mu.Lock()
+			_, queued := n.jobs[job.id]
+			delete(n.jobs, job.id)
+			h.mu.Unlock()
+			got = agentOutput{failed: ctx.Err()}
+			if !queued {
+				// An answer or a loss was taken just before the deadline: its
+				// sender removed the job and is about to send. The node did
+				// the work, so the caller hears what it did.
+				got = <-job.done
+			}
 		}
 	}
 	return adapterReply(parent, ctx, request, target, started, got.out, got.failed)
@@ -485,6 +527,8 @@ func siteNotActive(target string) Failure {
 func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any, error) {
 	n, ok := b.route(target)
 	switch {
+	case ok && n.Transport == "agent" && b.storedKind(target) == siteKindPrivate:
+		return b.Hub.CallPrivate(ctx, request, n.Name, target)
 	case ok && n.Transport == "agent":
 		return b.Hub.Call(ctx, request, n.Name, target)
 	case !ok && b.storedKind(target) != "":
