@@ -1,0 +1,181 @@
+"""The guest reporter's database certificates (#644), with real openssl and fake accounts."""
+
+import importlib.util
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+def load():
+    spec = importlib.util.spec_from_file_location(
+        "guest_report", Path(__file__).parents[1] / "scripts" / "guest-report.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def ca(tmp_path):
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=test database CA",
+            "-keyout",
+            tmp_path / "ca.key",
+            "-out",
+            tmp_path / "ca.pem",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return (tmp_path / "ca.pem").read_text()
+
+
+def sign(tmp_path, csr, cn, days=1):
+    (tmp_path / "req.csr").write_text(csr)
+    out = subprocess.run(
+        [
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            tmp_path / "req.csr",
+            "-CA",
+            tmp_path / "ca.pem",
+            "-CAkey",
+            tmp_path / "ca.key",
+            "-days",
+            str(days),
+            "-subj",
+            f"/CN={cn}",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout
+
+
+@pytest.fixture
+def guest(tmp_path, monkeypatch):
+    module = load()
+    me = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+    monkeypatch.setattr(module.pwd, "getpwnam", lambda name: me)
+    etc = tmp_path / "etc"
+    (etc / "17" / "main" / "conf.d").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(module, "PG_ETC", etc)
+    monkeypatch.setattr(module, "PG_CARREL", etc / "carrel")
+    monkeypatch.setattr(module, "CLIENT_HOME", home)
+    monkeypatch.setattr(module, "CLIENT_DIR", home / ".postgresql" / "carrel")
+    calls = []
+    real = subprocess.run
+
+    def run(args, **kwargs):
+        if args[0] in ("openssl", "sh"):
+            return real(args, **kwargs)
+        calls.append(args)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    return module, etc, home, calls
+
+
+def test_a_database_server_asks_for_its_certificate_and_writes_the_rules(guest, tmp_path):
+    module, etc, _, calls = guest
+    authority = ca(tmp_path)
+    assert module.database_requests() == {}
+    answer = {
+        "database_ca": authority,
+        "database": {"name": "shop", "rules": [{"role": "shop", "ip": "10.200.1.10"}]},
+    }
+    module.apply_database(answer)
+    assert (etc / "carrel" / "hba.conf").read_text() == "hostssl shop shop 10.200.1.10/32 cert\n"
+    assert ["runuser", "-u", "postgres", "--", "psql", "-qc", "create role shop login"] in calls
+    asked = module.database_requests()
+    assert asked["server"].startswith("-----BEGIN CERTIFICATE REQUEST-----")
+    assert oct((etc / "carrel" / "server.key").stat().st_mode & 0o777) == "0o600"
+    answer["database"]["cert"] = sign(tmp_path, asked["server"], "10.200.1.20", days=7)
+    module.apply_database(answer)
+    tls = (etc / "17" / "main" / "conf.d" / "carrel-tls.conf").read_text()
+    assert "ssl_ca_file" in tls and "server.crt" in tls
+    assert ["systemctl", "reload", "postgresql"] in calls
+    assert module.database_requests() == {}
+    # A rule that is not a plain role and address changes nothing.
+    calls.clear()
+    module.apply_database(
+        {
+            "database_ca": authority,
+            "database": {"name": "shop", "rules": [{"role": "x all", "ip": "1.2.3.4"}]},
+        }
+    )
+    assert (etc / "carrel" / "hba.conf").read_text() == "hostssl shop shop 10.200.1.10/32 cert\n"
+    module.apply_database({"database_ca": authority, "database": {"name": "shop", "rules": []}})
+    assert (etc / "carrel" / "hba.conf").read_text() == ""
+
+
+def test_a_client_keeps_a_certificate_per_database_and_drops_a_revoked_one(guest, tmp_path):
+    module, _, home, _ = guest
+    authority = ca(tmp_path)
+    entry = {
+        "key": "db/shop",
+        "machine": "db",
+        "host": "10.200.1.20",
+        "port": 5432,
+        "database": "shop",
+        "role": "shop",
+    }
+    module.apply_database({"database_ca": authority, "database_clients": [entry]})
+    env = (home / "database-db-shop.env").read_text()
+    assert env.startswith("DATABASE_URL='postgresql://shop@10.200.1.20:5432/shop?sslmode=verify-full&")
+    sourced = subprocess.run(
+        ["sh", "-c", f'. {home / "database-db-shop.env"} && printf %s "$DATABASE_URL"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert sourced.endswith("db-shop.key")
+    assert oct((home / "database-db-shop.env").stat().st_mode & 0o777) == "0o600"
+    asked = module.database_requests()
+    csr = asked["clients"]["db/shop"]
+    key = home / ".postgresql" / "carrel" / "db-shop.key"
+    assert oct(key.stat().st_mode & 0o777) == "0o600"
+    module.apply_database(
+        {"database_ca": authority, "database_clients": [{**entry, "cert": sign(tmp_path, csr, "shop")}]}
+    )
+    assert module.database_requests() == {}
+    # The same key is kept: a renewal asks with it again.
+    before = key.read_text()
+    (home / ".postgresql" / "carrel" / "db-shop.crt").unlink()
+    module.database_requests()
+    assert key.read_text() == before
+    # A revoke removes the files, though the answer then carries no CA.
+    module.apply_database({})
+    assert not (home / "database-db-shop.env").exists() and not key.exists()
+
+
+def test_a_bad_entry_writes_nothing_outside_the_directory(guest, tmp_path):
+    module, _, home, _ = guest
+    authority = ca(tmp_path)
+    for bad in (
+        {"machine": "../x", "role": "shop"},
+        {"machine": "db", "role": "a/b"},
+        {"machine": "db", "role": "shop", "host": "x"},
+    ):
+        entry = {"host": "10.200.1.20", "port": 5432, "database": "shop", **bad}
+        module.apply_database({"database_ca": authority, "database_clients": [entry]})
+    assert sorted(p.name for p in home.iterdir() if p.is_file()) == []

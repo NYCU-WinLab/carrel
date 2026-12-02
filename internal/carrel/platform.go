@@ -97,7 +97,9 @@ type Platform struct {
 	pairingID pairingIdentity
 	pairingOn atomic.Bool
 	// privCA is the private site CA (#1153).
-	privCA    privateCA
+	privCA privateCA
+	// dbCA is the database CA (#644).
+	dbCA      privateCA
 	delegated sync.Mutex
 	// delegatedAsks bounds the work Caddy's on-demand asks cause.
 	delegatedAsks askLimiter

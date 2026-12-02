@@ -210,6 +210,31 @@ chmod 644 $d/ca.pem
 """
 
 
+# The CA that signs database server and client certificates (#644). Made in
+# CT 100 once and kept, like the private site CA, and apart from every other.
+DATABASE_CA = "/etc/carrel/database-ca"
+DATABASE_CA_CERTIFICATE = f"""set -e
+umask 077
+d={DATABASE_CA}
+mkdir -p $d
+if ! [ -s $d/ca.key ] || ! [ -s $d/ca.pem ]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -subj "/CN=carrel database CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout $d/ca.key.next -out $d/ca.pem.next
+  mv $d/ca.key.next $d/ca.key
+  mv $d/ca.pem.next $d/ca.pem
+fi
+chmod 644 $d/ca.pem
+"""
+
+
+def database_ca():
+    """CT 100's database CA and its config.json keys."""
+    ct("sh", "-c", DATABASE_CA_CERTIFICATE)
+    ct("chown", "-R", "carrel:carrel", DATABASE_CA)
+    return {"database_ca_cert_file": f"{DATABASE_CA}/ca.pem", "database_ca_key_file": f"{DATABASE_CA}/ca.key"}
+
+
 def pairing_certificate(address):
     """The pairing listener's certificate from the agent CA, for the public address.
 
@@ -1239,7 +1264,7 @@ def main():
     client, certificates = listener_identity(site, agent_identity(site, nodes, agents) if agents else None)
     pairing = pairing_listener(site)
     listed = json.dumps({"nodes": node_entries(nodes, agents, agent_digests(nodes, agents), certificates), **listener,
-                         **client, **pairing})
+                         **client, **pairing, **database_ca()})
     # Edited in place inside CT 100 so no other key leaves it.
     ct("python3", "-c", (
         "import json,os,sys;from pathlib import Path;p=Path('/etc/carrel/config.json');"

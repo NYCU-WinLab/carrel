@@ -162,6 +162,10 @@ type Config struct {
 	// neither the lab step-ca nor the pairing CA.
 	PrivateSiteCACertFile string `json:"private_site_ca_cert_file,omitempty"`
 	PrivateSiteCAKeyFile  string `json:"private_site_ca_key_file,omitempty"`
+	// DatabaseCACertFile and DatabaseCAKeyFile are the CA that signs the
+	// certificates database machines and their clients use (#644).
+	DatabaseCACertFile string `json:"database_ca_cert_file,omitempty"`
+	DatabaseCAKeyFile  string `json:"database_ca_key_file,omitempty"`
 	// SiteMarksFile keeps the next private site id and octet outside the
 	// store, so a restore of an older store never hands them out again
 	// (#1155). It defaults to site-marks.json next to the database.
@@ -533,6 +537,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := c.validatePrivateSiteCA(); err != nil {
+		return err
+	}
+	if err := c.validateDatabaseCA(); err != nil {
 		return err
 	}
 	if len(c.ServiceEnvOldKeys) > 0 && c.ServiceEnvKey == "" {

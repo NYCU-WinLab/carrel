@@ -461,11 +461,15 @@ func (e *Execution) GuestReport(body D, source string) D {
 	}
 	e.S.Put("guest_reports", m["vmid"], integer(m["tenant_n"]), D{"vmid": m["vmid"], "initialization_status": init, "application_status": app, "checks": safe, "interfaces": ifs, "failed_step": body["failed_step"], "boot_id": body["boot_id"], "reported_at": now(), "principals": guestPrincipals(body["principals"])})
 	e.P.notifyReport(integer(m["vmid"]))
+	answer := D{}
 	// The VM's principals file (machine_access): the reporter writes it.
 	if m["ca_sync"] == "pull" {
-		return D{"principals": caPrincipals(m)}
+		answer["principals"] = caPrincipals(m)
 	}
-	return D{}
+	for k, v := range e.databaseReport(m, body) {
+		answer[k] = v
+	}
+	return answer
 }
 
 // keepCloudInit stores the files a node reported for a VM, unchanged.

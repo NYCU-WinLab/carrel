@@ -1,6 +1,12 @@
 package carrel
 
-import "regexp"
+import (
+	"net"
+	"regexp"
+	"slices"
+	"strconv"
+	"time"
+)
 
 // A database machine (#644) is a VM that installs PostgreSQL at its first
 // boot. It is an ordinary machine otherwise: get, list, resize, delete and
@@ -22,7 +28,7 @@ name="$1"
 dir=$(ls -d /etc/postgresql/*/main | sort -V | tail -n 1)
 ip=$(hostname -I | cut -d' ' -f1)
 printf "listen_addresses = 'localhost,%s'\npassword_encryption = 'scram-sha-256'\n" "$ip" > "$dir/conf.d/carrel.conf"
-printf 'host all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
+printf 'include_if_exists /etc/postgresql/carrel/hba.conf\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
 systemctl restart postgresql
 if [ -z "$(runuser -u postgres -- psql -tAc "select 1 from pg_roles where rolname = '$name'")" ]; then
   pw=$(openssl rand -hex 24)
@@ -56,4 +62,188 @@ func withDatabase(m, a D) D {
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
 	m["database"] = D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials}
 	return m
+}
+
+// maxDatabaseGrants is how many machines and roles one database lets in.
+const maxDatabaseGrants = 50
+
+// databaseGrant lets one machine in as one role, with a client certificate
+// from the database CA. The allocation id ties it to that machine: a later
+// machine on its VMID is not let in.
+type databaseGrant struct {
+	VMID         int    `json:"vmid"`
+	AllocationID string `json:"allocation_id"`
+	Role         string `json:"role"`
+	By           string `json:"by"`
+	At           any    `json:"at"`
+}
+
+func databaseGrants(m D) []databaseGrant {
+	out := []databaseGrant{}
+	for _, g := range dicts(obj(m["database"])["access"]) {
+		out = append(out, databaseGrant{VMID: integer(g["vmid"]), AllocationID: str(g["allocation_id"]), Role: str(g["role"]), By: str(g["by"]), At: g["at"]})
+	}
+	return out
+}
+
+// grantedMachine is the live machine a grant names, or nil.
+func (e *Execution) grantedMachine(n int, g databaseGrant) D {
+	c := e.S.Get("machines", strconv.Itoa(g.VMID))
+	if c == nil || integer(c["tenant_n"]) != n || str(c["allocation_id"]) != g.AllocationID || c["state"] == "deleting" {
+		return nil
+	}
+	return c
+}
+
+// databaseAccessView is the grants as a member reads them.
+func (e *Execution) databaseAccessView(n int, m D) []D {
+	out := []D{}
+	for _, g := range databaseGrants(m) {
+		v := D{"role": g.Role, "by": g.By, "at": g.At}
+		if c := e.grantedMachine(n, g); c != nil {
+			v["machine"] = c["name"]
+		} else {
+			v["machine"], v["state"] = nil, "machine_gone"
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// DatabaseAccess lets machines of the tenant in to a database machine with
+// a client certificate, or takes them out (#644). grant and revoke take
+// {machine, role}; the role defaults to the database's own user. With
+// neither, it shows the list.
+func (e *Execution) DatabaseAccess(a, w, t D) D {
+	n := integer(t["n"])
+	dry := boolean(a["dry_run"])
+	m := e.Machine(t, a["machine"])
+	db := obj(m["database"])
+	if m["database"] == nil {
+		fail("invalid", "This machine is not a database; create one with machine_create database", D{"recovery": "revise_request"})
+	}
+	if e.P.databaseCA() == nil {
+		fail("unsupported", "This site has no database CA; connect with the password in "+databaseCredentials, D{"recovery": "resolve_prerequisite"})
+	}
+	pair := func(v any) (D, string) {
+		d := obj(v)
+		role := textAt(d, "role", str(db["user"]))
+		if !databaseName.MatchString(role) || role == "postgres" {
+			fail("invalid", "role must match ^[a-z][a-z0-9_]{0,31}$ and not be postgres", D{"recovery": "revise_request"})
+		}
+		c := e.Machine(t, d["machine"])
+		if c["kind"] != "vm" {
+			fail("invalid", "Only a VM takes a database certificate", D{"recovery": "revise_request", "machine": c["name"]})
+		}
+		return c, role
+	}
+	grants := databaseGrants(m)
+	for _, v := range arr(a["revoke"]) {
+		c, role := pair(v)
+		kept := grants[:0]
+		for _, g := range grants {
+			if !(g.VMID == integer(c["vmid"]) && g.Role == role) {
+				kept = append(kept, g)
+			}
+		}
+		grants = kept
+	}
+	by := str(w["sub"])
+	if name := str(w["name"]); name != "" {
+		by = name
+	}
+	for _, v := range arr(a["grant"]) {
+		c, role := pair(v)
+		if str(c["allocation_id"]) == "" {
+			fail("invalid", "This machine predates database certificates", D{"recovery": "revise_request", "machine": c["name"]})
+		}
+		if slices.ContainsFunc(grants, func(g databaseGrant) bool { return g.VMID == integer(c["vmid"]) && g.Role == role }) {
+			continue
+		}
+		grants = append(grants, databaseGrant{VMID: integer(c["vmid"]), AllocationID: str(c["allocation_id"]), Role: role, By: by, At: now()})
+	}
+	if len(grants) > maxDatabaseGrants {
+		fail("invalid", "A database takes at most 50 grants", D{"recovery": "revise_request"})
+	}
+	stored := []any{}
+	for _, g := range grants {
+		stored = append(stored, D{"vmid": g.VMID, "allocation_id": g.AllocationID, "role": g.Role, "by": g.By, "at": g.At})
+	}
+	planned := merge(m, D{"database": merge(db, D{"access": stored})})
+	if dry || a["grant"] == nil && a["revoke"] == nil {
+		return D{"machine": m["name"], "access": e.databaseAccessView(n, planned), "dry_run": dry}
+	}
+	e.Transaction(func(tx *Execution) {
+		cur := tx.Machine(t, a["machine"])
+		if cur["vmid"] != m["vmid"] || !equal(obj(cur["database"])["access"], db["access"]) {
+			fail("conflict", "Access to this database changed meanwhile; try again", D{"recovery": "retry"})
+		}
+		cur["database"] = obj(planned["database"])
+		tx.S.Put("machines", cur["vmid"], n, cur)
+		m = cur
+	})
+	e.S.Log(by, n, "database_access", D{"vmid": m["vmid"], "grant": a["grant"], "revoke": a["revoke"]}, "ok")
+	return D{"machine": m["name"], "access": e.databaseAccessView(n, m), "dry_run": false,
+		"connect": "A machine let in finds ~/database-" + str(m["name"]) + "-<role>.env within a minute; a revoke takes effect on the database within 15 seconds."}
+}
+
+// databaseReport is the database part of the answer to a guest's report:
+// for a database machine, the CA, its server certificate and the rules of
+// who may log in with a certificate; for a machine let in to databases,
+// a client certificate for each. A certificate is signed only for a request
+// the guest sent, so a report signs at most what the guest asked for.
+func (e *Execution) databaseReport(m, body D) D {
+	ca := e.P.databaseCA()
+	n := integer(m["tenant_n"])
+	if ca == nil || e.S.TenantN(n)["status"] != "active" || m["state"] == "deleting" {
+		return nil
+	}
+	at := time.Now()
+	out := D{}
+	asked := obj(body["database_csrs"])
+	if db := obj(m["database"]); m["database"] != nil {
+		rules := []any{}
+		for _, g := range databaseGrants(m) {
+			if c := e.grantedMachine(n, g); c != nil && str(c["ip"]) != "" {
+				rules = append(rules, D{"role": g.Role, "ip": c["ip"]})
+			}
+		}
+		server := D{"name": db["name"], "rules": rules}
+		if csr := str(asked["server"]); csr != "" {
+			if ip := net.ParseIP(str(m["ip"])); ip != nil {
+				if cert, err := ca.databaseCert(csr, "", ip, at); err == nil {
+					server["cert"] = cert
+				}
+			}
+		}
+		out["database"] = server
+	}
+	clients := []any{}
+	for _, d := range e.S.Objects("machines", n) {
+		if d["database"] == nil || d["state"] == "deleting" {
+			continue
+		}
+		for _, g := range databaseGrants(d) {
+			if g.VMID != integer(m["vmid"]) || g.AllocationID != str(m["allocation_id"]) {
+				continue
+			}
+			db := obj(d["database"])
+			key := str(d["name"]) + "/" + g.Role
+			c := D{"key": key, "machine": d["name"], "host": d["ip"], "port": db["port"], "database": db["name"], "role": g.Role}
+			if csr := str(obj(asked["clients"])[key]); csr != "" {
+				if cert, err := ca.databaseCert(csr, g.Role, nil, at); err == nil {
+					c["cert"] = cert
+				}
+			}
+			clients = append(clients, c)
+		}
+	}
+	if len(clients) > 0 {
+		out["database_clients"] = clients
+	}
+	if len(out) > 0 {
+		// Once per answer: a guest reads at most 64 KiB of it.
+		out["database_ca"] = ca.pem()
+	}
+	return out
 }
