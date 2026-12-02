@@ -33,6 +33,8 @@ import (
 
 // DNS writes a challenge TXT record. Present removes any record a failed run
 // left behind, writes value, and returns a function that removes it again.
+// It may panic instead of failing: this package runs it on the caller's
+// goroutine and recovers nothing, so the panic reaches the caller.
 type DNS interface {
 	Present(name, record, value string) (cleanup func())
 }
