@@ -18,8 +18,9 @@ import (
 )
 
 // pluginMachineFacts are what a plugin learns of the machine it acts on.
+// allocation_id tells a machine from another that later has its VMID (#572).
 func pluginMachineFacts(m D) D {
-	return D{"vmid": integer(m["vmid"]), "kind": m["kind"], "node": m["node"], "cpu": m["cpu"], "memory_mb": m["memory_mb"],
+	return D{"vmid": integer(m["vmid"]), "allocation_id": m["allocation_id"], "kind": m["kind"], "node": m["node"], "cpu": m["cpu"], "memory_mb": m["memory_mb"],
 		"disk_gb": m["disk_gb"], "power_state": fallback(m, "power_state", m["state"]),
 		"configuration": digest(string(encoded(pick(m, "cpu", "memory_mb", "disk_gb", "nics", "iso_volume"))))}
 }

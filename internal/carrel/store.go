@@ -20,9 +20,9 @@ var DefaultQuota = D{"vcpu": 16, "memory_mb": 32768, "disk_gb": 200, "machines":
 // A kind an older binary does not know is never read by it.
 const SiteQuotaKind = "site_quota"
 
-// SiteQuotaDimensions can be overridden for one site. The snapshot plugin's
-// dimensions count per site too.
-var SiteQuotaDimensions = map[string]bool{"vcpu": true, "memory_mb": true, "disk_gb": true, "frozen_gb": true, "snapshots": true, "snapshot_gb": true}
+// SiteQuotaDimensions can be overridden for one site. The snapshot and
+// backup plugins' dimensions count per site too.
+var SiteQuotaDimensions = map[string]bool{"vcpu": true, "memory_mb": true, "disk_gb": true, "frozen_gb": true, "snapshots": true, "snapshot_gb": true, "backups_gb": true}
 
 // TenantQuotaDimensions count once per tenant, over all sites.
 var TenantQuotaDimensions = map[string]bool{"machines": true, "ips": true, "networks": true, "services": true, "service_gb": true, "domains": true, "public_ports": true, "images_gb": true}

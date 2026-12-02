@@ -20,7 +20,7 @@ import (
 //go:embed contract.json
 var contractJSON string
 var Contract = decode(contractJSON)
-var Units = D{"cpu": "vCPU", "vcpu": "vCPU", "memory_mb": "MiB", "swap_mb": "MiB", "disk_gb": "GiB", "snapshot_gb": "GiB", "frozen_gb": "GiB"}
+var Units = D{"cpu": "vCPU", "vcpu": "vCPU", "memory_mb": "MiB", "swap_mb": "MiB", "disk_gb": "GiB", "snapshot_gb": "GiB", "frozen_gb": "GiB", "backups_gb": "GiB"}
 var reservedLabels = []string{"carrel", "www", "auth", "mail", "admin", "api", "mcp", "status", "internal"}
 
 func named(group, name string) bool { return contains(Contract[group], name) }

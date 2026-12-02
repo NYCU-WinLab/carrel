@@ -25,6 +25,9 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
+      backup_created: ${{ steps.release.outputs['plugins/backup--release_created'] }}
+      backup_tag: ${{ steps.release.outputs['plugins/backup--tag_name'] }}
+      backup_version: ${{ steps.release.outputs['plugins/backup--version'] }}
       snapshot_created: ${{ steps.release.outputs['plugins/snapshot--release_created'] }}
       snapshot_tag: ${{ steps.release.outputs['plugins/snapshot--tag_name'] }}
       snapshot_version: ${{ steps.release.outputs['plugins/snapshot--version'] }}
@@ -159,6 +162,41 @@ jobs:
           tar -czf freeze.tar.gz -C artifact plugin
           sha256sum freeze.tar.gz > SHA256SUMS
           gh release upload "$TAG" freeze.tar.gz SHA256SUMS --clobber
+          # A plugin release is never the latest: the newest carrel release is.
+          latest=$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))] | first')
+          test -n "$latest"
+          gh release edit "$latest" --latest
+
+  # The backup plugin has its own release (backup-v<version>). Its
+  # artifact is what a site file lists: a .tar.gz with the executable
+  # "plugin" at its top (docs/operator-handbook.md, "Installing plugins").
+  build-backup:
+    needs: release-please
+    if: needs.release-please.outputs.backup_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.backup_tag }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.1"
+      - name: Build and upload the plugin artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.backup_tag }}
+          VERSION: ${{ needs.release-please.outputs.backup_version }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")"
+          mkdir artifact
+          CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$VERSION" \
+            -o artifact/plugin ./plugins/backup/cmd/plugin
+          tar -czf backup.tar.gz -C artifact plugin
+          sha256sum backup.tar.gz > SHA256SUMS
+          gh release upload "$TAG" backup.tar.gz SHA256SUMS --clobber
           # A plugin release is never the latest: the newest carrel release is.
           latest=$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(test("^v[0-9]+[.][0-9]+[.][0-9]+$"))] | first')
           test -n "$latest"

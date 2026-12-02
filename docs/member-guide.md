@@ -92,6 +92,7 @@ inspect only the relevant tool definitions instead of dumping every description 
 | Pause / continue a VM | `machine_power(machine="sandbox", action="pause" / "resume")` |
 | Change RAM | `machine_resize(machine="sandbox", memory_mb=4096)` |
 | Save / restore disk contents | `snapshot_create` / `snapshot_rollback` with the machine and snapshot name |
+| Back up every day / restore a backup | `backup_enable` with `schedule: daily`, then `backup_list` and `backup_restore` with the backup's time |
 | Publish a running service | `domain_add` for HTTPS, `port_open` for TCP/UDP |
 | Permanently remove it | `machine_delete(machine="sandbox", confirm="sandbox")` |
 
@@ -337,7 +338,7 @@ When a temporary quota grant expires, the limit returns to its previous value an
 reports any excess. Existing machines keep running. Growth in the exceeded dimension is blocked;
 cleanup and reductions remain available. Administrator suspension is a separate explicit action.
 
-Snapshots use separate `snapshot_gb` (default 200 GiB) and `snapshots` (default 4) limits.
+Snapshots use separate `snapshot_gb` (default 200 GiB) and `snapshots` (default 4) limits. A daily backup schedule counts 7 times the machine's disk in `backups_gb` (default 200 GiB).
 `snapshot_gb` counts the space that only the tenant's snapshots hold, as the nodes last measured
 it: a 40 GiB VM with two snapshots that differ from the disk by 3 GiB uses 40 GiB `disk_gb` and
 3 GiB `snapshot_gb`. A new snapshot holds nothing, so it is refused only while the tenant is already
