@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.28.0](https://github.com/NYCU-WinLab/carrel/compare/v0.27.0...v0.28.0) (2026-12-02)
+
+
+### Features
+
+* **backup:** daily backups of running machines, as a plugin ([#1248](https://github.com/NYCU-WinLab/carrel/issues/1248)) ([2015cfc](https://github.com/NYCU-WinLab/carrel/commit/2015cfc773c8c10c742009fb0e5c8382a7d9f67c))
+* **database:** branch a database machine with machine_create database.branch_of ([#1259](https://github.com/NYCU-WinLab/carrel/issues/1259)) ([998abf0](https://github.com/NYCU-WinLab/carrel/commit/998abf063a1c04c27b15488b5890ab5d9b230111))
+* **database:** client certificates for databases, from a carrel CA ([#1257](https://github.com/NYCU-WinLab/carrel/issues/1257)) ([ae57cd1](https://github.com/NYCU-WinLab/carrel/commit/ae57cd1f63c8af469668baefa43f039f73db4e48))
+* **database:** machine_create makes a PostgreSQL VM with database ([#1250](https://github.com/NYCU-WinLab/carrel/issues/1250)) ([b96f766](https://github.com/NYCU-WinLab/carrel/commit/b96f766fdb24d3478265fd3104a4d7bacd2f2c07))
+* **freeze:** keep thawing from a backup storage the site moved away from ([#1262](https://github.com/NYCU-WinLab/carrel/issues/1262)) ([0d9ba83](https://github.com/NYCU-WinLab/carrel/commit/0d9ba83eb91b6abf6b509f1ff558ff3a66a6d8a6))
+
+
+### Bug fixes
+
+* **restore:** hold private sites until an admin reapplies revocations ([#1245](https://github.com/NYCU-WinLab/carrel/issues/1245)) ([f979437](https://github.com/NYCU-WinLab/carrel/commit/f979437a818b7db2c02785508ec110a50f0301af))
+
 ## [0.27.0](https://github.com/NYCU-WinLab/carrel/compare/v0.26.0...v0.27.0) (2026-12-02)
 
 

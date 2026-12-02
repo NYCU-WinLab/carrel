@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/NYCU-WinLab/carrel/compare/freeze-v0.3.0...freeze-v0.4.0) (2026-12-02)
+
+
+### Features
+
+* **freeze:** keep thawing from a backup storage the site moved away from ([#1262](https://github.com/NYCU-WinLab/carrel/issues/1262)) ([0d9ba83](https://github.com/NYCU-WinLab/carrel/commit/0d9ba83eb91b6abf6b509f1ff558ff3a66a6d8a6))
+
 ## [0.3.0](https://github.com/NYCU-WinLab/carrel/compare/freeze-v0.2.0...freeze-v0.3.0) (2026-11-29)
 
 
