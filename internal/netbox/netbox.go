@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -273,17 +274,14 @@ func NewClient(ctx context.Context, h *http.Client, base, auth string, marker Ma
 // Writes is the number of requests that changed something.
 func (c *Client) Writes() int { return c.writes }
 
-// redact removes the Authorization value, and the token inside it, from a
+// redact removes the Authorization value, and every part of it, from a
 // response body a server may have echoed it in (#1240): the error text
-// reaches the audit log.
+// reaches the audit log. Parts match in any case and whatever spaces the
+// configured value carries, since HTTP trims and folds the header.
 func redact(body, auth string) string {
-	secrets := []string{auth}
-	if _, token, ok := strings.Cut(auth, " "); ok {
-		secrets = append(secrets, token)
-	}
-	for _, s := range secrets {
-		if len(s) >= 8 {
-			body = strings.ReplaceAll(body, s, "[redacted]")
+	for _, part := range strings.Fields(auth) {
+		if len(part) >= 8 {
+			body = regexp.MustCompile("(?i)"+regexp.QuoteMeta(part)).ReplaceAllLiteralString(body, "[redacted]")
 		}
 	}
 	return body

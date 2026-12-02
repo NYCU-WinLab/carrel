@@ -27,14 +27,28 @@ func TestOwnerMatchesByName(t *testing.T) {
 func TestAnEchoedTokenStaysOutOfTheError(t *testing.T) {
 	// A server, or a proxy before it, that echoes the request's header (#1240).
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := r.Header.Get("Authorization")
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("denied for " + r.Header.Get("Authorization") + " and nbt_secret_value_1234"))
+		_, _ = w.Write([]byte(`denied for "` + h + `", ` + strings.ToLower(h) + ` and {"token":"` + strings.Fields(h)[len(strings.Fields(h))-1] + `"}`))
 	}))
 	t.Cleanup(srv.Close)
-	c := NewClient(context.Background(), srv.Client(), srv.URL, "Bearer nbt_secret_value_1234", Marker{Value: "carrel"})
-	failed := func() (err any) { defer func() { err = recover() }(); c.Do("GET", "status/", nil, nil); return nil }()
-	text := Describe(failed)
-	if !strings.Contains(text, "returned 403") || strings.Contains(text, "nbt_secret") {
-		t.Fatal(text)
+	const token = "0123456789abcdefABCDEF0123456789abcdef01"
+	for _, c := range []Config{
+		{Token: "nbt_" + token},
+		{Token: token},
+		{Token: token + " "},
+		{Token: "Token  " + token + " "},
+		{Token: "Bearer nbt_" + token},
+	} {
+		client := NewClient(context.Background(), srv.Client(), srv.URL, c.Authorization(), Marker{Value: "carrel"})
+		failed := func() (err any) {
+			defer func() { err = recover() }()
+			client.Do("GET", "status/", nil, nil)
+			return nil
+		}()
+		text := Describe(failed)
+		if !strings.Contains(text, "returned 403") || strings.Contains(strings.ToLower(text), strings.ToLower(token)[:16]) {
+			t.Fatalf("%q: %s", c.Token, text)
+		}
 	}
 }
