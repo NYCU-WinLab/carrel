@@ -146,7 +146,7 @@ func (ca *privateCA) databaseCert(csr, role string, server net.IP, now time.Time
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 		tmpl.NotAfter = now.Add(databaseServerLifetime)
 	} else {
-		if !databaseName.MatchString(role) {
+		if !databaseNameOK(role) {
 			return "", errors.New("invalid role")
 		}
 		tmpl.Subject = pkix.Name{CommonName: role}

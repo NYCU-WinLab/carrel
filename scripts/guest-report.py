@@ -136,29 +136,61 @@ def spent(cert, seconds):
 
 def certificate_request(key, owner=None):
     if not key.exists():
-        staged = key.with_name("." + key.name)
-        openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", str(staged))
-        os.chmod(staged, 0o600)
-        if owner:
-            os.chown(staged, owner.pw_uid, owner.pw_gid)
-        os.replace(staged, key)
+        key_pem = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+        put(key, key_pem, 0o600, owner)
     return openssl("req", "-new", "-key", str(key), "-subj", "/CN=carrel")
 
 
 def put(path, text, mode=0o644, owner=None):
-    """Write text if it changed; whether it did."""
+    """Write text if it changed; whether it did. The staged file is made
+    new and never through a link, so whoever owns the directory cannot
+    point the write, the mode or the owner at another file."""
     try:
         if path.read_text() == text:
             return False
     except OSError:
         pass
     staged = path.with_name("." + path.name + ".carrel")
-    staged.write_text(text)
-    os.chmod(staged, mode)
-    if owner:
-        os.chown(staged, owner.pw_uid, owner.pw_gid)
+    staged.unlink(missing_ok=True)
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+        os.fchmod(f.fileno(), mode)
+        if owner:
+            os.fchown(f.fileno(), owner.pw_uid, owner.pw_gid)
     os.replace(staged, path)
     return True
+
+
+def as_user(name, fn, *args):
+    """fn(*args) in a child process running as the account name, and its
+    JSON result, or None when it failed. A client's files live in its home,
+    which the account owns: carrel writes them with the account's rights
+    only, so a link it planted there reaches nothing it could not reach."""
+    account = pwd.getpwnam(name)
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            os.close(read)
+            if os.getuid() != account.pw_uid:
+                os.setgroups([])
+                os.setgid(account.pw_gid)
+                os.setuid(account.pw_uid)
+            os.umask(0o077)
+            with os.fdopen(write, "w") as out:
+                json.dump(fn(*args), out)
+            code = 0
+        finally:
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read) as got:
+        text = got.read()
+    _, status = os.waitpid(pid, 0)
+    if os.waitstatus_to_exitcode(status) != 0:
+        return None
+    return json.loads(text)
 
 
 def is_certificate(text):
@@ -170,6 +202,15 @@ def database_requests():
     if PG_CARREL.is_dir() and spent(PG_CARREL / "server.crt", SERVER_RENEW):
         postgres = pwd.getpwnam("postgres")
         asked["server"] = certificate_request(PG_CARREL / "server.key", postgres)
+    if (CLIENT_DIR / "index.json").exists():
+        clients = as_user("user", client_requests)
+        if clients:
+            asked["clients"] = clients
+    return asked
+
+
+def client_requests():
+    """The client certificate requests, run as the client account."""
     try:
         known = json.loads((CLIENT_DIR / "index.json").read_text())
     except (OSError, ValueError):
@@ -180,10 +221,8 @@ def database_requests():
         if MACHINE_NAME.fullmatch(machine) and DB_NAME.fullmatch(role):
             base = CLIENT_DIR / f"{machine}-{role}"
             if spent(base.with_suffix(".crt"), CLIENT_RENEW):
-                clients[key] = certificate_request(base.with_suffix(".key"), pwd.getpwnam("user"))
-    if clients:
-        asked["clients"] = clients
-    return asked
+                clients[key] = certificate_request(base.with_suffix(".key"))
+    return clients
 
 
 def apply_database_server(ca, server):
@@ -222,12 +261,18 @@ def apply_database_server(ca, server):
         )
         for conf in PG_ETC.glob("*/main/conf.d"):
             changed |= put(conf / "carrel-tls.conf", tls)
-    if changed:
-        subprocess.run(["systemctl", "reload", "postgresql"], capture_output=True, check=False, timeout=60)
+    # A failed reload is tried again next time: a revoke on disk is not in
+    # force until Postgres reads it.
+    pending = PG_CARREL / ".reload"
+    if changed or pending.exists():
+        pending.touch()
+        done = subprocess.run(["systemctl", "reload", "postgresql"], capture_output=True, check=False, timeout=60)
+        if done.returncode == 0:
+            pending.unlink()
 
 
 def apply_database_clients(ca, clients):
-    user = pwd.getpwnam("user")
+    """Write the client files, run as the client account."""
     wanted = {}
     for c in clients if isinstance(clients, list) else []:
         machine, role, database = c.get("machine"), c.get("role"), c.get("database")
@@ -241,22 +286,22 @@ def apply_database_clients(ca, clients):
         except (ipaddress.AddressValueError, TypeError, ValueError):
             continue
         wanted[f"{machine}/{role}"] = (machine, role, database, host, port, c.get("cert"))
-    for d in (CLIENT_HOME / ".postgresql", CLIENT_DIR):
-        d.mkdir(mode=0o700, exist_ok=True)
-        os.chown(d, user.pw_uid, user.pw_gid)
+    CLIENT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     if ca:
-        put(CLIENT_DIR / "root.crt", ca, 0o644, user)
+        put(CLIENT_DIR / "root.crt", ca, 0o644)
     for machine, role, database, host, port, cert in wanted.values():
         base = CLIENT_DIR / f"{machine}-{role}"
         if is_certificate(cert):
-            put(base.with_suffix(".crt"), cert, 0o644, user)
+            put(base.with_suffix(".crt"), cert, 0o644)
+        if not (base.with_suffix(".crt").exists() and base.with_suffix(".key").exists()):
+            continue  # the URL is written once it can log in
         url = (
             f"postgresql://{role}@{host}:{port}/{database}?sslmode=verify-full"
             f"&sslrootcert={CLIENT_DIR}/root.crt&sslcert={base}.crt&sslkey={base}.key"
         )
         # Quoted: the URL holds "&", which a shell that sources the file
         # would take as an operator. systemd's EnvironmentFile takes it too.
-        put(CLIENT_HOME / f"database-{machine}-{role}.env", f"DATABASE_URL='{url}'\n", 0o600, user)
+        put(CLIENT_HOME / f"database-{machine}-{role}.env", f"DATABASE_URL='{url}'\n", 0o600)
     try:
         known = json.loads((CLIENT_DIR / "index.json").read_text())
     except (OSError, ValueError):
@@ -268,7 +313,8 @@ def apply_database_clients(ca, clients):
         for path in (CLIENT_DIR / f"{machine}-{role}.crt", CLIENT_DIR / f"{machine}-{role}.key",
                      CLIENT_HOME / f"database-{machine}-{role}.env"):
             path.unlink(missing_ok=True)
-    put(CLIENT_DIR / "index.json", json.dumps(sorted(wanted)), 0o644, user)
+    put(CLIENT_DIR / "index.json", json.dumps(sorted(wanted)), 0o644)
+    return True
 
 
 def apply_database(answer):
@@ -279,7 +325,7 @@ def apply_database(answer):
         apply_database_server(ca, answer["database"])
     # An answer without clients, or without the CA, removes the ones kept.
     if (CLIENT_DIR / "index.json").exists() or (ca and answer.get("database_clients")):
-        apply_database_clients(ca, answer.get("database_clients", []) if ca else [])
+        as_user("user", apply_database_clients, ca, answer.get("database_clients", []) if ca else [])
 
 
 def main():

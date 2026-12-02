@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -13,6 +14,24 @@ import (
 // backups act on it as on any other.
 
 var databaseName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// databaseReserved are names pg_hba reads as keywords, or that Postgres or
+// the guest keeps for itself: never a database or a role.
+var databaseReserved = map[string]bool{"all": true, "replication": true, "samerole": true, "samegroup": true, "sameuser": true, "public": true, "none": true, "postgres": true, "user": true, "template0": true, "template1": true}
+
+// databaseNameOK is a database or role name carrel writes into pg_hba and
+// SQL on the guest.
+func databaseNameOK(name string) bool {
+	return databaseName.MatchString(name) && !databaseReserved[name] && !strings.HasPrefix(name, "pg_")
+}
+
+// maxDatabaseSigned is how many certificates one report answer signs: the
+// guest reads at most 64 KiB of it, and asks again for the rest.
+const maxDatabaseSigned = 8
+
+// maxDatabaseClientGrants is how many grants, over every database, one
+// machine may hold, so its answers stay small.
+const maxDatabaseClientGrants = 40
 
 // databaseCredentials is where first boot writes DATABASE_URL, 0600 and
 // owned by the guest's user. The password is made in the guest and never
@@ -48,11 +67,8 @@ func withDatabase(m, a D) D {
 		return m
 	}
 	name := textAt(db, "name", "app")
-	if !databaseName.MatchString(name) {
-		fail("invalid", "database.name must match ^[a-z][a-z0-9_]{0,31}$", D{"recovery": "revise_request"})
-	}
-	if name == "postgres" || name == "user" {
-		fail("invalid", "database.name cannot be "+name, D{"recovery": "revise_request"})
+	if !databaseNameOK(name) {
+		fail("invalid", "database.name must match ^[a-z][a-z0-9_]{0,31}$, not start with pg_ and not be a reserved name such as all, public or postgres", D{"recovery": "revise_request"})
 	}
 	if m["kind"] != "vm" || m["image"] != "debian-13-minimal" && m["image"] != "debian-13" {
 		fail("invalid", "A database is a Debian 13 VM; leave kind and image unset", D{"recovery": "revise_request"})
@@ -60,7 +76,9 @@ func withDatabase(m, a D) D {
 	m["packages"] = append(arr(m["packages"]), "postgresql")
 	m["runcmd"] = append(arr(m["runcmd"]), []any{"sh", "-c", databaseSetup, "carrel-database", name})
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
-	m["database"] = D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials}
+	// certificates: first boot includes the certificate rules (#644); an
+	// older database does not, so database_access refuses it.
+	m["database"] = D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials, "certificates": true}
 	return m
 }
 
@@ -122,14 +140,17 @@ func (e *Execution) DatabaseAccess(a, w, t D) D {
 	if m["database"] == nil {
 		fail("invalid", "This machine is not a database; create one with machine_create database", D{"recovery": "revise_request"})
 	}
+	if db["certificates"] != true {
+		fail("invalid", "This database predates certificate access; connect with the password in "+databaseCredentials, D{"recovery": "revise_request"})
+	}
 	if e.P.databaseCA() == nil {
 		fail("unsupported", "This site has no database CA; connect with the password in "+databaseCredentials, D{"recovery": "resolve_prerequisite"})
 	}
 	pair := func(v any) (D, string) {
 		d := obj(v)
 		role := textAt(d, "role", str(db["user"]))
-		if !databaseName.MatchString(role) || role == "postgres" {
-			fail("invalid", "role must match ^[a-z][a-z0-9_]{0,31}$ and not be postgres", D{"recovery": "revise_request"})
+		if !databaseNameOK(role) {
+			fail("invalid", "role must match ^[a-z][a-z0-9_]{0,31}$, not start with pg_ and not be a reserved name such as all, public or postgres", D{"recovery": "revise_request"})
 		}
 		c := e.Machine(t, d["machine"])
 		if c["kind"] != "vm" {
@@ -137,7 +158,14 @@ func (e *Execution) DatabaseAccess(a, w, t D) D {
 		}
 		return c, role
 	}
-	grants := databaseGrants(m)
+	// A grant whose machine is gone is dropped on any change: it lets
+	// nothing in, and would hold a place under the limit.
+	grants := []databaseGrant{}
+	for _, g := range databaseGrants(m) {
+		if e.grantedMachine(n, g) != nil {
+			grants = append(grants, g)
+		}
+	}
 	for _, v := range arr(a["revoke"]) {
 		c, role := pair(v)
 		kept := grants[:0]
@@ -157,8 +185,29 @@ func (e *Execution) DatabaseAccess(a, w, t D) D {
 		if str(c["allocation_id"]) == "" {
 			fail("invalid", "This machine predates database certificates", D{"recovery": "revise_request", "machine": c["name"]})
 		}
-		if slices.ContainsFunc(grants, func(g databaseGrant) bool { return g.VMID == integer(c["vmid"]) && g.Role == role }) {
+		if slices.ContainsFunc(grants, func(g databaseGrant) bool {
+			return g.VMID == integer(c["vmid"]) && g.AllocationID == str(c["allocation_id"]) && g.Role == role
+		}) {
 			continue
+		}
+		held := 0
+		for _, d := range e.S.Objects("machines", n) {
+			if d["vmid"] == m["vmid"] {
+				continue
+			}
+			for _, g := range databaseGrants(d) {
+				if g.VMID == integer(c["vmid"]) && g.AllocationID == str(c["allocation_id"]) {
+					held++
+				}
+			}
+		}
+		for _, g := range grants {
+			if g.VMID == integer(c["vmid"]) {
+				held++
+			}
+		}
+		if held >= maxDatabaseClientGrants {
+			fail("invalid", "A machine holds at most 40 database grants over all databases", D{"recovery": "revise_request", "machine": c["name"]})
 		}
 		grants = append(grants, databaseGrant{VMID: integer(c["vmid"]), AllocationID: str(c["allocation_id"]), Role: role, By: by, At: now()})
 	}
@@ -201,6 +250,18 @@ func (e *Execution) databaseReport(m, body D) D {
 	at := time.Now()
 	out := D{}
 	asked := obj(body["database_csrs"])
+	signed := 0
+	sign := func(csr, role string, server net.IP) string {
+		if csr == "" || signed >= maxDatabaseSigned {
+			return ""
+		}
+		cert, err := ca.databaseCert(csr, role, server, at)
+		if err != nil {
+			return ""
+		}
+		signed++
+		return cert
+	}
 	if db := obj(m["database"]); m["database"] != nil {
 		rules := []any{}
 		for _, g := range databaseGrants(m) {
@@ -209,11 +270,9 @@ func (e *Execution) databaseReport(m, body D) D {
 			}
 		}
 		server := D{"name": db["name"], "rules": rules}
-		if csr := str(asked["server"]); csr != "" {
-			if ip := net.ParseIP(str(m["ip"])); ip != nil {
-				if cert, err := ca.databaseCert(csr, "", ip, at); err == nil {
-					server["cert"] = cert
-				}
+		if ip := net.ParseIP(str(m["ip"])); ip != nil {
+			if cert := sign(str(asked["server"]), "", ip); cert != "" {
+				server["cert"] = cert
 			}
 		}
 		out["database"] = server
@@ -230,10 +289,8 @@ func (e *Execution) databaseReport(m, body D) D {
 			db := obj(d["database"])
 			key := str(d["name"]) + "/" + g.Role
 			c := D{"key": key, "machine": d["name"], "host": d["ip"], "port": db["port"], "database": db["name"], "role": g.Role}
-			if csr := str(obj(asked["clients"])[key]); csr != "" {
-				if cert, err := ca.databaseCert(csr, g.Role, nil, at); err == nil {
-					c["cert"] = cert
-				}
+			if cert := sign(str(obj(asked["clients"])[key]), g.Role, nil); cert != "" {
+				c["cert"] = cert
 			}
 			clients = append(clients, c)
 		}

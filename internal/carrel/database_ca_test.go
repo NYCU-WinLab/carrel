@@ -6,10 +6,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +43,7 @@ func databaseFixture(t *testing.T) (*Platform, *Execution) {
 	withDatabaseCA(t, p)
 	seedMachine(p, "app", 10100)
 	db := seedMachine(p, "db", 10101)
-	db["ip"], db["database"] = "10.200.1.20", D{"engine": "postgresql", "name": "shop", "user": "shop", "port": 5432, "credentials": databaseCredentials}
+	db["ip"], db["database"] = "10.200.1.20", D{"engine": "postgresql", "name": "shop", "user": "shop", "port": 5432, "credentials": databaseCredentials, "certificates": true}
 	p.Store.Put("machines", 10101, 1, db)
 	return p, p.execution(context.Background())
 }
@@ -128,6 +130,8 @@ func TestDatabaseAccessRefusals(t *testing.T) {
 		{"machine": "app"},
 		{"machine": "db", "grant": []any{D{"machine": "app", "role": "postgres"}}},
 		{"machine": "db", "grant": []any{D{"machine": "app", "role": "Bad"}}},
+		{"machine": "db", "grant": []any{D{"machine": "app", "role": "all"}}},
+		{"machine": "db", "grant": []any{D{"machine": "app", "role": "pg_monitor"}}},
 	} {
 		if f := failure(member(p, "database_access", a)); f["code"] != "invalid" {
 			t.Fatalf("%v: %v", a, f)
@@ -135,7 +139,7 @@ func TestDatabaseAccessRefusals(t *testing.T) {
 	}
 	q, _ := fixture(t)
 	db := seedMachine(q, "db", 10101)
-	db["database"] = D{"name": "shop", "user": "shop", "port": 5432}
+	db["database"] = D{"name": "shop", "user": "shop", "port": 5432, "certificates": true}
 	q.Store.Put("machines", 10101, 1, db)
 	if f := failure(member(q, "database_access", D{"machine": "db"})); f["code"] != "unsupported" {
 		t.Fatalf("no CA: %v", f)
@@ -171,5 +175,80 @@ func TestTheDatabaseCAIsItsOwn(t *testing.T) {
 	}
 	if err := (Config{DatabaseCACertFile: cert}).validateDatabaseCA(); err == nil {
 		t.Fatal("a certificate without its key")
+	}
+}
+
+// A database from before certificates has no rules file to write: refused.
+func TestAnOlderDatabaseIsRefused(t *testing.T) {
+	p, _ := databaseFixture(t)
+	db := p.Store.Get("machines", "10101")
+	delete(obj(db["database"]), "certificates")
+	p.Store.Put("machines", 10101, 1, db)
+	if f := failure(member(p, "database_access", D{"machine": "db", "grant": []any{D{"machine": "app"}}})); f["code"] != "invalid" || !strings.Contains(str(f["message"]), "password") {
+		t.Fatalf("older database: %v", f)
+	}
+}
+
+// Answers stay under what the guest reads: a machine holds at most 40
+// grants over every database, and 1 answer signs at most 8 certificates.
+func TestDatabaseAnswersStaySmall(t *testing.T) {
+	p, e := databaseFixture(t)
+	db2 := seedMachine(p, "db2", 10102)
+	db2["ip"], db2["database"] = "10.200.1.21", D{"name": "shop", "user": "shop", "port": 5432, "certificates": true}
+	p.Store.Put("machines", 10102, 1, db2)
+	grants := func(from, to int) []any {
+		out := []any{}
+		for i := from; i < to; i++ {
+			out = append(out, D{"machine": "app", "role": "r" + strconv.Itoa(i)})
+		}
+		return out
+	}
+	for i := 0; i < 40; i += 20 {
+		target := "db"
+		if i >= 20 {
+			target = "db2"
+		}
+		if r := member(p, "database_access", D{"machine": target, "grant": grants(i, i+20)}); r["ok"] != true {
+			t.Fatalf("grant %d: %s", i, encoded(r))
+		}
+	}
+	if f := failure(member(p, "database_access", D{"machine": "db", "grant": grants(40, 41)})); f["code"] != "invalid" {
+		t.Fatalf("41st grant: %v", f)
+	}
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	csrs := D{}
+	for _, d := range []string{"db", "db2"} {
+		for i := 0; i < 40; i++ {
+			csrs[d+"/r"+strconv.Itoa(i)] = testCSR(t, key)
+		}
+	}
+	app := p.Store.Get("machines", "10100")
+	out := e.databaseReport(app, D{"database_csrs": D{"clients": csrs}})
+	signed := 0
+	for _, c := range arr(out["database_clients"]) {
+		if obj(c)["cert"] != nil {
+			signed++
+		}
+	}
+	if raw, _ := json.Marshal(out); len(arr(out["database_clients"])) != 40 || signed != maxDatabaseSigned || len(raw) > 32<<10 {
+		t.Fatalf("%d entries, %d signed, %d bytes", len(arr(out["database_clients"])), signed, len(raw))
+	}
+}
+
+// A grant for a machine that is gone is dropped on the next change, and a
+// new machine on the VMID can be let in again.
+func TestADatabaseGrantForAGoneMachineIsDropped(t *testing.T) {
+	p, e := databaseFixture(t)
+	member(p, "database_access", D{"machine": "db", "grant": []any{D{"machine": "app"}}})
+	app := p.Store.Get("machines", "10100")
+	app["allocation_id"] = "a-later-machine"
+	p.Store.Put("machines", 10100, 1, app)
+	r := member(p, "database_access", D{"machine": "db", "grant": []any{D{"machine": "app"}}})
+	if access := arr(r["access"]); len(access) != 1 {
+		t.Fatalf("regrant: %s", encoded(r))
+	}
+	db := p.Store.Get("machines", "10101")
+	if rules := arr(obj(e.databaseReport(db, D{})["database"])["rules"]); len(rules) != 1 {
+		t.Fatalf("rules after regrant: %v", rules)
 	}
 }

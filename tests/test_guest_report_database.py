@@ -140,6 +140,14 @@ def test_a_client_keeps_a_certificate_per_database_and_drops_a_revoked_one(guest
         "role": "shop",
     }
     module.apply_database({"database_ca": authority, "database_clients": [entry]})
+    assert not (home / "database-db-shop.env").exists()
+    asked = module.database_requests()
+    module.apply_database(
+        {
+            "database_ca": authority,
+            "database_clients": [{**entry, "cert": sign(tmp_path, asked["clients"]["db/shop"], "shop")}],
+        }
+    )
     env = (home / "database-db-shop.env").read_text()
     assert env.startswith("DATABASE_URL='postgresql://shop@10.200.1.20:5432/shop?sslmode=verify-full&")
     sourced = subprocess.run(
@@ -150,13 +158,8 @@ def test_a_client_keeps_a_certificate_per_database_and_drops_a_revoked_one(guest
     ).stdout
     assert sourced.endswith("db-shop.key")
     assert oct((home / "database-db-shop.env").stat().st_mode & 0o777) == "0o600"
-    asked = module.database_requests()
-    csr = asked["clients"]["db/shop"]
     key = home / ".postgresql" / "carrel" / "db-shop.key"
     assert oct(key.stat().st_mode & 0o777) == "0o600"
-    module.apply_database(
-        {"database_ca": authority, "database_clients": [{**entry, "cert": sign(tmp_path, csr, "shop")}]}
-    )
     assert module.database_requests() == {}
     # The same key is kept: a renewal asks with it again.
     before = key.read_text()
@@ -179,3 +182,61 @@ def test_a_bad_entry_writes_nothing_outside_the_directory(guest, tmp_path):
         entry = {"host": "10.200.1.20", "port": 5432, "database": "shop", **bad}
         module.apply_database({"database_ca": authority, "database_clients": [entry]})
     assert sorted(p.name for p in home.iterdir() if p.is_file()) == []
+
+
+def test_a_planted_link_is_not_followed(guest, tmp_path):
+    module, _, home, _ = guest
+    authority = ca(tmp_path)
+    target = tmp_path / "secret"
+    target.write_text("kept")
+    target.chmod(0o600)
+    client_dir = home / ".postgresql" / "carrel"
+    client_dir.mkdir(parents=True)
+    (client_dir / ".root.crt.carrel").symlink_to(target)
+    (home / ".database-db-shop.env.carrel").symlink_to(target)
+    entry = {
+        "key": "db/shop",
+        "machine": "db",
+        "host": "10.200.1.20",
+        "port": 5432,
+        "database": "shop",
+        "role": "shop",
+    }
+    module.apply_database({"database_ca": authority, "database_clients": [entry]})
+    asked = module.database_requests()
+    module.apply_database(
+        {
+            "database_ca": authority,
+            "database_clients": [{**entry, "cert": sign(tmp_path, asked["clients"]["db/shop"], "shop")}],
+        }
+    )
+    assert target.read_text() == "kept"
+    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    assert (client_dir / "root.crt").read_text() == authority
+    assert (home / "database-db-shop.env").exists()
+
+
+def test_a_failed_reload_is_tried_again(guest, tmp_path, monkeypatch):
+    module, etc, _, calls = guest
+    authority = ca(tmp_path)
+    answer = {
+        "database_ca": authority,
+        "database": {"name": "shop", "rules": [{"role": "shop", "ip": "10.200.1.10"}]},
+    }
+    real = module.subprocess.run
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda args, **kw: (
+            SimpleNamespace(returncode=1, stdout="", stderr="")
+            if args[:2] == ["systemctl", "reload"]
+            else real(args, **kw)
+        ),
+    )
+    module.apply_database(answer)
+    assert (etc / "carrel" / ".reload").exists()
+    monkeypatch.setattr(module.subprocess, "run", real)
+    calls.clear()
+    module.apply_database(answer)
+    assert ["systemctl", "reload", "postgresql"] in calls
+    assert not (etc / "carrel" / ".reload").exists()
