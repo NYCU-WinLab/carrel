@@ -62,7 +62,10 @@ vmid=$(sed -n 's/.*"vmid": *\([0-9]*\).*/\1/p' /etc/carrel/guest.json 2>/dev/nul
 seen=$(cat /etc/postgresql/carrel-vmid 2>/dev/null || true)
 cred=$(sed -n 's/.*@\([0-9.]*\):5432.*/\1/p' ` + databaseCredentials + ` 2>/dev/null || true)
 other=
-if [ -n "$was" ] && [ "$was" != "$ip" ]; then other=1; fi
+case ",$was," in
+  ,,|*",$ip,"*) ;;
+  *) other=1 ;;
+esac
 if [ -n "$seen" ] && [ "$seen" != "$vmid" ]; then other=1; fi
 if [ -n "$cred" ] && [ "$cred" != "$ip" ]; then other=1; fi
 if [ -n "$other" ]; then
@@ -100,6 +103,9 @@ chown user:user ` + databaseCredentials + `
 rm -f /etc/postgresql/carrel-branch
 `
 
+// maxBranchDisk is the largest parent disk a branch copies, in GiB.
+const maxBranchDisk = 100
+
 // databaseBranch resolves database.branch_of (#644): the parent database
 // machine whose disk the new machine copies. The branch is the parent's
 // database under its own identity: same name, at least the parent's disk,
@@ -113,6 +119,11 @@ func (e *Execution) databaseBranch(t, a D) D {
 	pdb := obj(parent["database"])
 	if pdb["certificates"] != true || parent["kind"] != "vm" {
 		fail("invalid", "database.branch_of must name a database machine made with machine_create database", D{"recovery": "revise_request", "machine": parent["name"]})
+	}
+	// The copy runs as one create, under the platform's writer: a disk of
+	// at most maxBranchDisk copies in minutes on the node's own storage.
+	if integer(parent["disk_gb"]) > maxBranchDisk {
+		fail("invalid", "A database branch copies at most 100 GiB of disk", D{"recovery": "revise_request", "machine": parent["name"], "disk_gb": parent["disk_gb"]})
 	}
 	if parent["state"] != "ready" {
 		fail("conflict", "The parent database is not ready; branch it once it is", D{"recovery": "retry_later", "machine": parent["name"], "state": parent["state"]})

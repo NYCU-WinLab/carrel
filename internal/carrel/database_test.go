@@ -133,6 +133,13 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "etc", "postgresql", "carrel-branch")); err == nil {
 		t.Fatal("the branch note stayed")
 	}
+	// A machine listening on more addresses, its own among them, is no branch.
+	must(os.WriteFile(filepath.Join(conf, "conf.d", "carrel.conf"), []byte("listen_addresses = 'localhost,10.64.0.10,10.200.1.14'\n"), 0o644))
+	before, _ := os.ReadFile(creds)
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != string(before) {
+		t.Fatalf("extra listen address made a branch: %q", got)
+	}
 	// A member who rewrote listen_addresses still has the VMID: a copy of
 	// that disk under another VMID is a branch too.
 	must(os.WriteFile(filepath.Join(conf, "conf.d", "carrel.conf"), []byte("listen_addresses = '*'\n"), 0o644))

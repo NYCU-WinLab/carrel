@@ -59,6 +59,18 @@ func TestDatabaseBranchRefusals(t *testing.T) {
 	if f := failure(member(p, "deployment_plan", plan)); f["code"] != "invalid" {
 		t.Fatalf("deployment: %v", f)
 	}
+	big := seedDatabase(p, "big", 10104)
+	big["disk_gb"] = 200
+	p.Store.Put("machines", 10104, 1, big)
+	if f := failure(member(p, "machine_create", D{"name": "b", "database": D{"branch_of": "big"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "dry_run": true})); f["code"] != "invalid" {
+		t.Fatalf("large parent: %v", f)
+	}
+	p.Store.Put("runners", "runner-1", 1, D{"id": "runner-1", "name": "ci", "tenant_n": 1, "vmid": 10103})
+	busy["state"] = "ready"
+	p.Store.Put("machines", 10103, 1, busy)
+	if f := failure(member(p, "machine_create", D{"name": "b", "database": D{"branch_of": "busy"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "dry_run": true})); f["code"] != "conflict" {
+		t.Fatalf("parent with a runner: %v", f)
+	}
 	// A parent running an app's agent: a copy would share its credential.
 	p.Store.Put("apps", "app-1", 1, D{"id": "app-1", "name": "web", "tenant_n": 1, "vmid": 10101})
 	if f := failure(member(p, "machine_create", D{"name": "b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "dry_run": true})); f["code"] != "conflict" {

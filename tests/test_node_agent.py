@@ -3195,7 +3195,7 @@ def test_a_database_branch_is_a_full_copy_of_the_checked_parent(monkeypatch, tmp
     assert clone[2] == 10101 and clone[clone.index("--full") + 1] == "1"
     assert clone[clone.index("--storage") + 1] == "local-zfs"
     deleted = [c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c]
-    assert sorted(deleted) == ["net1", "scsi1"]
+    assert sorted(set(deleted)) == ["net1", "scsi1"]
     assert ("qm", "start", 10100) in calls
 
 
@@ -3237,4 +3237,7 @@ def test_a_retried_branch_prunes_what_the_copy_brought(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
     module.create(machine)
     assert not [c for c in calls if c[:2] == ("qm", "clone")]
-    assert sorted(c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c) == ["net1", "scsi1"]
+    assert sorted({c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c}) == [
+        "net1",
+        "scsi1",
+    ]

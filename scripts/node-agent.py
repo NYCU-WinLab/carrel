@@ -3585,10 +3585,12 @@ def create(m):
         if m.get("branch_of"):
             # Only the boot disk and the cloud-init drive come along; a retry
             # after the copy prunes too.
-            cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
-            for key in sorted(cfg):
-                if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
-                    run("qm", "set", vmid, "--delete", key)
+            # A detached disk becomes unusedN; the second pass destroys it.
+            for _ in range(2):
+                cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+                for key in sorted(cfg):
+                    if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
+                        run("qm", "set", vmid, "--delete", key)
         run(
             "qm",
             "set",
