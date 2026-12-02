@@ -1,8 +1,10 @@
 package carrel
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/NYCU-WinLab/carrel/plugins/backup"
 )
@@ -92,5 +94,42 @@ func TestAScheduleHoldsTheMachineDelete(t *testing.T) {
 	}
 	if r := member(p, "machine_delete", D{"machine": "web", "confirm": "web", "dry_run": true}); r["ok"] != true {
 		t.Fatalf("delete after disable: %s", encoded(r))
+	}
+}
+
+// The daily schedule queues backup_run once a day per schedule, as the
+// member would, and skips a machine whose run is still queued (#572).
+func TestTheScheduleQueuesADailyRun(t *testing.T) {
+	p, b := fixture(t)
+	f := withPlugin(t, p, b)
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" {
+			return baseInventory(), nil
+		}
+		return f.call(r, target)
+	}
+	reportPlugins(p, []PluginInfo{backupPluginInfo()})
+	runQueue(p)
+	seedMachine(p, "web", 10100)
+	e := p.execution(context.Background())
+	if q := e.ScheduleBackups(time.Now()); len(q) != 0 {
+		t.Fatalf("queued without a schedule: %v", q)
+	}
+	if r := member(p, "backup_enable", D{"machine": "web", "schedule": "daily", "wait_seconds": 5}); r["ok"] != true {
+		t.Fatalf("enable: %s", encoded(r))
+	}
+	now := time.Now()
+	if q := e.ScheduleBackups(now); len(q) != 1 {
+		t.Fatalf("first pass: %v", q)
+	}
+	if q := e.ScheduleBackups(now.Add(time.Hour)); len(q) != 0 {
+		t.Fatalf("again within a day: %v", q)
+	}
+	last := p.Store.SiteGet(backupLastKind, "1/10100")
+	if op := p.Operations.Wait(context.Background(), p.Store.TenantN(1), str(last["operation"]), 5); op["state"] != "succeeded" {
+		t.Fatalf("the run: %s", encoded(op))
+	}
+	if q := e.ScheduleBackups(now.Add(25 * time.Hour)); len(q) != 1 {
+		t.Fatalf("a day later: %v", q)
 	}
 }
