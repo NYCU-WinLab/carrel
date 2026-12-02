@@ -414,3 +414,64 @@ func (e *Execution) databaseReport(m, body D) D {
 	}
 	return out
 }
+
+// PerformBranchCopy copies a database branch's disk with the writer released
+// (#1260): the copy of a large disk takes minutes, and every other tenant's
+// operations would wait behind it. machine_create already took the record
+// and its quota; the node copies the disk under that machine's lock only,
+// then the writer provisions the copy as a retried create would, and the
+// branch is waited for like any new machine. A restarted job copies again,
+// which the node answers at once once the copy is there.
+func (e *Execution) PerformBranchCopy() {
+	m := find(e.S.Objects("machines"), func(m D) bool { return m["operation_id"] == e.Op["id"] && m["branch_copy"] != nil })
+	if m == nil {
+		return
+	}
+	func() {
+		e.P.writer.Lock()
+		defer e.P.writer.Unlock()
+		e.Op["phase"] = "copying_database"
+		e.P.Operations.Save(e.Op)
+	}()
+	identity := machineIdentity(m)
+	current := func() D {
+		c := e.S.Get("machines", str(m["vmid"]))
+		if c == nil || !equal(machineIdentity(c), identity) {
+			fail("conflict", "The branch was deleted while its disk was copied")
+		}
+		return c
+	}
+	if err := attempt(func() { e.Call(D{"op": "branch_copy", "machine": m}) }); err != nil {
+		if e.Ctx.Err() != nil {
+			// A shutdown cut the call: the restarted job copies again.
+			panic(err)
+		}
+		e.P.writer.Lock()
+		defer e.P.writer.Unlock()
+		if c := e.S.Get("machines", str(m["vmid"])); c != nil && equal(machineIdentity(c), identity) {
+			c["state"] = "error"
+			e.Put("machines", c["vmid"], integer(c["tenant_n"]), c)
+		}
+		panic(err)
+	}
+	func() {
+		e.P.writer.Lock()
+		defer e.P.writer.Unlock()
+		m = current()
+		// The mark stays until create has configured the copy: a restart
+		// or a retry after a failed create comes back here, not to a
+		// record that looks provisioned.
+		m["branch_copy"] = "copied"
+		e.Provision(m, false)
+		delete(m, "branch_copy")
+		e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
+		// Jobs on the branch wait for its readiness, as for any new machine.
+		e.Op["phase"] = "waiting_for_guest"
+		e.P.Operations.Save(e.Op)
+	}()
+	e.WaitReady(m, "")
+}
+
+func init() {
+	registerPhases(Phases{Perform: (*Execution).PerformBranchCopy}, "machine_create")
+}

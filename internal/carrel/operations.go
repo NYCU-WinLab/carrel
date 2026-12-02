@@ -411,7 +411,8 @@ func (o *Operations) apply(id string) {
 				if op["tool"] == "machine_reset_access" && obj(op["reset"])["restart"] != true {
 					continue
 				}
-				if contains([]string{"initializing", "provisioning", "needs_owner_fix"}, m["state"]) {
+				// A branch still to copy is waited for by PerformBranchCopy.
+				if contains([]string{"initializing", "provisioning", "needs_owner_fix"}, m["state"]) && m["branch_copy"] == nil {
 					previous := ""
 					if op["tool"] == "machine_power" {
 						previous = str(obj(op["power_restore"])["boot_id"])
@@ -647,6 +648,9 @@ func (e *Execution) CheckBusy(t D) {
 	}
 	// A database branch copies its parent's disk: it waits for the parent's
 	// moves, restores and freezes like a job on the parent.
+	if parent := e.Op["branch_parent"]; parent != nil {
+		targets[integer(parent)] = true
+	}
 	if parent := obj(obj(e.Op["args"])["database"])["branch_of"]; parent != nil && e.Op["tool"] == "machine_create" {
 		if m := find(e.S.Objects("machines", integer(t["n"])), func(m D) bool { return m["name"] == parent || str(m["vmid"]) == str(parent) }); m != nil {
 			targets[integer(m["vmid"])] = true
@@ -693,7 +697,7 @@ func (e *Execution) CheckBusy(t D) {
 		}
 	}
 	for _, other := range e.S.ActiveOperations() {
-		if other["id"] == e.Op["id"] || !contains([]string{"waiting_for_guest", "preparing_publication", "publishing", "moving_machine", "freezing_machine", "restoring_machine"}, other["phase"]) {
+		if other["id"] == e.Op["id"] || !contains([]string{"waiting_for_guest", "preparing_publication", "publishing", "moving_machine", "freezing_machine", "restoring_machine", "copying_database"}, other["phase"]) {
 			continue
 		}
 		// A platform power job waits for every running machine job, and
@@ -714,6 +718,10 @@ func (e *Execution) CheckBusy(t D) {
 			ids = append(ids, vmid)
 		}
 		if id := obj(other["thaw"])["vmid"]; id != nil {
+			ids = append(ids, id)
+		}
+		// A branch's parent is busy until its disk is copied.
+		if id := other["branch_parent"]; id != nil {
 			ids = append(ids, id)
 		}
 		for _, m := range e.S.Objects("machines", integer(t["n"])) {

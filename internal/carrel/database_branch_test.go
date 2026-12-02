@@ -2,7 +2,10 @@ package carrel
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
+	"time"
 )
 
 func seedDatabase(p *Platform, name string, vmid int) D {
@@ -75,5 +78,158 @@ func TestDatabaseBranchRefusals(t *testing.T) {
 	p.Store.Put("apps", "app-1", 1, D{"id": "app-1", "name": "web", "tenant_n": 1, "vmid": 10101})
 	if f := failure(member(p, "machine_create", D{"name": "b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "dry_run": true})); f["code"] != "conflict" {
 		t.Fatalf("parent with an app: %v", f)
+	}
+}
+
+// A branch's disk is copied with the writer released (#1260): other jobs go
+// on during the copy, the parent waits for it, and the copy is provisioned
+// and waited for afterwards.
+func TestABranchCopiesItsDiskOutsideTheWriter(t *testing.T) {
+	p, b := fixture(t)
+	seedDatabase(p, "db", 10101)
+	p.sshProbe = func(context.Context, D) bool { return true }
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "inventory":
+			return baseInventory(), nil
+		case "branch_copy":
+			once.Do(func() { close(started) })
+			<-release
+			return D{"state": "copied"}, nil
+		case "create":
+			vmid := obj(r["machine"])["vmid"]
+			p.Store.Put("guest_reports", vmid, 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
+			return D{}, nil
+		}
+		return D{"status": "running"}, nil
+	}
+	runQueue(p)
+	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+	id := str(obj(r["operation"])["id"])
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no copy: %s", encoded(r))
+	}
+	awaitState(t, p, id, "copying_database")
+	if !p.writer.TryLock() {
+		t.Fatal("the writer is held during the copy")
+	}
+	p.writer.Unlock()
+	if b.count("create") != 0 {
+		t.Fatal("provisioned before the copy ended")
+	}
+	m := find(p.Store.Objects("machines"), func(m D) bool { return m["name"] == "db-b" })
+	if m["state"] != "provisioning" || m["branch_copy"] == nil {
+		t.Fatalf("record during the copy: %s", encoded(m))
+	}
+	// The parent waits for the copy.
+	power := member(p, "machine_power", D{"machine": "db", "action": "shutdown", "wait_seconds": 0})
+	waiting := awaitState(t, p, str(obj(power["operation"])["id"]), "waiting_for_machine_operation")
+	if waiting["state"] != "waiting" {
+		t.Fatalf("parent job: %s", encoded(waiting))
+	}
+	close(release)
+	done := awaitState(t, p, id, "succeeded")
+	if b.count("create") != 1 || obj(obj(done["result"])["machine"])["state"] != "ready" || obj(obj(done["result"])["machine"])["branch_copy"] != nil {
+		t.Fatalf("after the copy: %s", encoded(done))
+	}
+	if m := p.Store.Get("machines", str(m["vmid"])); m["branch_copy"] != nil {
+		t.Fatalf("record after: %s", encoded(m))
+	}
+}
+
+// A copy that fails leaves the branch in error for the member to delete.
+func TestAFailedBranchCopyLeavesTheRecordInError(t *testing.T) {
+	p, b := fixture(t)
+	seedDatabase(p, "db", 10101)
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "inventory":
+			return baseInventory(), nil
+		case "branch_copy":
+			return nil, errors.New("copy failed")
+		}
+		return D{"status": "running"}, nil
+	}
+	runQueue(p)
+	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+	awaitState(t, p, str(obj(r["operation"])["id"]), "failed")
+	m := find(p.Store.Objects("machines"), func(m D) bool { return m["name"] == "db-b" })
+	if m["state"] != "error" || b.count("create") != 0 {
+		t.Fatalf("record: %s", encoded(m))
+	}
+}
+
+// After the copy, jobs on the branch wait for its readiness, as for any new
+// machine (#1264 review).
+func TestJobsOnABranchWaitForItsReadiness(t *testing.T) {
+	p, b := fixture(t)
+	seedDatabase(p, "db", 10101)
+	p.sshProbe = func(context.Context, D) bool { return true }
+	var created D
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "inventory":
+			return baseInventory(), nil
+		case "branch_copy":
+			return D{"state": "copied"}, nil
+		case "create":
+			created = obj(r["machine"])
+			return D{}, nil
+		}
+		return D{"status": "running"}, nil
+	}
+	runQueue(p)
+	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+	id := str(obj(r["operation"])["id"])
+	awaitState(t, p, id, "waiting_for_guest")
+	power := member(p, "machine_power", D{"machine": "db-b", "action": "shutdown", "wait_seconds": 0})
+	waiting := awaitState(t, p, str(obj(power["operation"])["id"]), "waiting_for_machine_operation")
+	if waiting["state"] != "waiting" {
+		t.Fatalf("branch job: %s", encoded(waiting))
+	}
+	p.Store.Put("guest_reports", created["vmid"], 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
+	awaitState(t, p, id, "succeeded")
+}
+
+// A create that fails after the copy leaves the branch to PerformBranchCopy:
+// a retry configures the copy instead of taking it for provisioned.
+func TestARetryAfterAFailedCreateProvisionsTheCopy(t *testing.T) {
+	p, b := fixture(t)
+	seedDatabase(p, "db", 10101)
+	p.sshProbe = func(context.Context, D) bool { return true }
+	creates := 0
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "inventory":
+			return baseInventory(), nil
+		case "branch_copy":
+			return D{"state": "copied"}, nil
+		case "create":
+			creates++
+			if creates == 1 {
+				return nil, errors.New("create failed")
+			}
+			vmid := obj(r["machine"])["vmid"]
+			p.Store.Put("guest_reports", vmid, 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
+			return D{}, nil
+		}
+		return D{"status": "running"}, nil
+	}
+	runQueue(p)
+	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+	id := str(obj(r["operation"])["id"])
+	awaitState(t, p, id, "failed")
+	m := find(p.Store.Objects("machines"), func(m D) bool { return m["name"] == "db-b" })
+	if m["state"] != "error" || m["branch_copy"] == nil {
+		t.Fatalf("after the failed create: %s", encoded(m))
+	}
+	p.Execute(context.Background(), "operation_retry", D{"id": id, "wait_seconds": 0}, person("alice", false))
+	awaitState(t, p, id, "succeeded")
+	if m := p.Store.Get("machines", str(m["vmid"])); m["state"] != "ready" || m["branch_copy"] != nil || creates != 2 {
+		t.Fatalf("after the retry: %s creates=%d", encoded(m), creates)
 	}
 }

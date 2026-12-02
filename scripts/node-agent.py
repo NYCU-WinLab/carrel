@@ -722,7 +722,7 @@ def owned(m, allow_provisioning=False, node=None):
         if allow_provisioning and kind == "qemu" and manifest.exists():
             saved = json.loads(manifest.read_text())
             marker = provision_marker(m)
-            if saved.get("marker") == marker and cfg.get("description") == marker:
+            if saved.get("marker") == marker and str(cfg.get("description", "")).strip() == marker:
                 return cfg
         raise ValueError("refusing unowned VMID")
     return cfg
@@ -3512,6 +3512,50 @@ def console(m, mode, ticket):
     os.execvp(command[0], command)
 
 
+def branch_copy(m):
+    """Copy a database branch's parent disk into the branch's VMID (#1260).
+
+    carrel calls this with its writer released and before create: a full copy
+    of a large disk takes minutes, and only this VM's lock is held meanwhile,
+    so other machines and the node's other work go on. create then finds the
+    copy, as a retry would, and configures it. The copy is done only when
+    the manifest says so: a copy cut off midway is refused, and the branch is
+    deleted and made again.
+    """
+    vmid = machine(m)
+    marker = provision_marker(m)
+    if m.get("kind") != "vm" or not m.get("branch_of"):
+        raise ValueError("branch_copy is for a database branch")
+    conf = Path(f"/etc/pve/qemu-server/{vmid}.conf")
+    if conf.exists():
+        cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+        if str(cfg.get("description", "")).strip() != marker:
+            raise ValueError("the VMID holds another guest")
+        if cfg.get("lock"):
+            raise ValueError(f"the copy is still locked in Proxmox ({cfg['lock']})")
+        manifest = STATE / f"create-{vmid}.json"
+        saved = json.loads(manifest.read_text()) if manifest.exists() else {}
+        if saved.get("marker") != marker or not saved.get("copied"):
+            raise ValueError("the copy did not finish; delete the branch and make it again")
+        return {"state": "copied", "vmid": vmid}
+    if any(path for kind in ("qemu-server", "lxc") for path in PVE_NODES.glob(f"*/{kind}/{vmid}.conf")):
+        raise ValueError("VMID exists on another node")
+    ensure_pool()
+    source = branch_source(m)
+    # create reads this as the record of its own half-made guest.
+    saved = {"marker": marker, "complete": False, "template": vm_template(m["image"])}
+    write(STATE / f"create-{vmid}.json", json.dumps(saved), 0o600)
+    # Proxmox mirrors the running parent's disk and holds the parent's lock
+    # meanwhile, so it cannot be resized, moved or deleted during the copy.
+    run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
+        "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
+    # The copy carries the parent's tags and onboot. Until create configures
+    # it, it is not the tenant's machine to start, and a node boot skips it.
+    run("qm", "set", vmid, "--onboot", "0", "--delete", "tags")
+    write(STATE / f"create-{vmid}.json", json.dumps({**saved, "copied": True}), 0o600)
+    return {"state": "copied", "vmid": vmid}
+
+
 def create(m):
     vmid = machine(m)
     manifest = STATE / f"create-{vmid}.json"
@@ -3527,7 +3571,8 @@ def create(m):
             owned(m)
         except ValueError:
             cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
-            if saved.get("marker") != marker or cfg.get("description") != marker:
+            # Proxmox may hand the description back with a newline.
+            if saved.get("marker") != marker or str(cfg.get("description", "")).strip() != marker:
                 raise
         if saved.get("complete") and saved.get("marker") == marker:
             return {"state": "exists", "vmid": vmid, **cloud_init_files(m)}
@@ -4042,6 +4087,19 @@ def power_action(m, cfg, op):
 
 
 def action(req):
+    if req["action"] != "delete":
+        return action_locked(req)
+    # A branch copy or a migration holds the VM's lock without node.lock: a
+    # delete must not find the VMID empty while a copy is about to fill it.
+    with (STATE / f"vm-{machine(req['machine'])}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("the machine is busy (copying or migrating); retry later") from None
+        return action_locked(req)
+
+
+def action_locked(req):
     m = req["machine"]
     if req["action"] == "delete" and not any(Path(f"/etc/pve/{kind}/{machine(m)}.conf").exists() for kind in ("qemu-server", "lxc")):
         # Absent here is not absent: a move may have left it on another node.
@@ -4185,7 +4243,7 @@ def main():
     # ca_backfill is not long: it mounts a stopped disk, so a start (node.lock)
     # must wait for it, and it picks a free nbd device another backfill must not take.
     # It also tries the VM's lock itself, so a migration excludes it.
-    long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify")
+    long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify", "branch_copy")
     lock_path = STATE / (f"vm-{integer(req['vmid'], 10000, 99999999) if op == 'import_finish' else machine(req['machine'])}.lock" if long else "node.lock")
     with lock_path.open("w") as lock:
         if op not in ("inventory", "guest_memory", "status", "metrics", "node_files", "cloud_init_read", "disk_volume", "fetch_status", "fetch_store", "vmids_present", "probe_ssh"):
@@ -4203,6 +4261,8 @@ def main():
             if revision is not None and not re.fullmatch(r"[a-f0-9]{64}", str(revision)):
                 raise ValueError("invalid revision")
             out = reconcile(req["state"], first=req.get("first", True), revision=revision)
+        elif op == "branch_copy":
+            out = branch_copy(req["machine"])
         elif op == "create":
             out = create(req["machine"])
             try:

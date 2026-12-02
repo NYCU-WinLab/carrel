@@ -279,7 +279,10 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 	case "machine_create":
 		// A resumed creation finds the allocation its operation already made.
 		if m := find(e.S.Objects("machines", n), func(m D) bool { return m["name"] == a["name"] && e.Op != nil && m["operation_id"] == e.Op["id"] }); m != nil {
-			e.Provision(m, false)
+			// A branch still to copy is provisioned by PerformBranchCopy.
+			if m["branch_copy"] == nil {
+				e.Provision(m, false)
+			}
 			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t, "")}
 		}
 		m := e.MachineSpec(t, a, dry)
@@ -310,9 +313,18 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			return D{"site": at.Name, "machine": planned, "quota_after": after, "admission": admission, "requirements": planned["requirements"], "units": Units, "connection": D{"available_after": "create", "public_ssh": m["public_ssh"] != false}}
 		}
 		var grant portGrant
+		branch := len(obj(m["branch_of"])) > 0 && e.Op != nil
+		if branch {
+			// The disk copy runs in PerformBranchCopy, with the writer
+			// released (#1260): the record and its quota are taken now.
+			m["branch_copy"] = "pending"
+		}
 		e.Transaction(func(tx *Execution) {
 			m, grant = tx.AllocateMachine(t, m)
 			if e.Op != nil {
+				if branch {
+					e.Op["branch_parent"] = obj(m["branch_of"])["vmid"]
+				}
 				e.Op["reserved"] = true
 				e.Op["resource_changes"] = true
 				e.Op["phase"] = "provisioning"
@@ -320,6 +332,9 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			}
 		})
 		e.P.invalidateInventory()
+		if branch {
+			return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
+		}
 		e.Provision(m, false)
 		return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
 	case "machine_power", "machine_delete", "machine_resize", "machine_metrics":
