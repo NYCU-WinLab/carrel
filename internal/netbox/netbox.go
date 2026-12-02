@@ -126,12 +126,12 @@ func (c *Client) Do(method, path string, query url.Values, body any) value.D {
 		panic(Error{Msg: "NetBox request could not complete"})
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if method == "DELETE" && resp.StatusCode == 404 {
 		return value.D{}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := redact(strings.TrimSpace(string(raw)), c.auth)
+		detail := errorDetail(resp.StatusCode, raw, readErr, c.auth)
 		if len(detail) > 300 {
 			detail = detail[:300]
 		}
@@ -274,12 +274,30 @@ func NewClient(ctx context.Context, h *http.Client, base, auth string, marker Ma
 // Writes is the number of requests that changed something.
 func (c *Client) Writes() int { return c.writes }
 
-// redact removes the Authorization value, and every part of it, from a
-// response body a server may have echoed it in (#1240): the error text
-// reaches the audit log. Parts match in any case and whatever spaces the
-// configured value carries, since HTTP trims and folds the header.
+// errorDetail is the part of a failed response's body the error carries; the
+// error reaches the audit log, so no form of the token may (#1240). A refusal
+// of the credentials (401, 403) is where a server or proxy echoes them, and
+// its body says nothing the status does not: it carries none. A body cut
+// short may hold a token too short to recognise: it carries none either.
+func errorDetail(status int, raw []byte, readErr error, auth string) string {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "(body withheld)"
+	}
+	if readErr != nil {
+		return "(body incomplete)"
+	}
+	return redact(strings.TrimSpace(string(raw)), auth)
+}
+
+// redact removes every part of the Authorization value from body, and each
+// half of a NetBox v2 token (nbt_<key>.<secret>), in any case and whatever
+// spaces the configured value carries, since HTTP trims and folds the header.
 func redact(body, auth string) string {
-	for _, part := range strings.Fields(auth) {
+	parts := strings.Fields(auth)
+	for _, p := range strings.Fields(auth) {
+		parts = append(parts, strings.Split(p, ".")...)
+	}
+	for _, part := range parts {
 		if len(part) >= 8 {
 			body = regexp.MustCompile("(?i)"+regexp.QuoteMeta(part)).ReplaceAllLiteralString(body, "[redacted]")
 		}
