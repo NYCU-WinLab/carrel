@@ -3,13 +3,14 @@ package carrel
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	_ "modernc.org/sqlite"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/NYCU-WinLab/carrel/internal/value"
 )
 
 var DefaultQuota = D{"vcpu": 16, "memory_mb": 32768, "disk_gb": 200, "machines": 8, "ips": 8, "public_ports": 10, "domains": 10, "networks": 4, "frozen_gb": 200, "images_gb": 20, "services": 20, "service_gb": 20}
@@ -146,7 +147,7 @@ func (s *Store) Transaction(f func(*Store)) {
 	f(&Store{DB: s.DB, q: tx, Schema: s.Schema, paired: s.paired})
 	must(tx.Commit())
 }
-func decode(s string) D { var d D; must(json.Unmarshal([]byte(s), &d)); return d }
+func decode(s string) D { return value.Decode(s) }
 func (s *Store) Tenants() []D {
 	// Not SELECT *: the grace columns (#861) are for tenant_list only; the
 	// rows also go to the nodes in the desired state.
