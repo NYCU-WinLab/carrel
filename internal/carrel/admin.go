@@ -135,6 +135,17 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			return D{"dry_run": true, "result": counts}
 		}
 		released := boolean(a["restore_done"]) && e.P.releaseRestoreHold()
+		if released {
+			// The reconcile must see the sites to give them back their
+			// peers; one that fails leaves them held, for a retry.
+			defer func() {
+				if problem := recover(); problem != nil {
+					e.S.SitePut(restoreHoldKind, restoreHoldID, D{"at": now()})
+					e.P.privateSitesHeld.Store(true)
+					panic(problem)
+				}
+			}()
+		}
 		r := e.Reconcile()
 		e.RefreshStorage()
 		out := D{"dry_run": false, "result": r, "cloud_init_collected": e.CollectCloudInit(), "disk_volumes_collected": e.CollectDiskVolumes()}

@@ -278,10 +278,14 @@ To restore the control plane (rehearsed on staging, #571):
 5. If the site has private sites, put the private site CA back with the other files. The marker of
    step 3 also holds every private site (#1237): the archive may show one active that was revoked
    after it, so the service gives none a peer, a route, an agent sign-in or a certificate until
-   step 8 lifts the hold.
+   step 8 lifts the hold. A release from before the hold (#1245) has none: restore such an
+   archive with a release that has it (step 6), or keep the CA aside until step 7 is done,
+   knowing that the owner of a revoked site can still redeem a certificate meanwhile.
+   While held, a member's call to a machine on a private site fails, and a guest there may lose
+   its saved keys until the hold lifts.
    An archive from before #571 has no `files/`; its private sites must pair again.
 6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
-   at the archive's date); a newer one migrates the database. It starts the service on the
+   at the archive's date), or a newer one, which migrates the database as an upgrade would. It starts the service on the
    restored database.
 7. Before anything else:
    - Run `site_revoke` for every private site revoked after the archive.
