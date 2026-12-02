@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 )
@@ -282,9 +283,27 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t, "")}
 		}
 		m := e.MachineSpec(t, a, dry)
-		at := e.siteFor(t, a)
+		var at site
+		var others []string
+		if branch := obj(m["branch_of"]); len(branch) == 0 {
+			at = e.siteFor(t, a)
+		} else {
+			// A branch is copied on its parent's node, in its parent's site.
+			at = e.P.siteOfNode(str(branch["node"]))
+			if a["site"] != nil && str(a["site"]) != at.Name {
+				fail("invalid", "A branch is made in its parent's site", D{"recovery": "revise_request", "site": at.Name})
+			}
+			if !slices.ContainsFunc(e.usableSites(t), func(s site) bool { return s.Name == at.Name }) {
+				fail("forbidden", "The parent's site no longer takes new machines from this tenant", D{"recovery": "resolve_prerequisite", "site": at.Name})
+			}
+			for _, r := range at.refs() {
+				if r.Name != str(branch["node"]) {
+					others = append(others, r.Name)
+				}
+			}
+		}
 		after := e.Quota(t, at.Name, machineDelta(m))
-		node, admission := e.Place(at, num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
+		node, admission := e.Place(at, num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), others...)
 		m = node.record(m)
 		if dry {
 			planned := plannedMachine(m)

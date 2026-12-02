@@ -58,14 +58,23 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	stub := func(name, body string) {
 		_ = os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 	}
-	stub("hostname", "echo 10.200.1.13 fd00::1")
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.13 uid 0'")
 	stub("systemctl", "true")
 	stub("chown", "true")
 	stub("openssl", "echo 0123456789abcdef")
 	stub("runuser", `shift 3; case "$*" in *"select 1"*) cat `+roles+` 2>/dev/null;; *"create role"*) echo 1 > `+roles+`;; esac`)
 	stub("createdb", "true")
-	creds := filepath.Join(dir, "database.env")
-	script := strings.ReplaceAll(strings.ReplaceAll(databaseSetup, "/etc/postgresql", filepath.Join(dir, "etc", "postgresql")), databaseCredentials, creds)
+	// The guest's paths, under the test's directory: /home/user first, as
+	// the test directory may itself be under a /home/user.
+	home := filepath.Join(dir, "home")
+	must(os.MkdirAll(home, 0o755))
+	creds := filepath.Join(home, "database.env")
+	script := strings.ReplaceAll(databaseSetup, "/home/user/", home+"/")
+	script = strings.ReplaceAll(script, "/etc/postgresql", filepath.Join(dir, "etc", "postgresql"))
+	guest := filepath.Join(dir, "guest.json")
+	must(os.WriteFile(guest, []byte(`{"vmid": 10101, "token": "t"}`), 0o600))
+	script = strings.ReplaceAll(script, "/etc/carrel/guest.json", guest)
+	script = strings.ReplaceAll(script, "find /home/user", "find "+home)
 	run := func() {
 		cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
@@ -89,5 +98,61 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	run()
 	if again, _ := os.ReadFile(creds); string(again) != "kept\n" {
 		t.Fatalf("a second run changed the password: %q", again)
+	}
+	hba, _ := os.ReadFile(filepath.Join(conf, "pg_hba.conf"))
+	if strings.Count(string(hba), "include_if_exists") != 1 {
+		t.Fatalf("hba appended twice: %s", hba)
+	}
+	// A branch boots the same disk on another address: its own password
+	// and URL, and none of the parent's certificate files.
+	carrel := filepath.Join(dir, "etc", "postgresql", "carrel")
+	must(os.MkdirAll(carrel, 0o755))
+	must(os.WriteFile(filepath.Join(carrel, "hba.conf"), []byte("hostssl shop shop 10.200.1.10/32 cert\n"), 0o644))
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.14 uid 0'")
+	stub("openssl", "echo fedcba9876543210")
+	// A branch whose first run fails halfway, after carrel.conf has its new
+	// address, still finishes as a branch on the next run.
+	stub("systemctl", "exit 1")
+	cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if cmd.Run() == nil {
+		t.Fatal("the failing run succeeded")
+	}
+	stub("systemctl", "true")
+	stub("runuser", `shift 3; case "$*" in *"select 1"*) cat `+roles+` 2>/dev/null;; *"alter role"*) echo "$*" > `+roles+`.altered;; esac`)
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != "DATABASE_URL=postgresql://shop:fedcba9876543210@10.200.1.14:5432/shop\n" {
+		t.Fatalf("branch credentials: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(carrel, "hba.conf")); err == nil {
+		t.Fatal("the parent's rules stayed")
+	}
+	if altered, _ := os.ReadFile(roles + ".altered"); !strings.Contains(string(altered), "alter role shop password") {
+		t.Fatalf("password not changed: %q", altered)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "etc", "postgresql", "carrel-branch")); err == nil {
+		t.Fatal("the branch note stayed")
+	}
+	// A machine listening on more addresses, its own among them, is no branch.
+	must(os.WriteFile(filepath.Join(conf, "conf.d", "carrel.conf"), []byte("listen_addresses = 'localhost,10.64.0.10,10.200.1.14'\n"), 0o644))
+	before, _ := os.ReadFile(creds)
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != string(before) {
+		t.Fatalf("extra listen address made a branch: %q", got)
+	}
+	// A member who rewrote listen_addresses still has the VMID: a copy of
+	// that disk under another VMID is a branch too.
+	must(os.WriteFile(filepath.Join(conf, "conf.d", "carrel.conf"), []byte("listen_addresses = '*'\n"), 0o644))
+	must(os.WriteFile(guest, []byte(`{"vmid": 10102, "token": "t"}`), 0o600))
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.15 uid 0'")
+	stub("openssl", "echo 0011223344556677")
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != "DATABASE_URL=postgresql://shop:0011223344556677@10.200.1.15:5432/shop\n" {
+		t.Fatalf("branch of an edited config: %q", got)
+	}
+	// The same machine again keeps its password.
+	run()
+	if got, _ := os.ReadFile(creds); !strings.Contains(string(got), "0011223344556677") {
+		t.Fatalf("a re-run changed the password: %q", got)
 	}
 }

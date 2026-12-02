@@ -591,7 +591,7 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	if a["database"] != nil && tenantImage {
 		fail("invalid", "A database is a Debian 13 VM; leave image unset", D{"recovery": "revise_request"})
 	}
-	m = withDatabase(m, a)
+	m = withDatabase(m, a, e.databaseBranch(t, a))
 	if tenantImage {
 		m = e.ImportedMachineSpec(t, a, m)
 	} else if a["user_data"] != nil {
@@ -653,7 +653,7 @@ func (e *Execution) AllocatePort(t D) int {
 	return 0
 }
 func (e *Execution) PublicMachine(m D, ports []portGrant) D {
-	safe := without(m, "ssh_keys", "runcmd", "user_data", "mac", "host", "tenant_n", "resize_from", "readiness_token", "report_base", "access_operation", "network_configured_at", "node", "disk_volume", "thaw_backup", "freeze_backup", "freeze_runs", "ca_grants", "ca_applied", "ca_sync", "ca_changed_at")
+	safe := without(m, "ssh_keys", "runcmd", "user_data", "mac", "host", "tenant_n", "resize_from", "readiness_token", "report_base", "access_operation", "network_configured_at", "node", "disk_volume", "thaw_backup", "freeze_backup", "freeze_runs", "ca_grants", "ca_applied", "ca_sync", "ca_changed_at", "branch_of")
 	report := e.S.guestReport(m["vmid"])
 	if m["kind"] == "ct" && m["state"] == "ready" {
 		report.InitializationStatus, report.ApplicationStatus = "complete", "not_checked"

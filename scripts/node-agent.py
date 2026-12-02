@@ -695,6 +695,23 @@ def provision_marker(m):
     return "carrel-provision-" + hashlib.sha256(str(m.get("readiness_token", m["name"])).encode()).hexdigest()
 
 
+def branch_source(m):
+    """The VMID of a branch's parent, once it checks: a carrel VM of the same
+    tenant on this node, still the machine carrel named (its marker)."""
+    branch = m["branch_of"]
+    source = integer(branch["vmid"], 100, 999999999)
+    if not (PVE_NODES / NODE / "qemu-server" / f"{source}.conf").exists():
+        raise ValueError("the parent database is not on this node")
+    cfg = pve_get(f"/nodes/{NODE}/qemu/{source}/config")
+    tags = cfg.get("tags", "").split(";")
+    marker = branch.get("marker")
+    if not marker or "carrel" not in tags or f"tenant-{m['tenant_n']}" not in tags or cfg.get("description", "").strip() != marker:
+        raise ValueError("refusing to copy a VMID that is not the parent database")
+    if not cfg.get("scsi0", "").startswith(storage_id() + ":"):
+        raise ValueError("the parent's disk is not on this node's guest storage")
+    return source
+
+
 def owned(m, allow_provisioning=False, node=None):
     vmid = machine(m)
     kind = "qemu" if m["kind"] == "vm" else "lxc"
@@ -2581,6 +2598,10 @@ def cloud_init(m, *, prepared=False, environment="development"):
             *m.get("runcmd", []),
         ],
     }
+    if m.get("branch_of"):
+        # A database branch boots its parent's disk: the parent's login keys
+        # go, once, before cloud-init writes the branch's own.
+        data["bootcmd"] = [["cloud-init-per", "instance", "carrel-branch-keys", "rm", "-f", "/home/user/.ssh/authorized_keys"]]
     if not data["packages"]:
         del data["packages"]
     distro = str(m.get("image", "")).split("-", 1)[0]
@@ -3519,6 +3540,10 @@ def create(m):
         saved = {"marker": marker, "complete": False}
         if m["kind"] == "vm" and not m.get("iso_volume") and not m.get("import_volume"):
             saved["template"] = vm_template(m["image"])
+        if m.get("branch_of"):
+            # Checked before anything is made: the parent must still be the
+            # tenant's machine on this node.
+            branch_source(m)
         write(manifest, json.dumps(saved), 0o600)
     if m.get("iso_volume"):
         return create_from_iso(m, exists, manifest, saved, marker)
@@ -3542,12 +3567,30 @@ def create(m):
         exists = True
     if m["kind"] == "vm":
         template = saved.get("template", {"prepared": False})
-        if not exists:
+        if not exists and m.get("branch_of"):
+            # A database branch (#644): a full copy of the parent's disk as it
+            # is now. Proxmox mirrors a running VM's disk and holds the
+            # parent's lock meanwhile, so it cannot be resized, moved or
+            # deleted during the copy. Postgres recovers the copy from its WAL
+            # like after a power cut; first boot gives it its own identity.
+            source = branch_source(m)
+            run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
+        elif not exists:
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
             run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
                 "--pool", TENANT_POOL, timeout=600)
+        if m.get("branch_of"):
+            # Only the boot disk and the cloud-init drive come along; a retry
+            # after the copy prunes too.
+            # A detached disk becomes unusedN; the second pass destroys it.
+            for _ in range(2):
+                cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+                for key in sorted(cfg):
+                    if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
+                        run("qm", "set", vmid, "--delete", key)
         run(
             "qm",
             "set",

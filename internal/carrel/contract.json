@@ -213,6 +213,10 @@
               "name": {
                 "type": "string",
                 "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "branch_of": {
+                "type": "string",
+                "description": "Copy this database machine instead: the new machine starts from a copy of its disk taken now, with the same database name and data, on the same node, then takes its own address, SSH host keys, server certificate and password (in /home/user/database.env). The parent keeps running; its grants do not carry over."
               }
             }
           },

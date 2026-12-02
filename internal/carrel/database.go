@@ -1,6 +1,8 @@
 package carrel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"regexp"
 	"slices"
@@ -45,28 +47,131 @@ const databaseCredentials = "/home/user/database.env"
 const databaseSetup = `set -eu
 name="$1"
 dir=$(ls -d /etc/postgresql/*/main | sort -V | tail -n 1)
-ip=$(hostname -I | cut -d' ' -f1)
+# The primary address: the source of the default route, not the first of
+# hostname -I, which a docker bridge may come before.
+ip=$(ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+[ -n "$ip" ]
+# The address the database last listened on: another one means this is a
+# branch booting its parent's disk (a branch never keeps the parent's IP).
+# It is noted before carrel.conf changes, so a run that fails halfway
+# still finishes the branch next time.
+was=$(sed -n "s/^listen_addresses = 'localhost,\(.*\)'$/\1/p" "$dir/conf.d/carrel.conf" 2>/dev/null || true)
+# Also the VMID it last ran as, and the address in its credentials, in case
+# carrel.conf was edited: any one that differs means a branch.
+vmid=$(sed -n 's/.*"vmid": *\([0-9]*\).*/\1/p' /etc/carrel/guest.json 2>/dev/null || true)
+seen=$(cat /etc/postgresql/carrel-vmid 2>/dev/null || true)
+cred=$(sed -n 's/.*@\([0-9.]*\):5432.*/\1/p' ` + databaseCredentials + ` 2>/dev/null || true)
+other=
+case ",$was," in
+  ,,|*",$ip,"*) ;;
+  *) other=1 ;;
+esac
+if [ -n "$seen" ] && [ "$seen" != "$vmid" ]; then other=1; fi
+if [ -n "$cred" ] && [ "$cred" != "$ip" ]; then other=1; fi
+if [ -n "$other" ]; then
+  touch /etc/postgresql/carrel-branch
+fi
+if [ -n "$vmid" ]; then
+  echo "$vmid" > /etc/postgresql/carrel-vmid
+fi
 printf "listen_addresses = 'localhost,%s'\npassword_encryption = 'scram-sha-256'\n" "$ip" > "$dir/conf.d/carrel.conf"
-printf 'include_if_exists /etc/postgresql/carrel/hba.conf\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
+if ! grep -qxF 'include_if_exists /etc/postgresql/carrel/hba.conf' "$dir/pg_hba.conf"; then
+  printf 'include_if_exists /etc/postgresql/carrel/hba.conf\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
+fi
+branch=
+if [ -e /etc/postgresql/carrel-branch ]; then
+  # The parent's certificates, rules and client files are not the
+  # branch's, and the branch gets a password of its own.
+  branch=1
+  rm -f /etc/postgresql/carrel/hba.conf /etc/postgresql/carrel/server.crt /etc/postgresql/carrel/server.key /etc/postgresql/carrel/ca.pem "$dir/conf.d/carrel-tls.conf"
+  rm -rf /home/user/.postgresql/carrel
+  find /home/user -maxdepth 1 -type f -name 'database-*.env' -delete
+fi
 systemctl restart postgresql
+pw=$(openssl rand -hex 24)
 if [ -z "$(runuser -u postgres -- psql -tAc "select 1 from pg_roles where rolname = '$name'")" ]; then
-  pw=$(openssl rand -hex 24)
   runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 -c "create role $name login password '$pw'"
   runuser -u postgres -- createdb -O "$name" "$name"
-  umask 077
-  printf 'DATABASE_URL=postgresql://%s:%s@%s:5432/%s\n' "$name" "$pw" "$ip" "$name" > ` + databaseCredentials + `
-  chown user:user ` + databaseCredentials + `
+elif [ -n "$branch" ]; then
+  runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 -c "alter role $name password '$pw'"
+else
+  exit 0
 fi
+umask 077
+printf 'DATABASE_URL=postgresql://%s:%s@%s:5432/%s\n' "$name" "$pw" "$ip" "$name" > ` + databaseCredentials + `
+chown user:user ` + databaseCredentials + `
+rm -f /etc/postgresql/carrel-branch
 `
 
+// maxBranchDisk is the largest parent disk a branch copies, in GiB.
+const maxBranchDisk = 100
+
+// databaseBranch resolves database.branch_of (#644): the parent database
+// machine whose disk the new machine copies. The branch is the parent's
+// database under its own identity: same name, at least the parent's disk,
+// on the parent's node, where the copy is made.
+func (e *Execution) databaseBranch(t, a D) D {
+	db := obj(a["database"])
+	if db["branch_of"] == nil {
+		return nil
+	}
+	parent := e.Machine(t, db["branch_of"])
+	pdb := obj(parent["database"])
+	if pdb["certificates"] != true || parent["kind"] != "vm" {
+		fail("invalid", "database.branch_of must name a database machine made with machine_create database", D{"recovery": "revise_request", "machine": parent["name"]})
+	}
+	// The copy runs as one create, under the platform's writer: a disk of
+	// at most maxBranchDisk copies in minutes on the node's own storage.
+	if integer(parent["disk_gb"]) > maxBranchDisk {
+		fail("invalid", "A database branch copies at most 100 GiB of disk", D{"recovery": "revise_request", "machine": parent["name"], "disk_gb": parent["disk_gb"]})
+	}
+	if parent["state"] != "ready" {
+		fail("conflict", "The parent database is not ready; branch it once it is", D{"recovery": "retry_later", "machine": parent["name"], "state": parent["state"]})
+	}
+	// The parent's disk holds the agent credentials of an app or runner on
+	// it: a copy would act as the parent's app agent or CI runner.
+	for _, kind := range []string{"apps", "runners"} {
+		if find(e.S.Objects(kind, integer(t["n"])), func(o D) bool { return integer(o["vmid"]) == integer(parent["vmid"]) }) != nil {
+			fail("conflict", "The parent database runs an app or a CI runner, whose credentials a copy would share; unlink it first (app_unlink or runner_remove)", D{"recovery": "resolve_prerequisite", "machine": parent["name"]})
+		}
+	}
+	if name, ok := db["name"].(string); ok && name != str(pdb["name"]) {
+		fail("invalid", "A branch keeps its parent's database name; leave database.name unset", D{"recovery": "revise_request"})
+	}
+	if a["kind"] != nil && a["kind"] != "vm" || a["image"] != nil && a["image"] != parent["image"] {
+		fail("invalid", "A branch is a copy of its parent; leave kind and image unset", D{"recovery": "revise_request"})
+	}
+	return parent
+}
+
+// provisionMarker is the description the node agent gives a machine it
+// makes (provision_marker in scripts/node-agent.py).
+func provisionMarker(m D) string {
+	token := str(m["name"])
+	if m["readiness_token"] != nil {
+		token = str(m["readiness_token"])
+	}
+	sum := sha256.Sum256([]byte(token))
+	return "carrel-provision-" + hex.EncodeToString(sum[:])
+}
+
 // withDatabase adds what a database machine installs at first boot, from
-// machine_create's database argument.
-func withDatabase(m, a D) D {
+// machine_create's database argument. A branch's first boot runs the same
+// setup on its parent's disk, which then takes its own identity.
+func withDatabase(m, a D, parent D) D {
 	db := obj(a["database"])
 	if a["database"] == nil {
 		return m
 	}
 	name := textAt(db, "name", "app")
+	if parent != nil {
+		name = str(obj(parent["database"])["name"])
+		m["image"] = parent["image"]
+		m["disk_gb"] = max(integer(m["disk_gb"]), integer(parent["disk_gb"]))
+		// marker is the parent's provisioning marker, its Proxmox description:
+		// the node copies the VMID only while it is still this machine.
+		m["branch_of"] = D{"vmid": parent["vmid"], "allocation_id": parent["allocation_id"], "node": parent["node"], "name": parent["name"], "marker": provisionMarker(parent)}
+	}
 	if !databaseNameOK(name) {
 		fail("invalid", "database.name must match ^[a-z][a-z0-9_]{0,31}$, not start with pg_ and not be a reserved name such as all, public or postgres", D{"recovery": "revise_request"})
 	}
@@ -74,11 +179,16 @@ func withDatabase(m, a D) D {
 		fail("invalid", "A database is a Debian 13 VM; leave kind and image unset", D{"recovery": "revise_request"})
 	}
 	m["packages"] = append(arr(m["packages"]), "postgresql")
-	m["runcmd"] = append(arr(m["runcmd"]), []any{"sh", "-c", databaseSetup, "carrel-database", name})
+	// First of the member's commands: they find the database set up, and on
+	// a branch they never reach the parent with its credentials.
+	m["runcmd"] = append([]any{[]any{"sh", "-c", databaseSetup, "carrel-database", name}}, arr(m["runcmd"])...)
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
 	// certificates: first boot includes the certificate rules (#644); an
 	// older database does not, so database_access refuses it.
 	m["database"] = D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials, "certificates": true}
+	if parent != nil {
+		obj(m["database"])["branch_of"] = parent["name"]
+	}
 	return m
 }
 
