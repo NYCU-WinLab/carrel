@@ -130,7 +130,7 @@ func (c *Client) Do(method, path string, query url.Values, body any) value.D {
 		return value.D{}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := strings.TrimSpace(string(raw))
+		detail := redact(strings.TrimSpace(string(raw)), c.auth)
 		if len(detail) > 300 {
 			detail = detail[:300]
 		}
@@ -272,3 +272,19 @@ func NewClient(ctx context.Context, h *http.Client, base, auth string, marker Ma
 
 // Writes is the number of requests that changed something.
 func (c *Client) Writes() int { return c.writes }
+
+// redact removes the Authorization value, and the token inside it, from a
+// response body a server may have echoed it in (#1240): the error text
+// reaches the audit log.
+func redact(body, auth string) string {
+	secrets := []string{auth}
+	if _, token, ok := strings.Cut(auth, " "); ok {
+		secrets = append(secrets, token)
+	}
+	for _, s := range secrets {
+		if len(s) >= 8 {
+			body = strings.ReplaceAll(body, s, "[redacted]")
+		}
+	}
+	return body
+}
