@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.29.0](https://github.com/NYCU-WinLab/carrel/compare/v0.28.0...v0.29.0) (2026-12-02)
+
+
+### Features
+
+* **database:** copy a branch's disk outside the writer ([#1264](https://github.com/NYCU-WinLab/carrel/issues/1264)) ([926303e](https://github.com/NYCU-WinLab/carrel/commit/926303eaba15e32eba22f61cb36c29697cec8b44))
+
 ## [0.28.0](https://github.com/NYCU-WinLab/carrel/compare/v0.27.0...v0.28.0) (2026-12-02)
 
 
