@@ -298,9 +298,16 @@ func redact(body, auth string) string {
 		parts = append(parts, strings.Split(p, ".")...)
 	}
 	for _, part := range parts {
-		if len(part) >= 8 {
-			body = regexp.MustCompile("(?i)"+regexp.QuoteMeta(part)).ReplaceAllLiteralString(body, "[redacted]")
+		if len(part) < 8 {
+			continue
 		}
+		// A part that is not valid UTF-8 makes no pattern, and the
+		// compile error would quote it: the body goes instead.
+		re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(part))
+		if err != nil {
+			return "(body withheld)"
+		}
+		body = re.ReplaceAllLiteralString(body, "[redacted]")
 	}
 	return body
 }

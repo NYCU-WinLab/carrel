@@ -76,3 +76,9 @@ func TestAV2TokenSecretAloneIsRedacted(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestATokenOfOtherBytesWithholdsTheBody(t *testing.T) {
+	if got := redact("bad request", "Token \xff\xfe0123456789abcdef"); got != "(body withheld)" {
+		t.Fatal(got)
+	}
+}
