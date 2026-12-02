@@ -130,6 +130,9 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 			fail("conflict", "Duplicate or existing machine name", D{"name": r["name"], "recovery": "revise_request"})
 		}
 		m := e.MachineSpec(t, r, true)
+		if m["branch_of"] != nil {
+			fail("invalid", "Make a database branch with machine_create", D{"recovery": "revise_request", "name": r["name"]})
+		}
 		machines = append(machines, m)
 		byMachine[str(m["name"])] = m
 		for k, v := range machineDelta(m) {

@@ -64,8 +64,13 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	stub("openssl", "echo 0123456789abcdef")
 	stub("runuser", `shift 3; case "$*" in *"select 1"*) cat `+roles+` 2>/dev/null;; *"create role"*) echo 1 > `+roles+`;; esac`)
 	stub("createdb", "true")
-	creds := filepath.Join(dir, "database.env")
-	script := strings.ReplaceAll(strings.ReplaceAll(databaseSetup, "/etc/postgresql", filepath.Join(dir, "etc", "postgresql")), databaseCredentials, creds)
+	// The guest's paths, under the test's directory: /home/user first, as
+	// the test directory may itself be under a /home/user.
+	home := filepath.Join(dir, "home")
+	must(os.MkdirAll(home, 0o755))
+	creds := filepath.Join(home, "database.env")
+	script := strings.ReplaceAll(databaseSetup, "/home/user/", home+"/")
+	script = strings.ReplaceAll(script, "/etc/postgresql", filepath.Join(dir, "etc", "postgresql"))
 	run := func() {
 		cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
@@ -89,5 +94,27 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	run()
 	if again, _ := os.ReadFile(creds); string(again) != "kept\n" {
 		t.Fatalf("a second run changed the password: %q", again)
+	}
+	hba, _ := os.ReadFile(filepath.Join(conf, "pg_hba.conf"))
+	if strings.Count(string(hba), "include_if_exists") != 1 {
+		t.Fatalf("hba appended twice: %s", hba)
+	}
+	// A branch boots the same disk on another address: its own password
+	// and URL, and none of the parent's certificate files.
+	carrel := filepath.Join(dir, "etc", "postgresql", "carrel")
+	must(os.MkdirAll(carrel, 0o755))
+	must(os.WriteFile(filepath.Join(carrel, "hba.conf"), []byte("hostssl shop shop 10.200.1.10/32 cert\n"), 0o644))
+	stub("hostname", "echo 10.200.1.14")
+	stub("openssl", "echo fedcba9876543210")
+	stub("runuser", `shift 3; case "$*" in *"select 1"*) cat `+roles+` 2>/dev/null;; *"alter role"*) echo "$*" > `+roles+`.altered;; esac`)
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != "DATABASE_URL=postgresql://shop:fedcba9876543210@10.200.1.14:5432/shop\n" {
+		t.Fatalf("branch credentials: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(carrel, "hba.conf")); err == nil {
+		t.Fatal("the parent's rules stayed")
+	}
+	if altered, _ := os.ReadFile(roles + ".altered"); !strings.Contains(string(altered), "alter role shop password") {
+		t.Fatalf("password not changed: %q", altered)
 	}
 }

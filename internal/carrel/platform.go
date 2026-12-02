@@ -591,7 +591,7 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	if a["database"] != nil && tenantImage {
 		fail("invalid", "A database is a Debian 13 VM; leave image unset", D{"recovery": "revise_request"})
 	}
-	m = withDatabase(m, a)
+	m = withDatabase(m, a, e.databaseBranch(t, a))
 	if tenantImage {
 		m = e.ImportedMachineSpec(t, a, m)
 	} else if a["user_data"] != nil {

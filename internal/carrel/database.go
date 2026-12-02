@@ -1,6 +1,8 @@
 package carrel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"regexp"
 	"slices"
@@ -46,27 +48,90 @@ const databaseSetup = `set -eu
 name="$1"
 dir=$(ls -d /etc/postgresql/*/main | sort -V | tail -n 1)
 ip=$(hostname -I | cut -d' ' -f1)
+# The address the database last listened on: another one means this is a
+# branch booting its parent's disk (a branch never keeps the parent's IP).
+was=$(sed -n "s/^listen_addresses = 'localhost,\(.*\)'$/\1/p" "$dir/conf.d/carrel.conf" 2>/dev/null || true)
 printf "listen_addresses = 'localhost,%s'\npassword_encryption = 'scram-sha-256'\n" "$ip" > "$dir/conf.d/carrel.conf"
-printf 'include_if_exists /etc/postgresql/carrel/hba.conf\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
+if ! grep -qxF 'include_if_exists /etc/postgresql/carrel/hba.conf' "$dir/pg_hba.conf"; then
+  printf 'include_if_exists /etc/postgresql/carrel/hba.conf\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
+fi
+branch=
+if [ -n "$was" ] && [ "$was" != "$ip" ]; then
+  # The parent's certificates, rules and client files are not the
+  # branch's, and the branch gets a password of its own.
+  branch=1
+  rm -f /etc/postgresql/carrel/hba.conf /etc/postgresql/carrel/server.crt /etc/postgresql/carrel/server.key /etc/postgresql/carrel/ca.pem "$dir/conf.d/carrel-tls.conf"
+  rm -rf /home/user/.postgresql/carrel /home/user/database-*.env
+fi
 systemctl restart postgresql
+pw=$(openssl rand -hex 24)
 if [ -z "$(runuser -u postgres -- psql -tAc "select 1 from pg_roles where rolname = '$name'")" ]; then
-  pw=$(openssl rand -hex 24)
   runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 -c "create role $name login password '$pw'"
   runuser -u postgres -- createdb -O "$name" "$name"
-  umask 077
-  printf 'DATABASE_URL=postgresql://%s:%s@%s:5432/%s\n' "$name" "$pw" "$ip" "$name" > ` + databaseCredentials + `
-  chown user:user ` + databaseCredentials + `
+elif [ -n "$branch" ]; then
+  runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 -c "alter role $name password '$pw'"
+else
+  exit 0
 fi
+umask 077
+printf 'DATABASE_URL=postgresql://%s:%s@%s:5432/%s\n' "$name" "$pw" "$ip" "$name" > ` + databaseCredentials + `
+chown user:user ` + databaseCredentials + `
 `
 
+// databaseBranch resolves database.branch_of (#644): the parent database
+// machine whose disk the new machine copies. The branch is the parent's
+// database under its own identity: same name, at least the parent's disk,
+// on the parent's node, where the copy is made.
+func (e *Execution) databaseBranch(t, a D) D {
+	db := obj(a["database"])
+	if db["branch_of"] == nil {
+		return nil
+	}
+	parent := e.Machine(t, db["branch_of"])
+	pdb := obj(parent["database"])
+	if pdb["certificates"] != true || parent["kind"] != "vm" {
+		fail("invalid", "database.branch_of must name a database machine made with machine_create database", D{"recovery": "revise_request", "machine": parent["name"]})
+	}
+	if parent["state"] != "ready" {
+		fail("conflict", "The parent database is not ready; branch it once it is", D{"recovery": "retry_later", "machine": parent["name"], "state": parent["state"]})
+	}
+	if name, ok := db["name"].(string); ok && name != str(pdb["name"]) {
+		fail("invalid", "A branch keeps its parent's database name; leave database.name unset", D{"recovery": "revise_request"})
+	}
+	if a["kind"] != nil && a["kind"] != "vm" || a["image"] != nil && a["image"] != parent["image"] {
+		fail("invalid", "A branch is a copy of its parent; leave kind and image unset", D{"recovery": "revise_request"})
+	}
+	return parent
+}
+
+// provisionMarker is the description the node agent gives a machine it
+// makes (provision_marker in scripts/node-agent.py).
+func provisionMarker(m D) string {
+	token := str(m["name"])
+	if m["readiness_token"] != nil {
+		token = str(m["readiness_token"])
+	}
+	sum := sha256.Sum256([]byte(token))
+	return "carrel-provision-" + hex.EncodeToString(sum[:])
+}
+
 // withDatabase adds what a database machine installs at first boot, from
-// machine_create's database argument.
-func withDatabase(m, a D) D {
+// machine_create's database argument. A branch's first boot runs the same
+// setup on its parent's disk, which then takes its own identity.
+func withDatabase(m, a D, parent D) D {
 	db := obj(a["database"])
 	if a["database"] == nil {
 		return m
 	}
 	name := textAt(db, "name", "app")
+	if parent != nil {
+		name = str(obj(parent["database"])["name"])
+		m["image"] = parent["image"]
+		m["disk_gb"] = max(integer(m["disk_gb"]), integer(parent["disk_gb"]))
+		// marker is the parent's provisioning marker, its Proxmox description:
+		// the node copies the VMID only while it is still this machine.
+		m["branch_of"] = D{"vmid": parent["vmid"], "allocation_id": parent["allocation_id"], "node": parent["node"], "name": parent["name"], "marker": provisionMarker(parent)}
+	}
 	if !databaseNameOK(name) {
 		fail("invalid", "database.name must match ^[a-z][a-z0-9_]{0,31}$, not start with pg_ and not be a reserved name such as all, public or postgres", D{"recovery": "revise_request"})
 	}
@@ -79,6 +144,9 @@ func withDatabase(m, a D) D {
 	// certificates: first boot includes the certificate rules (#644); an
 	// older database does not, so database_access refuses it.
 	m["database"] = D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials, "certificates": true}
+	if parent != nil {
+		obj(m["database"])["branch_of"] = parent["name"]
+	}
 	return m
 }
 
