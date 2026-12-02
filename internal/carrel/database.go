@@ -458,8 +458,13 @@ func (e *Execution) PerformBranchCopy() {
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
 		m = current()
-		delete(m, "branch_copy")
+		// The mark stays until create has configured the copy: a restart
+		// or a retry after a failed create comes back here, not to a
+		// record that looks provisioned.
+		m["branch_copy"] = "copied"
 		e.Provision(m, false)
+		delete(m, "branch_copy")
+		e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
 		// Jobs on the branch wait for its readiness, as for any new machine.
 		e.Op["phase"] = "waiting_for_guest"
 		e.P.Operations.Save(e.Op)

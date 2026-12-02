@@ -93,6 +93,10 @@ func (e *Execution) machineBusy(n int, m D) bool {
 		if id := obj(o["machine_target"])["vmid"]; id != nil {
 			ids = append(ids, id)
 		}
+		// A database branch reads its parent's disk while it is copied.
+		if id := o["branch_parent"]; id != nil {
+			ids = append(ids, id)
+		}
 		for id := range obj(obj(o["deployment"])["bindings"]) {
 			ids = append(ids, id)
 		}

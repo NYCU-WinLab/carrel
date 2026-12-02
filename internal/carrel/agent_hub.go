@@ -134,8 +134,12 @@ var (
 // CallPrivate is Call for a private site's node, within those bounds.
 func (h *AgentHub) CallPrivate(ctx context.Context, request D, node, target string) (any, error) {
 	ceiling := privateCallCeiling
-	if request["op"] == "create" {
+	switch request["op"] {
+	case "create":
 		ceiling = privateCreateCeiling
+	case "branch_copy":
+		// A branch copy runs with the writer released (#1260).
+		ceiling = callTimeout(request, target)
 	}
 	return h.call(ctx, request, node, target, min(callTimeout(request, target), ceiling), privateClaimWithin)
 }

@@ -621,6 +621,7 @@ def test_migrate_unlinks_a_linked_clone_through_shared_storage_and_is_idempotent
 
 def test_delete_refuses_a_machine_that_moved_to_another_node(monkeypatch, tmp_path):
     module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
     nodes = tmp_path / "nodes"
     (nodes / "carrel02" / "qemu-server").mkdir(parents=True)
     (nodes / "carrel02" / "qemu-server" / "10100.conf").write_text("x")
@@ -632,8 +633,9 @@ def test_delete_refuses_a_machine_that_moved_to_another_node(monkeypatch, tmp_pa
     assert module.action({"machine": vm, "action": "delete", "confirm": "linked"}) == {"state": "absent"}
 
 
-def test_delete_removes_the_vendor_data_of_an_imported_vm(monkeypatch):
+def test_delete_removes_the_vendor_data_of_an_imported_vm(monkeypatch, tmp_path):
     module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
     vm = dict(MACHINE, vmid=10100, kind="vm", name="linked")
     monkeypatch.setattr(module, "owned", lambda m, **kw: {})
     monkeypatch.setattr(module, "run", lambda *a, **k: "status: stopped")
@@ -3243,7 +3245,7 @@ def test_a_retried_branch_prunes_what_the_copy_brought(monkeypatch, tmp_path):
     ]
 
 
-@pytest.mark.parametrize("state", ["fresh", "copied", "foreign", "locked"])
+@pytest.mark.parametrize("state", ["fresh", "copied", "unfinished", "foreign", "locked"])
 def test_a_branch_copy_runs_alone_and_is_idempotent(monkeypatch, tmp_path, state):
     machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
     module = load("node-agent.py")
@@ -3273,11 +3275,15 @@ def test_a_branch_copy_runs_alone_and_is_idempotent(monkeypatch, tmp_path, state
     copy = {"description": "carrel-provision-other" if state == "foreign" else marker + "\n"}
     if state == "locked":
         copy["lock"] = "clone"
+    if state != "fresh":
+        (tmp_path / "create-10100.json").write_text(
+            json.dumps({"marker": marker, "copied": state != "unfinished"})
+        )
     monkeypatch.setattr(module, "pve_get", lambda path, *a: parent if "/10101/" in path else copy)
     monkeypatch.setattr(module, "ensure_pool", lambda: None)
     calls = []
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
-    if state in ("foreign", "locked"):
+    if state in ("unfinished", "foreign", "locked"):
         with pytest.raises(ValueError):
             module.branch_copy(machine)
         assert not calls
@@ -3289,4 +3295,21 @@ def test_a_branch_copy_runs_alone_and_is_idempotent(monkeypatch, tmp_path, state
         return
     assert clones[0][2] == 10101 and clones[0][clones[0].index("--description") + 1] == marker
     manifest = json.loads((tmp_path / "create-10100.json").read_text())
-    assert manifest["marker"] == marker and manifest["complete"] is False
+    assert manifest["marker"] == marker and manifest["complete"] is False and manifest["copied"] is True
+    # Until create configures it, the copy neither boots with the node nor
+    # passes as the tenant's machine.
+    assert ("qm", "set", 10100, "--onboot", "0", "--delete", "tags") in calls
+
+
+def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
+    import fcntl
+
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    with (tmp_path / "vm-10100.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="busy"):
+            module.action({"machine": MACHINE, "action": "delete", "confirm": MACHINE["name"]})
+    assert not calls

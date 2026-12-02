@@ -313,9 +313,18 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			return D{"site": at.Name, "machine": planned, "quota_after": after, "admission": admission, "requirements": planned["requirements"], "units": Units, "connection": D{"available_after": "create", "public_ssh": m["public_ssh"] != false}}
 		}
 		var grant portGrant
+		branch := len(obj(m["branch_of"])) > 0 && e.Op != nil
+		if branch {
+			// The disk copy runs in PerformBranchCopy, with the writer
+			// released (#1260): the record and its quota are taken now.
+			m["branch_copy"] = "pending"
+		}
 		e.Transaction(func(tx *Execution) {
 			m, grant = tx.AllocateMachine(t, m)
 			if e.Op != nil {
+				if branch {
+					e.Op["branch_parent"] = obj(m["branch_of"])["vmid"]
+				}
 				e.Op["reserved"] = true
 				e.Op["resource_changes"] = true
 				e.Op["phase"] = "provisioning"
@@ -323,13 +332,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			}
 		})
 		e.P.invalidateInventory()
-		if len(obj(m["branch_of"])) > 0 && e.Op != nil {
-			// The disk copy runs in PerformBranchCopy, with the writer
-			// released (#1260): the record and its quota are taken now.
-			m["branch_copy"] = "pending"
-			e.Put("machines", m["vmid"], n, m)
-			e.Op["branch_parent"] = obj(m["branch_of"])["vmid"]
-			e.P.Operations.Save(e.Op)
+		if branch {
 			return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
 		}
 		e.Provision(m, false)

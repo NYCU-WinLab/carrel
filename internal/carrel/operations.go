@@ -648,6 +648,9 @@ func (e *Execution) CheckBusy(t D) {
 	}
 	// A database branch copies its parent's disk: it waits for the parent's
 	// moves, restores and freezes like a job on the parent.
+	if parent := e.Op["branch_parent"]; parent != nil {
+		targets[integer(parent)] = true
+	}
 	if parent := obj(obj(e.Op["args"])["database"])["branch_of"]; parent != nil && e.Op["tool"] == "machine_create" {
 		if m := find(e.S.Objects("machines", integer(t["n"])), func(m D) bool { return m["name"] == parent || str(m["vmid"]) == str(parent) }); m != nil {
 			targets[integer(m["vmid"])] = true
