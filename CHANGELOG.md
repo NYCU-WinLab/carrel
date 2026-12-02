@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.27.0](https://github.com/NYCU-WinLab/carrel/compare/v0.26.0...v0.27.0) (2026-12-02)
+
+
+### Features
+
+* **alumni:** suspend a tenant after its grace, and check project tenants ([#1228](https://github.com/NYCU-WinLab/carrel/issues/1228)) ([f318bd4](https://github.com/NYCU-WinLab/carrel/commit/f318bd42f9d33f26e3ffdae7586f7f21cdb1bce6))
+* **import:** grant the guest's names and ports in the same machine_import ([#1225](https://github.com/NYCU-WinLab/carrel/issues/1225)) ([62d57f2](https://github.com/NYCU-WinLab/carrel/commit/62d57f2f20ecf591ae4cf5799291aff111b7ffe3))
+* **infra:** let the control plane reach import sources on private addresses ([#1226](https://github.com/NYCU-WinLab/carrel/issues/1226)) ([afc017e](https://github.com/NYCU-WinLab/carrel/commit/afc017eb27156b773b91470c00f58f8f0334c7ef))
+* **origin:** serve a placed origin pair on a site with no DNS provider ([#1230](https://github.com/NYCU-WinLab/carrel/issues/1230)) ([526589a](https://github.com/NYCU-WinLab/carrel/commit/526589abe882385c3610b92b6c87f503a48d232f))
+
+
+### Bug fixes
+
+* **access:** name the tenant, machine, actor and key count in the reset notice ([#1223](https://github.com/NYCU-WinLab/carrel/issues/1223)) ([db7ebb8](https://github.com/NYCU-WinLab/carrel/commit/db7ebb88119cc1263b54d017ed6da37be6985e04)), closes [#821](https://github.com/NYCU-WinLab/carrel/issues/821)
+* **backup:** keep the private site CA and telemetry token, and write the restore steps ([#1235](https://github.com/NYCU-WinLab/carrel/issues/1235)) ([56799d5](https://github.com/NYCU-WinLab/carrel/commit/56799d53cd02875f420ce6922d71a534558f983e))
+* **backup:** name the backup host in the site file ([#1234](https://github.com/NYCU-WinLab/carrel/issues/1234)) ([67f1333](https://github.com/NYCU-WinLab/carrel/commit/67f13337b57899f7e2a9b228d9c654667e29d0a3))
+* **netbox:** keep an echoed token out of NetBox error text ([#1241](https://github.com/NYCU-WinLab/carrel/issues/1241)) ([f13f78f](https://github.com/NYCU-WinLab/carrel/commit/f13f78f661c41c1424f1766861563229177fe29e))
+* **sites:** check numeric strings only under the keys num reads ([#1221](https://github.com/NYCU-WinLab/carrel/issues/1221)) ([4642631](https://github.com/NYCU-WinLab/carrel/commit/4642631dcc85ba2edb45009bdb3623bf31844661))
+
 ## [0.26.0](https://github.com/NYCU-WinLab/carrel/compare/v0.25.0...v0.26.0) (2026-12-01)
 
 
