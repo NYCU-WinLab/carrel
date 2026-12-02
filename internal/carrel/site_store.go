@@ -245,6 +245,14 @@ func boolOrder(a, b bool) int {
 // no plugin, backup or quota sweep and no agent route until a caller that
 // is scoped to its owner asks for it (PLAN 8.4, #1090).
 func (p *Platform) privateSites(states ...string) []site {
+	// A restore holds every private site (#1237): the archive may show one
+	// active that was revoked after it, so none gets a peer, a route, an
+	// agent sign-in or a certificate until an admin lifts the hold. A caller
+	// that also asks for other states (site_revoke, site listings) still
+	// sees them.
+	if len(states) == 1 && states[0] == siteActive && p.privateSitesHeld.Load() {
+		return []site{}
+	}
 	out := []site{}
 	for _, s := range p.storedSites() {
 		if s.Kind == siteKindPrivate && slices.Contains(states, s.State) {
@@ -252,4 +260,27 @@ func (p *Platform) privateSites(states ...string) []site {
 		}
 	}
 	return out
+}
+
+// restoreHoldKind is the site row a restore from the nightly archive leaves
+// (install-control.py) and reconcile_run with restore_done removes (#1237).
+const restoreHoldKind, restoreHoldID = "restore", "private_sites_hold"
+
+// loadRestoreHold reads the hold at startup.
+func (p *Platform) loadRestoreHold() {
+	held := p.Store.SiteGet(restoreHoldKind, restoreHoldID) != nil
+	p.privateSitesHeld.Store(held)
+	if held {
+		slog.Warn("private_sites_held", "reason", "restored from the nightly archive; reapply later revocations, then reconcile_run with restore_done")
+	}
+}
+
+// releaseRestoreHold lifts the hold.
+func (p *Platform) releaseRestoreHold() bool {
+	if !p.privateSitesHeld.Load() && p.Store.SiteGet(restoreHoldKind, restoreHoldID) == nil {
+		return false
+	}
+	p.Store.SiteRemove(restoreHoldKind, restoreHoldID)
+	p.privateSitesHeld.Store(false)
+	return true
 }

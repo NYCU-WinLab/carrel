@@ -106,3 +106,27 @@ func TestDeleteMachineKeptOnRevokedSite(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// A control plane restored from the nightly archive holds every private site
+// until an admin lifts it (#1237): the archive may show one active that was
+// revoked after it.
+func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
+	e, st, _, _ := privateStateFixture(t)
+	e.P.Backend = &recordingBackend{}
+	e.P.recordSiteKey("s1-pve1", keyA)
+	e.S.SitePut(restoreHoldKind, restoreHoldID, D{"at": now()})
+	e.P.loadRestoreHold()
+	if len(e.P.privateSites(siteActive)) != 0 || len(e.sitePeers()) != 0 || len(e.P.routedNodes()) != len(e.P.nodeConfigs()) {
+		t.Fatal("a held site still has a peer or a route")
+	}
+	// site_revoke still finds it.
+	if len(e.P.privateSites(sitePending, siteActive, siteRevoked)) != 1 {
+		t.Fatal("a held site is hidden from site_revoke")
+	}
+	if !e.P.releaseRestoreHold() || e.P.releaseRestoreHold() || e.S.SiteGet(restoreHoldKind, restoreHoldID) != nil {
+		t.Fatal("the hold did not lift once")
+	}
+	if len(e.P.privateSites(siteActive)) != 1 || len(e.sitePeers()) != 1 || st.State != siteActive {
+		t.Fatal("the released site has no peer")
+	}
+}

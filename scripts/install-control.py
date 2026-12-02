@@ -183,6 +183,18 @@ def cancel_restored(db):
     return cancelled
 
 
+def hold_private_sites(db):
+    """Hold every private site until an admin lifts it (#1237).
+
+    The archive may show a site active that was revoked after it. The
+    service then gives no private site a peer, a route, an agent sign-in or
+    a certificate until reconcile_run runs with restore_done.
+    """
+    db.execute("INSERT OR REPLACE INTO site VALUES('restore', 'private_sites_hold', ?)",
+               (json.dumps({"at": time.time()}),))
+    db.commit()
+
+
 def ct_preflight():
     import sqlite3
 
@@ -193,6 +205,7 @@ def ct_preflight():
     if RESTORING.exists():
         rw = sqlite3.connect(DATABASE)
         cancelled = cancel_restored(rw)
+        hold_private_sites(rw)
         rw.close()
         # Written as root: the service, which runs as carrel, must still own its files.
         for suffix in ("", "-wal", "-shm"):

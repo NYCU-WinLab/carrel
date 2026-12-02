@@ -157,6 +157,19 @@ func TestPrivateSiteCertificate(t *testing.T) {
 		t.Fatalf("expired: %d", c)
 	}
 
+	// Held by a restore (#1237): no sign-in and no new certificate, until released.
+	p.privateSitesHeld.Store(true)
+	if c := claimAs(pairing, node, leaf); c != 403 {
+		t.Fatalf("held sign-in: %d", c)
+	}
+	if code, _ := fetchCert(t, client, srv.URL, token, key); code != 403 {
+		t.Fatalf("held fetch: %d", code)
+	}
+	p.privateSitesHeld.Store(false)
+	if c := claimAs(pairing, node, leaf); c != 200 {
+		t.Fatalf("released sign-in: %d", c)
+	}
+
 	// Revoked: no sign-in and no new certificate.
 	must(p.Store.PairedSiteState(id, siteRevoked))
 	if c := claimAs(pairing, node, leaf); c != 403 {

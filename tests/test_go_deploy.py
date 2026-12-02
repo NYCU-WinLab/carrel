@@ -541,6 +541,9 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     db.execute("CREATE TABLE objects(kind TEXT, id TEXT, tenant INTEGER, data TEXT)")
     db.execute("CREATE TABLE oauth(kind TEXT, id TEXT, data TEXT, expires INTEGER)")
     db.execute(
+        "CREATE TABLE site(kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind, id))"
+    )
+    db.execute(
         "INSERT INTO objects VALUES('operations','a',1,?)", (json.dumps({"id": "a", "state": "succeeded"}),)
     )
     db.commit()
@@ -597,6 +600,11 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     state = {i: json.loads(v) for i, v in db.execute("SELECT id, data FROM objects WHERE kind='operations'")}
     assert state["c"]["state"] == "failed" and state["c"]["phase"] == "cancelled"
     assert state["b"]["state"] == "running" and state["e"]["state"] == "waiting"
+    # Every private site waits for reconcile_run with restore_done (#1237).
+    assert (
+        db.execute("SELECT count(*) FROM site WHERE kind='restore' AND id='private_sites_hold'").fetchone()[0]
+        == 1
+    )
 
 
 def test_a_binary_of_another_version_stops_the_install(monkeypatch, tmp_path):

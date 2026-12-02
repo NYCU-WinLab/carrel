@@ -334,6 +334,7 @@ func (p *Platform) Start() {
 			}
 		}
 	}()
+	p.loadRestoreHold()
 	p.wg.Add(1)
 	go p.Operations.Loop()
 	p.Operations.Recover()

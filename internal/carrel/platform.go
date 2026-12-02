@@ -47,6 +47,9 @@ func validateKeys(keys any) {
 }
 
 type Platform struct {
+	// privateSitesHeld is set while a restored control plane waits for an
+	// admin to reapply revocations made after its archive (#1237).
+	privateSitesHeld atomic.Bool
 	// refusedSites are the stored site ids already logged as refused
 	// (storedSites), so a bad row is logged once, not on every lookup.
 	refusedSites sync.Map

@@ -134,9 +134,15 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 			return D{"dry_run": true, "result": counts}
 		}
+		released := boolean(a["restore_done"]) && e.P.releaseRestoreHold()
 		r := e.Reconcile()
 		e.RefreshStorage()
 		out := D{"dry_run": false, "result": r, "cloud_init_collected": e.CollectCloudInit(), "disk_volumes_collected": e.CollectDiskVolumes()}
+		if released {
+			out["private_sites_released"] = true
+		} else if e.P.privateSitesHeld.Load() {
+			out["private_sites_held"] = true
+		}
 		if gone := e.SweepDeletedMachines(); len(gone) > 0 {
 			out["deleted_records_removed"] = gone
 		}
