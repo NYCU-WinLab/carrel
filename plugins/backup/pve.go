@@ -105,11 +105,11 @@ func (p *pve) version(ctx context.Context) error {
 
 // needed are the privileges the token must hold, by the path they are held
 // on. VM.Backup and Datastore.AllocateSpace write a backup; Datastore.Allocate
-// removes one; VM.Allocate and VM.Config.* restore over the guest; SDN.Use
+// removes one; VM.Backup restores over the guest with force; SDN.Use
 // lets a restore keep the guest's NICs on their networks.
 func needed(storage, guestStorage, node string) map[string][]string {
 	need := map[string][]string{
-		"/vms":                {"VM.Audit", "VM.Backup", "VM.Allocate", "VM.Config.Options"},
+		"/vms":                {"VM.Audit", "VM.Backup"},
 		"/storage/" + storage: {"Datastore.Audit", "Datastore.AllocateSpace", "Datastore.Allocate"},
 		"/nodes/" + node:      {"Sys.Audit"},
 	}
@@ -433,4 +433,26 @@ func parseConfig(text string) map[string]string {
 		}
 	}
 	return out
+}
+
+// snapshotCount is how many snapshots the guest has, not counting PVE's
+// "current".
+func (p *pve) snapshotCount(ctx context.Context, kind string, vmid int) (int, error) {
+	data, err := p.do(ctx, http.MethodGet, p.guest(kind, vmid)+"/snapshot", nil)
+	if err != nil {
+		return 0, err
+	}
+	var list []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, s := range list {
+		if s.Name != "current" {
+			n++
+		}
+	}
+	return n, nil
 }

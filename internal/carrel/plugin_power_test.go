@@ -125,20 +125,20 @@ func TestAStoppingPluginOperationStopsAndRestores(t *testing.T) {
 	if op["state"] != "succeeded" || result["power_state"] != "running" || result["power_state_restored"] != true || obj(result["machine"])["state"] != "ready" {
 		t.Fatalf("rewind: %s", encoded(r))
 	}
-	if want := []string{"status", "shutdown", "plugin:stopped", "start"}; !equal(g.seen(), want) {
+	if want := []string{"status", "shutdown", "plugin:stopped", "firewall", "start"}; !equal(g.seen(), want) {
 		t.Fatalf("calls %v, want %v", g.seen(), want)
 	}
 	if start := f.starts[0]; start["operation_spec"] == "" || obj(start["machine"])["configuration"] == nil {
 		t.Fatalf("the plugin got %v", start)
 	}
 
-	// A guest that was stopped stays stopped.
+	// A guest that was stopped stays stopped, its firewall file written.
 	p2, _, g2 := withRewindPlugin(t, "stopped")
 	r = member(p2, "disks_rewind", D{"machine": "web", "wait_seconds": 10})
 	if obj(r["operation"])["state"] != "succeeded" || obj(obj(r["operation"])["result"])["power_state"] != "stopped" {
 		t.Fatalf("stopped: %s", encoded(r))
 	}
-	if want := []string{"status", "plugin:stopped"}; !equal(g2.seen(), want) {
+	if want := []string{"status", "plugin:stopped", "firewall"}; !equal(g2.seen(), want) {
 		t.Fatalf("calls %v, want %v", g2.seen(), want)
 	}
 
@@ -167,7 +167,7 @@ func TestAStoppedGuestComesBackOnlyOnceTheRunEnded(t *testing.T) {
 	first := str(obj(r["operation"])["id"])
 	p.Operations.Retry(p.Store.TenantN(1), first, person("alice", false))
 	awaitState(t, p, first, "succeeded")
-	if want := []string{"status", "shutdown", "plugin:stopped", "start", "status", "shutdown", "plugin:stopped", "start"}; !equal(g.seen(), want) {
+	if want := []string{"status", "shutdown", "plugin:stopped", "firewall", "start", "status", "shutdown", "plugin:stopped", "firewall", "start"}; !equal(g.seen(), want) {
 		t.Fatalf("calls %v, want %v", g.seen(), want)
 	}
 
@@ -283,7 +283,7 @@ func TestARetryAfterAnIgnoredShutdownStopsAgain(t *testing.T) {
 	power := g.power
 	g.mu.Unlock()
 	calls := g.seen()
-	if power != "running" || obj(op["result"])["power_state"] != "running" || calls[len(calls)-3] != "shutdown" || calls[len(calls)-2] != "plugin:stopped" {
+	if power != "running" || obj(op["result"])["power_state"] != "running" || calls[len(calls)-4] != "shutdown" || calls[len(calls)-3] != "plugin:stopped" || calls[len(calls)-2] != "firewall" {
 		t.Fatalf("power %s, calls %v, result %s", power, calls, encoded(op["result"]))
 	}
 }

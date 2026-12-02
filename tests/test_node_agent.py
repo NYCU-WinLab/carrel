@@ -3144,3 +3144,12 @@ def test_site_peers_refuse_overlapping_and_repeated_keys():
     one = {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24"}
     with pytest.raises(ValueError):
         module.site_peers({"site_peers": [one, {**one, "site": 6, "prefix": "10.6.1.0/24"}]})
+
+
+def test_the_firewall_action_writes_the_current_firewall_file(monkeypatch):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    written = []
+    monkeypatch.setattr(module, "first_firewall", lambda m: written.append(m["vmid"]))
+    assert module.action({"machine": MACHINE, "action": "firewall"}) == {"state": "done"}
+    assert written == [MACHINE["vmid"]]

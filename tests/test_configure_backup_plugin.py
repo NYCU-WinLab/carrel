@@ -105,7 +105,7 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
     assert out["backup_token"] == "created" and out["node"] == "pve"
     assert "secret" not in json.dumps(out)
     assert state["roles"] == {
-        "CarrelBackupVM": "VM.Audit VM.Backup VM.Allocate VM.Config.Options",
+        "CarrelBackupVM": "VM.Audit VM.Backup",
         "CarrelBackupBackup": "Datastore.Audit Datastore.AllocateSpace Datastore.Allocate",
         "CarrelBackupGuest": "Datastore.AllocateSpace",
         "CarrelBackupNode": "Sys.Audit",

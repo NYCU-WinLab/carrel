@@ -30,7 +30,11 @@ func (e *Execution) ScheduleBackups(now time.Time) []string {
 	busy := map[string]bool{}
 	for _, op := range e.S.ActiveOperations() {
 		if op["tool"] == "backup_run" {
+			// A retry names the machine by VMID, a first run by name.
 			busy[str(op["tenant_n"])+"/"+str(obj(op["args"])["machine"])] = true
+			if target := obj(op["machine_target"]); target["vmid"] != nil {
+				busy[str(op["tenant_n"])+"/"+str(target["vmid"])] = true
+			}
 		}
 	}
 	for _, t := range e.S.Tenants() {
@@ -48,7 +52,7 @@ func (e *Execution) ScheduleBackups(now time.Time) []string {
 			}
 			name := str(m["name"])
 			key := strconv.Itoa(n) + "/" + strconv.Itoa(o.VMID)
-			if busy[str(n)+"/"+name] {
+			if busy[str(n)+"/"+name] || busy[key] {
 				continue
 			}
 			if last := e.S.SiteGet(backupLastKind, key); last != nil && now.Sub(time.Unix(int64(num(last["queued_at"])), 0)) < backupInterval {

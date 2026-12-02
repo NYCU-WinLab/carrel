@@ -4102,6 +4102,10 @@ def action(req):
         run(cmd, op, vmid, name, timeout=600)
         if op == "rollback":
             return {"state": "running" if "running" in run(cmd, "status", vmid) else "stopped"}
+    elif op == "firewall":
+        # After a plugin brought the guest back to an earlier state: a
+        # restore may have written the firewall file it had then (#572).
+        first_firewall(m)
     elif op == "media":
         return set_media(m, cfg, req)
     elif op in ["nic_attach", "nic_detach"]:

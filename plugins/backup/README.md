@@ -10,7 +10,7 @@ machine keeps running, then keeps the machine's newest 7 backups. A backup that 
 Backup Server's verification counts for nothing and is removed. `backup_restore` restores one
 over the stopped machine, refused when the machine's CPU, memory, disks or NICs changed since
 that backup. `backup_disable` removes every backup of the machine. A machine with a schedule
-cannot be deleted or frozen.
+cannot be deleted, frozen, moved or given a larger disk, and a restore is refused while the machine has snapshots.
 
 Every backup carries the note `carrel-backup <site> <allocation id> <run key>`. The allocation id
 is carrel's id of the machine, so a VMID used again later never shows the first machine's backups.
@@ -37,7 +37,7 @@ The environment holds:
 | `CARREL_GUEST_STORAGE` | the guest storage a restore puts the disks on |
 | `CARREL_SITE` | the site file's `site` |
 
-The token needs `VM.Audit`, `VM.Backup`, `VM.Allocate` and `VM.Config.Options` on `/vms`;
+The token needs `VM.Audit` and `VM.Backup` on `/vms`;
 `Datastore.Audit`, `Datastore.AllocateSpace` and `Datastore.Allocate` on the backup storage;
 `Datastore.AllocateSpace` on the guest storage; `Sys.Audit` on the node; and `SDN.Use` on
 `/sdn/zones/tenants` and `/sdn/zones/private`.

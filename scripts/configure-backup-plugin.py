@@ -3,8 +3,8 @@
 Run as root on every node that runs the plugin. The token holds what the
 plugin checks for in its Probe (plugins/backup/pve.go), and nothing else:
 
-- on /vms: VM.Audit, VM.Backup, VM.Allocate and VM.Config.Options, to back a
-  machine up and restore a backup over it;
+- on /vms: VM.Audit and VM.Backup, to back a machine up and restore a backup
+  over it, which PVE allows with VM.Backup alone when the restore is forced;
 - on the backup storage: Datastore.Audit, Datastore.AllocateSpace and
   Datastore.Allocate, to write, read and remove backups, and to read the
   storage's configuration;
@@ -60,7 +60,7 @@ TOKEN = "carrel-backup"
 TOKEN_ID = "root@pam!" + TOKEN
 # One role per path: each path needs a different set of privileges.
 ROLES = {
-    "CarrelBackupVM": "VM.Audit VM.Backup VM.Allocate VM.Config.Options",
+    "CarrelBackupVM": "VM.Audit VM.Backup",
     "CarrelBackupBackup": "Datastore.Audit Datastore.AllocateSpace Datastore.Allocate",
     "CarrelBackupGuest": "Datastore.AllocateSpace",
     "CarrelBackupNode": "Sys.Audit",

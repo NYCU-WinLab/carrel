@@ -989,7 +989,8 @@ newest 7 kept, and a restore over the machine (#572). See
   backup by hand while its machine has a schedule; `backup_disable` removes them all.
 - The plugin does not wait for a Proxmox Backup Server's verification. A backup that failed it is
   removed at the next run, and the 7 newest of the others stay.
-- A machine with a schedule cannot be deleted or frozen until its owner runs `backup_disable`.
+- A machine with a schedule cannot be deleted, frozen, moved or given a larger disk until its owner
+  runs `backup_disable`. A restore is refused while the machine has snapshots.
 
 #### The freeze plugin
 

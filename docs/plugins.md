@@ -62,7 +62,9 @@ Each `OperationType` becomes a tool. Its fields decide how carrel treats it:
   first and starts it again after. The plugin must refuse a start whose `machine` does not say
   `power_state` stopped.
 - `rewinds`: the operation may bring the disk back to an earlier state. It must also be
-  `stopped`.
+  `stopped`. On a kind with `disk`, carrel refuses it when the machine's resources or NICs
+  changed since the object; on another kind, the plugin compares them itself. Before the
+  guest runs again, carrel writes its current firewall file and SSH principals.
 - `confirm`: the schema takes a string `confirm` that repeats the object's name. carrel checks
   it before anything changes.
 

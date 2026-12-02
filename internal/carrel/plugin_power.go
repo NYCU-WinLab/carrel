@@ -131,6 +131,17 @@ func (e *Execution) restorePluginPower() {
 		e.P.Operations.Save(e.Op)
 		e.P.writer.Unlock()
 	}
+	if boolean(plug["rewinds"]) && !boolean(pw["firewall"]) {
+		// A restore can bring back the guest's firewall file as it was;
+		// carrel writes the current one before the guest runs again (#572).
+		if m := e.S.Get("machines", str(obj(e.Op["machine_target"])["vmid"])); m != nil {
+			e.Call(D{"op": "action", "machine": m, "action": "firewall"})
+		}
+		e.P.writer.Lock()
+		pw["firewall"] = true
+		e.P.Operations.Save(e.Op)
+		e.P.writer.Unlock()
+	}
 	if !boolean(pw["running"]) || !boolean(pw["stopping"]) {
 		finish()
 		return

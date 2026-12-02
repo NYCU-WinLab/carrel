@@ -3,6 +3,7 @@ package carrel
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,5 +132,28 @@ func TestTheScheduleQueuesADailyRun(t *testing.T) {
 	}
 	if q := e.ScheduleBackups(now.Add(25 * time.Hour)); len(q) != 1 {
 		t.Fatalf("a day later: %v", q)
+	}
+}
+
+// A schedule's charge is per disk_gb at enable: growing the disk is refused
+// until backup_disable, so the charge cannot fall behind (#572).
+func TestAScheduleHoldsAGrowingDisk(t *testing.T) {
+	p, b := fixture(t)
+	f := withPlugin(t, p, b)
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" {
+			return baseInventory(), nil
+		}
+		return f.call(r, target)
+	}
+	reportPlugins(p, []PluginInfo{backupPluginInfo()})
+	runQueue(p)
+	seedMachine(p, "web", 10100)
+	if r := member(p, "backup_enable", D{"machine": "web", "schedule": "daily", "wait_seconds": 5}); r["ok"] != true {
+		t.Fatalf("enable: %s", encoded(r))
+	}
+	r := member(p, "machine_resize", D{"machine": "web", "disk_gb": 100, "dry_run": true})
+	if r["ok"] == true || !strings.Contains(string(encoded(r)), "growing its disk") {
+		t.Fatalf("resize: %s", encoded(r))
 	}
 }

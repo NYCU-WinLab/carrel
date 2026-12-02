@@ -95,13 +95,13 @@ func Describe() *pluginpb.DescribeResponse {
 	}
 	return &pluginpb.DescribeResponse{Name: "backup", Version: Version, Contract: 1,
 		Quota: []*pluginpb.QuotaDimension{{Name: "backups_gb", DefaultLimit: 200, Unit: "GiB"}},
-		Objects: []*pluginpb.ObjectKind{{Name: "schedule", Holds: []string{"freeze", "delete"},
+		Objects: []*pluginpb.ObjectKind{{Name: "schedule", Holds: []string{"freeze", "delete", "migrate", "resize"},
 			Charges: []*pluginpb.Charge{{Dimension: "backups_gb", Amount: Keep, Per: "disk_gb"}}}},
 		Operations: []*pluginpb.OperationType{
 			object(&pluginpb.OperationType{Name: "enable", DryRun: true,
 				Description: "Back up a machine every day to the site's backup storage and keep the newest 7. " +
 					"backups_gb counts 7 times the machine's disk_gb while the schedule exists. The machine keeps running during a backup. " +
-					"A machine with a schedule cannot be deleted or frozen: run backup_disable first.",
+					"A machine with a schedule cannot be deleted, frozen, moved or given a larger disk: run backup_disable first.",
 				ParamsSchema: params(scheduleSchema, "schedule")}, "create"),
 			object(&pluginpb.OperationType{Name: "disable", DryRun: true, Destructive: true, Idempotent: true,
 				Description:  "Stop the machine's backups and remove every backup it has. backups_gb is freed.",
@@ -110,7 +110,7 @@ func Describe() *pluginpb.DescribeResponse {
 				Description: "Back the machine up now, as the daily schedule does, then keep the newest 7 backups. " +
 					"The machine keeps running.",
 				ParamsSchema: params(scheduleSchema, "schedule")}, "use"),
-			object(&pluginpb.OperationType{Name: "restore", DryRun: true, Destructive: true, Stopped: true,
+			object(&pluginpb.OperationType{Name: "restore", DryRun: true, Destructive: true, Stopped: true, Rewinds: true,
 				Description: "Restore the machine's disks from one of its backups; later changes are lost. Confirm the backup's time. " +
 					"A running machine is shut down gracefully first and started again after. " +
 					"Refused when the machine's CPU, memory, disk or network changed since the backup.",
@@ -260,6 +260,16 @@ func (s *server) StartOperation(ctx context.Context, req *pluginpb.StartRequest)
 		if chosen == nil {
 			return nil, refuse(codes.FailedPrecondition, "the machine has no backup from %s; backup_list shows its backups", r.backup)
 		}
+		if chosen.Verification.State == "failed" {
+			return nil, refuse(codes.FailedPrecondition, "the backup %s failed verification; choose another", r.backup)
+		}
+		// A forced restore replaces the guest and drops its snapshots, which
+		// the snapshot plugin's records would still count.
+		if snaps, err := s.pve.snapshotCount(ctx, r.kind, r.vmid); err != nil {
+			return nil, refuse(codes.Unavailable, "list the machine's snapshots: %v", err)
+		} else if snaps > 0 {
+			return nil, refuse(codes.FailedPrecondition, "the machine has %d snapshots, which a restore would destroy; delete them first", snaps)
+		}
 		if problem, err := s.differs(ctx, r, chosen.Volid); err != nil {
 			return nil, refuse(codes.Unavailable, "compare the backup with the machine: %v", err)
 		} else if problem != "" {
@@ -408,7 +418,16 @@ func (s *server) start(ctx context.Context, r *run) (string, error) {
 	case "restore":
 		return s.pve.startRestore(ctx, r.Kind, r.VMID, r.Volid, s.guestStorage)
 	case "remove":
-		return s.pve.startRemoval(ctx, s.storage, &backup{Volid: r.Removing})
+		// The listed backup, so a protected one is unprotected first.
+		b := &backup{Volid: r.Removing}
+		if list, err := s.pve.backupsOf(ctx, s.storage, r.VMID, r.Prefix); err == nil {
+			for i := range list {
+				if list[i].Volid == r.Removing {
+					b = &list[i]
+				}
+			}
+		}
+		return s.pve.startRemoval(ctx, s.storage, b)
 	}
 	return "", fmt.Errorf("no task for phase %q", r.Phase)
 }
@@ -567,7 +586,8 @@ func (s *server) followTask(ctx context.Context, r *run) {
 // wait for a Proxmox Backup Server's verification, which a store without
 // verify-new never gives, and which would hold the machine for minutes each
 // day. A backup that failed verification counts for nothing: it is removed,
-// and the newest Keep of the others stay, the new one among them.
+// and the newest Keep of the others stay. The new one stays this run even if
+// it failed already; the next run removes it.
 func (s *server) verify(ctx context.Context, r *run) {
 	backups, err := s.pve.backupsOf(ctx, s.storage, r.VMID, r.Prefix)
 	if err != nil {
@@ -589,7 +609,7 @@ func (s *server) verify(ctx context.Context, r *run) {
 	r.Phase, r.Pending = "remove", nil
 	good := 0
 	for _, b := range backups {
-		if b.Verification.State != "failed" || b.Volid == mine.Volid {
+		if b.Verification.State != "failed" {
 			good++
 		}
 	}

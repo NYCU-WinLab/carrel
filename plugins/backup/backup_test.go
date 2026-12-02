@@ -37,6 +37,8 @@ type fakePVE struct {
 	// restored counts the restores done, by VMID.
 	restored map[int]int
 	sent     int
+	// snapshots are the guests' snapshot names, by VMID.
+	snapshots map[int][]string
 }
 
 type fakeBackup struct {
@@ -181,6 +183,14 @@ func (f *fakePVE) handler(w http.ResponseWriter, r *http.Request) {
 		var vmid int
 		fmt.Sscan(parts[3], &vmid)
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"status": f.power[vmid]}})
+	case len(parts) == 5 && parts[4] == "snapshot":
+		var vmid int
+		fmt.Sscan(parts[3], &vmid)
+		list := []map[string]any{{"name": "current"}}
+		for _, name := range f.snapshots[vmid] {
+			list = append(list, map[string]any{"name": name})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": list})
 	case len(parts) == 5 && parts[4] == "config":
 		var vmid int
 		fmt.Sscan(parts[3], &vmid)
@@ -326,6 +336,14 @@ func TestAFailedVerificationCountsForNothing(t *testing.T) {
 	if len(notes(f)) != Keep {
 		t.Fatalf("%v", notes(f))
 	}
+	// A new backup that failed already does not count among the 7: the
+	// oldest good one stays this run.
+	f.verify = "failed"
+	op, _ = start(t, s, "run", "bad-new", 10100, "running", nil)
+	finish(t, s, op)
+	if len(notes(f)) != Keep+1 || !strings.HasSuffix(notes(f)[0], " run-0") {
+		t.Fatalf("a failed new backup removed a good one: %v", notes(f))
+	}
 }
 
 // A start whose answer is lost is found again by its task, not sent twice.
@@ -388,6 +406,22 @@ func TestARestore(t *testing.T) {
 		t.Fatalf("resized: %v", err)
 	}
 	f.config[10100]["memory"] = 2048
+	// A forced restore would drop the machine's snapshots.
+	f.snapshots = map[int][]string{10100: {"before"}}
+	if _, err := start(t, s, "restore", "r4b", 10100, "stopped", params()); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "snapshots") {
+		t.Fatalf("snapshots: %v", err)
+	}
+	f.snapshots = nil
+	// A backup that failed verification is not restored.
+	for i := range f.backups {
+		f.backups[i].verify = "failed"
+	}
+	if _, err := start(t, s, "restore", "r4c", 10100, "stopped", params()); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "verification") {
+		t.Fatalf("failed verification: %v", err)
+	}
+	for i := range f.backups {
+		f.backups[i].verify = ""
+	}
 	op, err := start(t, s, "restore", "r5", 10100, "stopped", params())
 	if err != nil {
 		t.Fatal(err)
