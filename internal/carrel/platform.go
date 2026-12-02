@@ -653,7 +653,7 @@ func (e *Execution) AllocatePort(t D) int {
 	return 0
 }
 func (e *Execution) PublicMachine(m D, ports []portGrant) D {
-	safe := without(m, "ssh_keys", "runcmd", "user_data", "mac", "host", "tenant_n", "resize_from", "readiness_token", "report_base", "access_operation", "network_configured_at", "node", "disk_volume", "thaw_backup", "freeze_backup", "freeze_runs", "ca_grants", "ca_applied", "ca_sync", "ca_changed_at", "branch_of")
+	safe := without(m, "ssh_keys", "runcmd", "user_data", "mac", "host", "tenant_n", "resize_from", "readiness_token", "report_base", "access_operation", "network_configured_at", "node", "disk_volume", "thaw_backup", "freeze_backup", "freeze_runs", "ca_grants", "ca_applied", "ca_sync", "ca_changed_at", "branch_of", "branch_copy")
 	report := e.S.guestReport(m["vmid"])
 	if m["kind"] == "ct" && m["state"] == "ready" {
 		report.InitializationStatus, report.ApplicationStatus = "complete", "not_checked"

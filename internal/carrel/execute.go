@@ -279,7 +279,10 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 	case "machine_create":
 		// A resumed creation finds the allocation its operation already made.
 		if m := find(e.S.Objects("machines", n), func(m D) bool { return m["name"] == a["name"] && e.Op != nil && m["operation_id"] == e.Op["id"] }); m != nil {
-			e.Provision(m, false)
+			// A branch still to copy is provisioned by PerformBranchCopy.
+			if m["branch_copy"] == nil {
+				e.Provision(m, false)
+			}
 			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t, "")}
 		}
 		m := e.MachineSpec(t, a, dry)
@@ -320,6 +323,15 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			}
 		})
 		e.P.invalidateInventory()
+		if len(obj(m["branch_of"])) > 0 && e.Op != nil {
+			// The disk copy runs in PerformBranchCopy, with the writer
+			// released (#1260): the record and its quota are taken now.
+			m["branch_copy"] = "pending"
+			e.Put("machines", m["vmid"], n, m)
+			e.Op["branch_parent"] = obj(m["branch_of"])["vmid"]
+			e.P.Operations.Save(e.Op)
+			return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
+		}
 		e.Provision(m, false)
 		return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
 	case "machine_power", "machine_delete", "machine_resize", "machine_metrics":

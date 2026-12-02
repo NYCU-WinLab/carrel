@@ -3241,3 +3241,52 @@ def test_a_retried_branch_prunes_what_the_copy_brought(monkeypatch, tmp_path):
         "net1",
         "scsi1",
     ]
+
+
+@pytest.mark.parametrize("state", ["fresh", "copied", "foreign", "locked"])
+def test_a_branch_copy_runs_alone_and_is_idempotent(monkeypatch, tmp_path, state):
+    machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
+    module = load("node-agent.py")
+    (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "node.json")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    nodes = tmp_path / "nodes"
+    (nodes / module.NODE / "qemu-server").mkdir(parents=True)
+    (nodes / module.NODE / "qemu-server" / "10101.conf").write_text("")
+    conf = nodes / module.NODE / "qemu-server" / "10100.conf"
+    if state != "fresh":
+        conf.write_text("")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    real_path = module.Path
+    monkeypatch.setattr(
+        module,
+        "Path",
+        lambda p, *a: conf if str(p) == "/etc/pve/qemu-server/10100.conf" else real_path(p, *a),
+    )
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    marker = module.provision_marker(machine)
+    parent = {
+        "tags": f"carrel;tenant-{machine['tenant_n']}",
+        "description": "carrel-provision-parent",
+        "scsi0": "local-zfs:vm-10101-disk-0",
+    }
+    copy = {"description": "carrel-provision-other" if state == "foreign" else marker + "\n"}
+    if state == "locked":
+        copy["lock"] = "clone"
+    monkeypatch.setattr(module, "pve_get", lambda path, *a: parent if "/10101/" in path else copy)
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    if state in ("foreign", "locked"):
+        with pytest.raises(ValueError):
+            module.branch_copy(machine)
+        assert not calls
+        return
+    assert module.branch_copy(machine)["state"] == "copied"
+    clones = [c for c in calls if c[:2] == ("qm", "clone")]
+    if state == "copied":
+        assert not clones
+        return
+    assert clones[0][2] == 10101 and clones[0][clones[0].index("--description") + 1] == marker
+    manifest = json.loads((tmp_path / "create-10100.json").read_text())
+    assert manifest["marker"] == marker and manifest["complete"] is False
