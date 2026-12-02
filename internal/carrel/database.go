@@ -47,16 +47,24 @@ const databaseCredentials = "/home/user/database.env"
 const databaseSetup = `set -eu
 name="$1"
 dir=$(ls -d /etc/postgresql/*/main | sort -V | tail -n 1)
-ip=$(hostname -I | cut -d' ' -f1)
+# The primary address: the source of the default route, not the first of
+# hostname -I, which a docker bridge may come before.
+ip=$(ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+[ -n "$ip" ]
 # The address the database last listened on: another one means this is a
 # branch booting its parent's disk (a branch never keeps the parent's IP).
+# It is noted before carrel.conf changes, so a run that fails halfway
+# still finishes the branch next time.
 was=$(sed -n "s/^listen_addresses = 'localhost,\(.*\)'$/\1/p" "$dir/conf.d/carrel.conf" 2>/dev/null || true)
+if [ -n "$was" ] && [ "$was" != "$ip" ]; then
+  touch /etc/postgresql/carrel-branch
+fi
 printf "listen_addresses = 'localhost,%s'\npassword_encryption = 'scram-sha-256'\n" "$ip" > "$dir/conf.d/carrel.conf"
 if ! grep -qxF 'include_if_exists /etc/postgresql/carrel/hba.conf' "$dir/pg_hba.conf"; then
   printf 'include_if_exists /etc/postgresql/carrel/hba.conf\nhost all all 0.0.0.0/0 scram-sha-256\nhost all all ::/0 scram-sha-256\n' >> "$dir/pg_hba.conf"
 fi
 branch=
-if [ -n "$was" ] && [ "$was" != "$ip" ]; then
+if [ -e /etc/postgresql/carrel-branch ]; then
   # The parent's certificates, rules and client files are not the
   # branch's, and the branch gets a password of its own.
   branch=1
@@ -76,6 +84,7 @@ fi
 umask 077
 printf 'DATABASE_URL=postgresql://%s:%s@%s:5432/%s\n' "$name" "$pw" "$ip" "$name" > ` + databaseCredentials + `
 chown user:user ` + databaseCredentials + `
+rm -f /etc/postgresql/carrel-branch
 `
 
 // databaseBranch resolves database.branch_of (#644): the parent database
@@ -94,6 +103,13 @@ func (e *Execution) databaseBranch(t, a D) D {
 	}
 	if parent["state"] != "ready" {
 		fail("conflict", "The parent database is not ready; branch it once it is", D{"recovery": "retry_later", "machine": parent["name"], "state": parent["state"]})
+	}
+	// The parent's disk holds the agent credentials of an app or runner on
+	// it: a copy would act as the parent's app agent or CI runner.
+	for _, kind := range []string{"apps", "runners"} {
+		if find(e.S.Objects(kind, integer(t["n"])), func(o D) bool { return integer(o["vmid"]) == integer(parent["vmid"]) }) != nil {
+			fail("conflict", "The parent database runs an app or a CI runner, whose credentials a copy would share; unlink it first (app_unlink or runner_remove)", D{"recovery": "resolve_prerequisite", "machine": parent["name"]})
+		}
 	}
 	if name, ok := db["name"].(string); ok && name != str(pdb["name"]) {
 		fail("invalid", "A branch keeps its parent's database name; leave database.name unset", D{"recovery": "revise_request"})

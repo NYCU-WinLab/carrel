@@ -3571,17 +3571,19 @@ def create(m):
             source = branch_source(m)
             run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
                 "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
-            cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
-            for key in sorted(cfg):
-                # Only the boot disk and the cloud-init drive come along.
-                if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
-                    run("qm", "set", vmid, "--delete", key)
         elif not exists:
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
             run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
                 "--pool", TENANT_POOL, timeout=600)
+        if m.get("branch_of"):
+            # Only the boot disk and the cloud-init drive come along; a retry
+            # after the copy prunes too.
+            cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+            for key in sorted(cfg):
+                if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
+                    run("qm", "set", vmid, "--delete", key)
         run(
             "qm",
             "set",

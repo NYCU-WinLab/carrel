@@ -59,4 +59,9 @@ func TestDatabaseBranchRefusals(t *testing.T) {
 	if f := failure(member(p, "deployment_plan", plan)); f["code"] != "invalid" {
 		t.Fatalf("deployment: %v", f)
 	}
+	// A parent running an app's agent: a copy would share its credential.
+	p.Store.Put("apps", "app-1", 1, D{"id": "app-1", "name": "web", "tenant_n": 1, "vmid": 10101})
+	if f := failure(member(p, "machine_create", D{"name": "b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "dry_run": true})); f["code"] != "conflict" {
+		t.Fatalf("parent with an app: %v", f)
+	}
 }

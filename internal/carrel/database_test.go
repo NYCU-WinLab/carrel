@@ -58,7 +58,7 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	stub := func(name, body string) {
 		_ = os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
 	}
-	stub("hostname", "echo 10.200.1.13 fd00::1")
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.13 uid 0'")
 	stub("systemctl", "true")
 	stub("chown", "true")
 	stub("openssl", "echo 0123456789abcdef")
@@ -104,8 +104,17 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	carrel := filepath.Join(dir, "etc", "postgresql", "carrel")
 	must(os.MkdirAll(carrel, 0o755))
 	must(os.WriteFile(filepath.Join(carrel, "hba.conf"), []byte("hostssl shop shop 10.200.1.10/32 cert\n"), 0o644))
-	stub("hostname", "echo 10.200.1.14")
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.14 uid 0'")
 	stub("openssl", "echo fedcba9876543210")
+	// A branch whose first run fails halfway, after carrel.conf has its new
+	// address, still finishes as a branch on the next run.
+	stub("systemctl", "exit 1")
+	cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if cmd.Run() == nil {
+		t.Fatal("the failing run succeeded")
+	}
+	stub("systemctl", "true")
 	stub("runuser", `shift 3; case "$*" in *"select 1"*) cat `+roles+` 2>/dev/null;; *"alter role"*) echo "$*" > `+roles+`.altered;; esac`)
 	run()
 	if got, _ := os.ReadFile(creds); string(got) != "DATABASE_URL=postgresql://shop:fedcba9876543210@10.200.1.14:5432/shop\n" {
@@ -116,5 +125,8 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	}
 	if altered, _ := os.ReadFile(roles + ".altered"); !strings.Contains(string(altered), "alter role shop password") {
 		t.Fatalf("password not changed: %q", altered)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "etc", "postgresql", "carrel-branch")); err == nil {
+		t.Fatal("the branch note stayed")
 	}
 }

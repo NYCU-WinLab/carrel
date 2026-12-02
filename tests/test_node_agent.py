@@ -3197,3 +3197,44 @@ def test_a_database_branch_is_a_full_copy_of_the_checked_parent(monkeypatch, tmp
     deleted = [c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c]
     assert sorted(deleted) == ["net1", "scsi1"]
     assert ("qm", "start", 10100) in calls
+
+
+def test_a_retried_branch_prunes_what_the_copy_brought(monkeypatch, tmp_path):
+    machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
+    module = load("node-agent.py")
+    (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "node.json")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    marker = module.provision_marker(machine)
+    (tmp_path / f"create-{machine['vmid']}.json").write_text(
+        json.dumps({"marker": marker, "complete": False, "template": {"vmid": 9010, "prepared": True}})
+    )
+    nodes = tmp_path / "nodes"
+    (nodes / module.NODE / "qemu-server").mkdir(parents=True)
+    conf = nodes / module.NODE / "qemu-server" / "10100.conf"
+    conf.write_text("")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    # The copy is there: /etc/pve/qemu-server is this node's directory.
+    real_path = module.Path
+    monkeypatch.setattr(
+        module,
+        "Path",
+        lambda p, *a: conf if str(p) == "/etc/pve/qemu-server/10100.conf" else real_path(p, *a),
+    )
+    copy = {
+        "description": marker,
+        "tags": "",
+        "scsi0": "local-zfs:vm-10100-disk-0",
+        "net1": "virtio=x",
+        "scsi1": "local-zfs:d",
+    }
+    monkeypatch.setattr(module, "pve_get", lambda path, *a: copy)
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kwargs: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    module.create(machine)
+    assert not [c for c in calls if c[:2] == ("qm", "clone")]
+    assert sorted(c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c) == ["net1", "scsi1"]

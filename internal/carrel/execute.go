@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 )
@@ -291,6 +292,9 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			at = e.P.siteOfNode(str(branch["node"]))
 			if a["site"] != nil && str(a["site"]) != at.Name {
 				fail("invalid", "A branch is made in its parent's site", D{"recovery": "revise_request", "site": at.Name})
+			}
+			if !slices.ContainsFunc(e.usableSites(t), func(s site) bool { return s.Name == at.Name }) {
+				fail("forbidden", "The parent's site no longer takes new machines from this tenant", D{"recovery": "resolve_prerequisite", "site": at.Name})
 			}
 			for _, r := range at.refs() {
 				if r.Name != str(branch["node"]) {
