@@ -22,7 +22,7 @@
     ".": {
       "exclude-paths": ["plugins/snapshot", "plugins/freeze", "plugins/tag"],
       "extra-files": [
-        { "type": "generic", "path": "internal/carrel/value.go" }
+        { "type": "generic", "path": "internal/carrel/version.go" }
       ]
     },
     "plugins/snapshot": {

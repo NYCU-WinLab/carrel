@@ -102,7 +102,7 @@ def main():
         version, revision = args.release[1:], (unpacked / "REVISION").read_text().strip()
     else:
         # The health check expects the version this checkout builds.
-        version = re.search(r'const Version = "([^"]+)"', (ROOT / "internal/carrel/value.go").read_text())[1]
+        version = re.search(r'const Version = "([^"]+)"', (ROOT / "internal/carrel/version.go").read_text())[1]
         artifacts, scripts = args.artifacts.resolve(), ROOT / "scripts"
         revision = run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).stdout.strip()
     sources = [artifacts / name for name in BINARIES] + [scripts / name for name in SCRIPTS]
