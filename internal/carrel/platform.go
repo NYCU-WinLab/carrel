@@ -522,6 +522,9 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 		fail("conflict", "Machine name is already allocated", D{"recovery": "revise_request", "machine": a["name"]})
 	}
 	if a["iso"] != nil {
+		if a["database"] != nil {
+			fail("invalid", "A database is a Debian 13 VM; leave iso unset", D{"recovery": "revise_request"})
+		}
 		return e.ISOMachineSpec(t, a)
 	}
 	kind := textAt(a, "kind", "vm")
@@ -583,6 +586,10 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 		// Reached through the jump host only (issue #98).
 		m["public_ssh"] = false
 	}
+	if a["database"] != nil && tenantImage {
+		fail("invalid", "A database is a Debian 13 VM; leave image unset", D{"recovery": "revise_request"})
+	}
+	m = withDatabase(m, a)
 	if tenantImage {
 		m = e.ImportedMachineSpec(t, a, m)
 	} else if a["user_data"] != nil {
@@ -603,7 +610,7 @@ func plannedMachine(m D) D {
 	if len(arr(m["ssh_keys"])) == 0 && !unmanaged(m) {
 		req = append(req, "ssh_public_key")
 	}
-	return merge(pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "nested_virt", "packages", "health_checks", "network_access"), D{"state": "planned", "reserved": false, "requirements": req})
+	return merge(pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "nested_virt", "packages", "health_checks", "network_access", "database"), D{"state": "planned", "reserved": false, "requirements": req})
 }
 func mutationResult(before, result D, dry bool) D {
 	after := obj(fallback(result, "quota_after", before))

@@ -109,7 +109,7 @@
     },
     {
       "name": "machine_create",
-      "description": "Create one VM/CT directly when the user asks for a machine. Defaults: Debian 13 minimal VM, 1 vCPU, 1 GiB RAM, 10 GiB disk, 1 GiB swap. Supply an SSH public key inline or use saved keys. No discovery or preview call is required; admission checks run during creation. Waits up to 55 seconds and returns verified readiness and SSH details in operation.result; only call operation_get if still pending. dry_run=true is optional for preview requests. Use VMs for Docker, OVS, Mininet or databases. CTs do not support packages, runcmd, health_checks or nested_virt. Use deployment_apply for multiple machines, connections or publications. Use the known default public key only if saved keys are unavailable; do not scan unrelated SSH configuration. Successful summary omits quota tables; detail=full retrieves them. For local CLI clients, creation includes merging returned ssh_config while preserving existing entries, verifying its tenant-qualified alias with ssh -G, and presenting ssh_short. Use direct ssh only if client setup is unavailable, excluded or fails. Minimal has no Node, Docker or compilers. Choose image=debian-13 or ubuntu-24.04 for prepared development tools and default size=small (2 vCPU/2 GiB/20 GiB). Explicit size/resource fields override image defaults. CTs default to tiny with no swap. Choose larger resources for builds and Docker stacks.",
+      "description": "Create one VM/CT directly when the user asks for a machine. Defaults: Debian 13 minimal VM, 1 vCPU, 1 GiB RAM, 10 GiB disk, 1 GiB swap. Supply an SSH public key inline or use saved keys. No discovery or preview call is required; admission checks run during creation. Waits up to 55 seconds and returns verified readiness and SSH details in operation.result; only call operation_get if still pending. dry_run=true is optional for preview requests. Use VMs for Docker, OVS, Mininet or databases; database={} makes a PostgreSQL VM. CTs do not support packages, runcmd, health_checks or nested_virt. Use deployment_apply for multiple machines, connections or publications. Use the known default public key only if saved keys are unavailable; do not scan unrelated SSH configuration. Successful summary omits quota tables; detail=full retrieves them. For local CLI clients, creation includes merging returned ssh_config while preserving existing entries, verifying its tenant-qualified alias with ssh -G, and presenting ssh_short. Use direct ssh only if client setup is unavailable, excluded or fails. Minimal has no Node, Docker or compilers. Choose image=debian-13 or ubuntu-24.04 for prepared development tools and default size=small (2 vCPU/2 GiB/20 GiB). Explicit size/resource fields override image defaults. CTs default to tiny with no swap. Choose larger resources for builds and Docker stacks.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -203,6 +203,17 @@
             "items": {
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9+.-]{0,99}$"
+            }
+          },
+          "database": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Make this VM a PostgreSQL database: first boot installs PostgreSQL, creates a role and a database of this name (default app), and writes DATABASE_URL with a password made in the guest to /home/user/database.env (0600). carrel never sees the password; read the file over SSH. Postgres listens on the primary address; other machines reach port 5432 on the tenant network or through peer_allow, never port_open. Debian 13 VM only.",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              }
             }
           },
           "health_checks": {

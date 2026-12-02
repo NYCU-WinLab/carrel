@@ -91,6 +91,7 @@ inspect only the relevant tool definitions instead of dumping every description 
 | Restart | `machine_power(machine="sandbox", action="reboot")` |
 | Pause / continue a VM | `machine_power(machine="sandbox", action="pause" / "resume")` |
 | Change RAM | `machine_resize(machine="sandbox", memory_mb=4096)` |
+| A PostgreSQL database | `machine_create` with `database: {name}`; the connection string is in `~/database.env` on the machine, read over SSH |
 | Save / restore disk contents | `snapshot_create` / `snapshot_rollback` with the machine and snapshot name |
 | Back up every day / restore a backup | `backup_enable` with `schedule: daily`, then `backup_list` and `backup_restore` with the backup's time |
 | Publish a running service | `domain_add` for HTTPS, `port_open` for TCP/UDP |
