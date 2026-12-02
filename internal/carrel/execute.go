@@ -315,6 +315,8 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		return e.RenameMachine(a, t)
 	case "machine_access":
 		return e.MachineAccess(a, w, t)
+	case "database_access":
+		return e.DatabaseAccess(a, w, t)
 	case "machine_reset_access":
 		return e.ResetAccess(a, w, t)
 	case "machine_console_url":

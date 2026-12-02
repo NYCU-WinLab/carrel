@@ -108,7 +108,9 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 	// was given, and the portal keys token. Each goes under files/<absolute path>, read through a link,
 	// as a small regular file; another kind is left out with a warning so
 	// the rest of the backup still lands.
-	for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.TelemetryTokenFile, p.Config.PortalKeysTokenFile} {
+	// The database CA too (#644): a new one breaks every database's
+	// client certificates until each guest asks again.
+	for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.DatabaseCACertFile, p.Config.DatabaseCAKeyFile, p.Config.TelemetryTokenFile, p.Config.PortalKeysTokenFile} {
 		if path == "" {
 			continue
 		}

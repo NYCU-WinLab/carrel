@@ -738,6 +738,85 @@
       }
     },
     {
+      "name": "database_access",
+      "description": "Which of your VMs may log in to a database machine (machine_create database) with a client certificate instead of a password, and as which role. grant and revoke take {machine, role}; with neither, it shows the list. A VM let in gets a 24-hour certificate from the database CA, renewed on its own, and ~/database-<database machine>-<role>.env with a DATABASE_URL that uses it (sslmode=verify-full); Postgres refuses an expired certificate. The role is created on the database with no privileges of its own unless it is the database's user: grant it what it needs in SQL. A revoke takes effect on the database within 15 seconds. The VM must reach port 5432 (same tenant network, or deployment_apply connections when restricted). A VM holds at most 40 grants over all databases. Machines created before this tool do not take certificates.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "machine": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "The database machine."
+          },
+          "grant": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "role": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                  "description": "Database role; default the database's own user."
+                }
+              },
+              "required": [
+                "machine"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "revoke": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "machine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                },
+                "role": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,31}$",
+                  "description": "Database role; default the database's own user."
+                }
+              },
+              "required": [
+                "machine"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "tenant": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: no resource writes or reservations (audit is recorded)."
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "machine_reset_access",
       "description": "Let the owner back into a VM that accepts none of their keys. Adds ssh_keys (default: the tenant's saved keys) through cloud-init and shuts down and starts a running VM so they take (never forced off: if it does not shut down, the keys wait for its next start); keys already on the machine stay, and the SSH host key does not change. Commands, packages, files and apt sources from creation are not applied again. A key already in authorized_keys with command= or from= is rewritten without its options; re-add them by hand. The per-instance modules lock_passwd, timezone and ssh_pwauth rerun with their creation values, so a guest whose owner changed them sees the old values again. A machine holds at most 50 keys. Only for a VM Carrel configures: not a CT, a machine installed from an ISO or one that serves its own ports. confirm must equal the machine name. Recorded in the audit log.",
       "inputSchema": {
@@ -6071,6 +6150,7 @@
     "machine_power",
     "machine_rename",
     "machine_access",
+    "database_access",
     "machine_reset_access",
     "machine_resize",
     "machine_thaw",
@@ -6277,6 +6357,7 @@
       "machine_resize",
       "machine_rename",
       "machine_access",
+      "database_access",
       "machine_reset_access",
       "machine_metrics",
       "ssh_key_add",
