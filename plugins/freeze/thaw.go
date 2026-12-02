@@ -83,11 +83,20 @@ func (s *server) ownBackup(b *backup, note string) bool {
 	return strings.HasPrefix(notes, s.notePrefix())
 }
 
-func (s *server) volumeOK(volid string) error {
-	if !backupVolume.MatchString(volid) || strings.SplitN(volid, ":", 2)[0] != s.storage {
-		return refuse(codes.InvalidArgument, "the backup volume %q is not on the site's backup storage", volid)
+// volumeOK checks a backup volume and returns the storage it is on: the
+// site's backup storage, or one it used before.
+func (s *server) volumeOK(volid string) (string, error) {
+	store := strings.SplitN(volid, ":", 2)[0]
+	if !backupVolume.MatchString(volid) || !s.backupStorage(store) {
+		return "", refuse(codes.InvalidArgument, "the backup volume %q is not on the site's backup storage", volid)
 	}
-	return nil
+	return store, nil
+}
+
+// backupStorage reports whether store is the site's backup storage or one
+// it used before.
+func (s *server) backupStorage(store string) bool {
+	return store == s.storage || slices.Contains(s.former, store)
 }
 
 func (s *server) runKey(req *pluginpb.StartRequest) error {
@@ -126,17 +135,18 @@ func (s *server) parseThaw(req *pluginpb.StartRequest) (*run, error) {
 	if kinds[f.Kind] == "" || f.Name == "" {
 		return nil, refuse(codes.InvalidArgument, "a thaw needs the machine's kind (vm or ct) and name")
 	}
-	if f.Store != "" && f.Store != s.storage {
-		return nil, refuse(codes.InvalidArgument, "the backup is on %q, not on the site's backup storage", f.Store)
-	}
-	if err := s.volumeOK(f.Volid); err != nil {
+	store, err := s.volumeOK(f.Volid)
+	if err != nil {
 		return nil, err
+	}
+	if f.Store != "" && f.Store != store {
+		return nil, refuse(codes.InvalidArgument, "the backup is on %q, not on the site's backup storage", f.Store)
 	}
 	if err := s.runKey(req); err != nil {
 		return nil, err
 	}
 	return &run{Key: req.IdempotencyKey, Operation: req.Operation, Kind: f.Kind, VMID: f.VMID, Name: f.Name,
-		Volid: f.Volid, Storage: s.storage, Target: s.guestStorage, Note: strings.TrimSpace(f.Note)}, nil
+		Volid: f.Volid, Storage: store, Target: s.guestStorage, Note: strings.TrimSpace(f.Note)}, nil
 }
 
 // parseDelete reads a start of frozen-delete.
@@ -151,10 +161,11 @@ func (s *server) parseDelete(req *pluginpb.StartRequest) (*run, error) {
 	if json.Unmarshal([]byte(req.Params), &p) != nil {
 		return nil, refuse(codes.InvalidArgument, "params must be a JSON object")
 	}
-	if err := s.volumeOK(p.Volid); err != nil {
+	store, err := s.volumeOK(p.Volid)
+	if err != nil {
 		return nil, err
 	}
-	r := &run{Key: req.IdempotencyKey, Operation: req.Operation, Volid: p.Volid, Storage: s.storage, Note: strings.TrimSpace(p.Note)}
+	r := &run{Key: req.IdempotencyKey, Operation: req.Operation, Volid: p.Volid, Storage: store, Note: strings.TrimSpace(p.Note)}
 	if p.VMID != 0 || p.Kind != "" || p.Name != "" {
 		if p.VMID <= 0 || kinds[p.Kind] == "" || p.Name == "" {
 			return nil, refuse(codes.InvalidArgument, "vmid, kind and name go together")
@@ -230,7 +241,7 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 		// Only a storage that verifies backups gives one a state to ask for.
 		verifies := true
 		if state != guestWhole && b != nil {
-			st, problem, err := s.backupStore(ctx)
+			st, problem, err := s.backupStoreOf(ctx, r.Storage)
 			if err != nil {
 				return nil, refuse(codes.Unavailable, "read the backup storage: %v", err)
 			}

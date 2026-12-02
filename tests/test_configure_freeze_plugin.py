@@ -188,7 +188,16 @@ def test_a_rerun_keeps_what_some_node_needs_and_drops_any_other(node, monkeypatc
 def test_a_storage_no_node_uses_loses_its_acl(node, monkeypatch, capsys):
     m, state, _ = node
     run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
-    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
+    run(
+        m,
+        monkeypatch,
+        "--backup-storage",
+        "pbs-new",
+        "--guest-storage",
+        "rs822rp1",
+        "--forget-backup-storage",
+        "pbs-old",
+    )
     assert "/storage/pbs-old" not in paths(state) and paths(state)["/storage/pbs-new"] == "CarrelFreezeBackup"
 
 
@@ -356,3 +365,29 @@ def test_the_tenant_pool_is_created_when_missing(monkeypatch):
     )
     m.ensure_pool()
     assert len(calls) == 1
+
+
+def test_a_new_backup_storage_keeps_the_old_one_for_frozen_machines(node, monkeypatch, capsys):
+    m, state, tmp = node
+    run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
+    acl = paths(state)
+    assert acl["/storage/pbs-new"] == "CarrelFreezeBackup" and acl["/storage/pbs-old"] == "CarrelFreezeBackup"
+    text = (tmp / "plugins" / "freeze.env").read_text()
+    assert 'CARREL_BACKUP_STORAGE="pbs-new"' in text and 'CARREL_FORMER_BACKUP_STORAGES="pbs-old"' in text
+    # A rerun keeps it; forgetting it drops its grant and its name.
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
+    assert "/storage/pbs-old" in paths(state)
+    run(
+        m,
+        monkeypatch,
+        "--backup-storage",
+        "pbs-new",
+        "--guest-storage",
+        "rs822rp1",
+        "--forget-backup-storage",
+        "pbs-old",
+    )
+    assert "/storage/pbs-old" not in paths(state)
+    assert 'CARREL_FORMER_BACKUP_STORAGES=""' in (tmp / "plugins" / "freeze.env").read_text()
+    capsys.readouterr()
