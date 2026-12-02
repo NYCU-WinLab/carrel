@@ -329,10 +329,13 @@ def provision(args):
     # The backup storage this node used before stays readable: machines
     # frozen there thaw from there. --forget-backup-storage drops one once
     # no frozen machine is on it.
-    before = nodes.get(node) if isinstance(nodes.get(node), dict) else {}
-    former = formers(before)
-    if isinstance(before.get("backup"), str) and STORAGE.fullmatch(before["backup"]) and before["backup"] != backup:
-        former.append(before["backup"])
+    # A node with no entry yet (new, or renamed) takes what the other nodes used.
+    entries = [nodes[node]] if isinstance(nodes.get(node), dict) else [n for n in nodes.values() if isinstance(n, dict)]
+    former = []
+    for before in entries:
+        former += formers(before)
+        if isinstance(before.get("backup"), str) and STORAGE.fullmatch(before["backup"]) and before["backup"] != backup:
+            former.append(before["backup"])
     forget = set(args.forget_backup_storage or [])
     former = sorted({f for f in former if f != backup and f not in forget})
     want = acls(node, backup, guest, former)

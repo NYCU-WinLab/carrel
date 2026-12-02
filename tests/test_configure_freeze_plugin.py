@@ -413,3 +413,14 @@ def test_a_malformed_former_entry_counts_as_none(node, monkeypatch, capsys, form
     run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
     assert set(paths(state)) == {*SDN, "/vms", "/storage/pbs", "/storage/local", "/nodes/pve"}
     capsys.readouterr()
+
+
+def test_a_new_node_takes_the_former_storages_of_the_others(node, monkeypatch, capsys):
+    m, _, tmp = node
+    m.NODES.write_text(
+        json.dumps({"carrel01": {"backup": "pbs-new", "guest": "local", "former": ["pbs-old"]}})
+    )
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "local")
+    assert json.loads(m.NODES.read_text())["pve"]["former"] == ["pbs-old"]
+    assert 'CARREL_FORMER_BACKUP_STORAGES="pbs-old"' in (tmp / "plugins" / "freeze.env").read_text()
+    capsys.readouterr()
