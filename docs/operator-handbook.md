@@ -266,7 +266,8 @@ To restore the control plane (rehearsed on staging, #571):
    `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
    Create `/var/lib/carrel/restore-in-progress`: the installer then accepts operations the archive
    caught midway, which only the restored service can finish, and removes the file once healthy.
-   Jobs that had changed nothing are cancelled instead (their owner may have cancelled them since);
+   Jobs that had changed nothing, and any `reconcile_run`, are cancelled instead (their owner may
+   have cancelled them since);
    the installer lists them under `cancelled_by_restore`, and their owners submit them again.
    An installer older than this file refuses any active operation. With such a release, take an
    earlier nightly archive with none, or install a release that has the file: it migrates the
@@ -278,20 +279,21 @@ To restore the control plane (rehearsed on staging, #571):
 5. If the site has private sites, put the private site CA back with the other files. The marker of
    step 3 also holds every private site (#1237): the archive may show one active that was revoked
    after it, so the service gives none a peer, a route, an agent sign-in or a certificate until
-   step 8 lifts the hold. A release from before the hold (#1245) has none: restore such an
-   archive with a release that has it (step 6), or keep the CA aside until step 7 is done,
-   knowing that the owner of a revoked site can still redeem a certificate meanwhile.
+   step 8 lifts the hold. A release from before the hold (#1245) has none: install a release
+   that has it in step 6.
+   Before step 6, check on the exit node that `wg show wg-sites peers` prints nothing: a revoke
+   whose exit node update failed may have left a peer, and the hold only stops new ones. Remove
+   a leftover with `wg set wg-sites peer <key> remove`.
    While held, a member's call to a machine on a private site fails, and a guest there may lose
    its saved keys until the hold lifts. If the install fails during a restore, the service stays
    stopped: the release it fell back to may not know the hold.
    An archive from before #571 has no `files/`; its private sites must pair again.
-6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
-   at the archive's date), or a newer one, which migrates the database as an upgrade would. It starts the service on the
+6. Install with `deploy-go.py` the release that made the archive (the newest release on the site
+   at the archive's date), or a newer one, which migrates the database as an upgrade would; for a
+   site with private sites, at least the first release with the hold (#1245). It starts the service on the
    restored database.
 7. Before anything else:
-   - Check that the exit node holds no private site peer (`wg show wg-sites peers` prints
-     nothing): a revoke whose exit node update failed may have left one, and the hold only stops
-     new ones. Remove a leftover with `wg set wg-sites peer <key> remove`.
+   - Check again that the exit node holds no private site peer (step 5).
    - Run `site_revoke` for every private site revoked after the archive.
    - Do not run `reconcile_run` yet: it sweeps freeze backups that no record names. A machine
      frozen after the archive shows as not frozen, and its freeze backup is its only copy. List
@@ -303,7 +305,7 @@ To restore the control plane (rehearsed on staging, #571):
      (`pct destroy` or `qm destroy`). A new machine can take such a VMID, and on the same tenant and
      node carrel would take the old guest for the new machine.
 8. Then run `reconcile_run` with `restore_done: true`, which lifts the hold on private sites. A
-   reconcile that fails, such as with a lab node down, keeps the hold: fix it and run it again.
+   reconcile that fails keeps the hold: fix the cause and run it again.
    Check that `node_list` shows every node connected and that a member's name and port answer,
    and create and delete one machine.
 

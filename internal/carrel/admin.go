@@ -134,17 +134,19 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 			return D{"dry_run": true, "result": counts}
 		}
-		released := boolean(a["restore_done"]) && e.P.releaseRestoreHold(num(e.Op["created_at"]))
-		if released {
-			// The reconcile must see the sites to give them back their
-			// peers; one that fails leaves them held, for a retry.
-			defer func() {
-				if problem := recover(); problem != nil {
-					e.S.SitePut(restoreHoldKind, restoreHoldID, D{"at": now()})
-					e.P.privateSitesHeld.Store(true)
-					panic(problem)
-				}
-			}()
+		var released bool
+		if boolean(a["restore_done"]) {
+			var hold D
+			if hold, released = e.P.releaseRestoreHold(); released {
+				// The reconcile must see the sites to give them back their
+				// peers; one that fails leaves them held, for a retry.
+				defer func() {
+					if problem := recover(); problem != nil {
+						e.P.reapplyRestoreHold(hold)
+						panic(problem)
+					}
+				}()
+			}
 		}
 		r := e.Reconcile()
 		e.RefreshStorage()

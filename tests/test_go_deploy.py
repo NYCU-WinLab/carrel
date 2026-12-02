@@ -323,13 +323,8 @@ def test_a_failed_restore_leaves_the_service_stopped(tmp_path, monkeypatch):
     node.restoring = True
     with pytest.raises(RuntimeError):
         module.host(staged(tmp_path), "1.0.0")
-    stop = ("pct", "exec", "100", "--", "systemctl", "stop", "carrel")
-    starts = [
-        i
-        for i, c in enumerate(node.calls)
-        if c == ("pct", "exec", "100", "--", "systemctl", "start", "carrel")
-    ]
-    assert starts and max(i for i, c in enumerate(node.calls) if c == stop) > max(starts)
+    last_restore = max(i for i, c in enumerate(node.calls) if c[6:8] == ("ct", "restore"))
+    assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") not in node.calls[last_restore:]
 
 
 @pytest.mark.parametrize("key", [True, False])
@@ -612,11 +607,15 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
         ),
     )
     db.execute("INSERT INTO objects VALUES('machines','100',1,?)", (json.dumps({"operation_id": "e"}),))
+    db.execute(
+        "INSERT INTO objects VALUES('operations','f',1,?)",
+        (json.dumps({"id": "f", "state": "running", "attempts": 1, "tool": "reconcile_run"}),),
+    )
     db.commit()
     module.ct_preflight()
     out = json.loads(capsys.readouterr().out)
     assert out["active_operations"] == 2 and out["restoring"]
-    assert sorted(out["cancelled_by_restore"]) == ["c", "d"]
+    assert sorted(out["cancelled_by_restore"]) == ["c", "d", "f"]
     state = {i: json.loads(v) for i, v in db.execute("SELECT id, data FROM objects WHERE kind='operations'")}
     assert state["c"]["state"] == "failed" and state["c"]["phase"] == "cancelled"
     assert state["b"]["state"] == "running" and state["e"]["state"] == "waiting"

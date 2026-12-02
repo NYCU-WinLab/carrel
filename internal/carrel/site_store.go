@@ -275,18 +275,24 @@ func (p *Platform) loadRestoreHold() {
 	}
 }
 
-// releaseRestoreHold lifts the hold, for a request made after it: a
-// reconcile_run the archive caught midway must not lift the hold its own
-// restore set.
-func (p *Platform) releaseRestoreHold(requestedAt float64) bool {
+// releaseRestoreHold lifts the hold and gives back the row it removed, for
+// a reconcile that fails to put back. A reconcile_run the archive caught
+// never gets here: the installer ends it (#1237).
+func (p *Platform) releaseRestoreHold() (D, bool) {
 	hold := p.Store.SiteGet(restoreHoldKind, restoreHoldID)
 	if hold == nil && !p.privateSitesHeld.Load() {
-		return false
-	}
-	if hold != nil && requestedAt != 0 && requestedAt <= num(hold["at"]) {
-		return false
+		return nil, false
 	}
 	p.Store.SiteRemove(restoreHoldKind, restoreHoldID)
 	p.privateSitesHeld.Store(false)
-	return true
+	return hold, true
+}
+
+// reapplyRestoreHold puts a lifted hold back as it was.
+func (p *Platform) reapplyRestoreHold(hold D) {
+	if hold == nil {
+		hold = D{"at": now()}
+	}
+	p.Store.SitePut(restoreHoldKind, restoreHoldID, hold)
+	p.privateSitesHeld.Store(true)
 }
