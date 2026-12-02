@@ -167,7 +167,11 @@ def cancel_restored(db):
         reserved = db.execute(
             "SELECT 1 FROM objects WHERE kind != 'operations' AND json_extract(data,'$.operation_id') = ? LIMIT 1",
             (key,)).fetchone()
-        fresh = op.get("state") == "queued" and not op.get("attempts") and op.get("tool") != "tenant_suspend"
+        # An admin's reconcile_run the archive caught is never run again: it
+        # could lift the restore's hold or sweep backups before the handbook
+        # steps (#1237); the admin runs it again.
+        reconcile = op.get("tool") == "reconcile_run" and op.get("state") not in TERMINAL
+        fresh = reconcile or op.get("state") == "queued" and not op.get("attempts") and op.get("tool") != "tenant_suspend"
         waiting = (op.get("state") == "waiting" and op.get("phase") in CANCEL_PHASES and op.get("dispatched") is False
                    and op.get("resource_changes") is False and op.get("prepared_result") is None and not reserved)
         if not fresh and not waiting:
@@ -183,6 +187,18 @@ def cancel_restored(db):
     return cancelled
 
 
+def hold_private_sites(db):
+    """Hold every private site until an admin lifts it (#1237).
+
+    The archive may show a site active that was revoked after it. The
+    service then gives no private site a peer, a route, an agent sign-in or
+    a certificate until reconcile_run runs with restore_done.
+    """
+    db.execute("INSERT OR REPLACE INTO site VALUES('restore', 'private_sites_hold', ?)",
+               (json.dumps({"at": time.time()}),))
+    db.commit()
+
+
 def ct_preflight():
     import sqlite3
 
@@ -193,6 +209,7 @@ def ct_preflight():
     if RESTORING.exists():
         rw = sqlite3.connect(DATABASE)
         cancelled = cancel_restored(rw)
+        hold_private_sites(rw)
         rw.close()
         # Written as root: the service, which runs as carrel, must still own its files.
         for suffix in ("", "-wal", "-shm"):
@@ -472,7 +489,7 @@ def move_frozen_back():
     return None
 
 
-def undo(stage, stamp, before, had_release, configured, activated, retire_key=False, frozen_back=True):
+def undo(stage, stamp, before, had_release, configured, activated, retire_key=False, frozen_back=True, start=True):
     """Put back what upgrade stamp replaced, and start carrel again.
 
     retire_key: the run found no node key, so one it made goes again (#934).
@@ -536,7 +553,8 @@ def undo(stage, stamp, before, had_release, configured, activated, retire_key=Fa
         if error is not None:
             print("WARNING: could not remove the node key a failed deploy made: " + error, file=sys.stderr)
     subprocess.run(["pct", "exec", CT, "--", "systemctl", "daemon-reload"], check=False)
-    subprocess.run(["pct", "exec", CT, "--", "systemctl", "start", "carrel"], check=False)
+    if start:
+        subprocess.run(["pct", "exec", CT, "--", "systemctl", "start", "carrel"], check=False)
 
 
 def host(stage, version):
@@ -574,6 +592,7 @@ def install(stage, version):
     # Read before configure-nodes.py can make one: only a key this run made goes on a failure (#934).
     had_key = subprocess.run(["pct", "exec", CT, "--", "test", "-f", NODE_KEY], check=False).returncode == 0
     configured = activated = False
+    restoring = subprocess.run(["pct", "exec", CT, "--", "test", "-f", str(RESTORING)], check=False).returncode == 0
     try:
         ct_command("preflight")
         ct_command("backup", stamp)
@@ -613,7 +632,11 @@ def install(stage, version):
         print(json.dumps({"health": health, "node_backup": str(stage),
                           "control_backup": f"/opt/carrel/rollback/go-{stamp}.tar.gz"}))
     except BaseException:
-        undo(stage, stamp, before, had_release, configured, activated, configured and not had_key)
+        # A restore's fallback may be a release that does not know the hold
+        # (#1237): it is not started, and stays stopped until a restore succeeds.
+        undo(stage, stamp, before, had_release, configured, activated, configured and not had_key, start=not restoring)
+        if restoring:
+            subprocess.run(["pct", "exec", CT, "--", "systemctl", "stop", "carrel"], capture_output=True, check=False)
         raise
     finally:
         # Absent only when a first install failed before its units existed.

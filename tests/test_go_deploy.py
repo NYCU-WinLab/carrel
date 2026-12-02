@@ -161,6 +161,8 @@ def test_a_release_must_be_a_version_tag(tmp_path, monkeypatch):
 class Node:
     """Records what install-control's host part runs, and can fail one step."""
 
+    restoring = False
+
     def __init__(self, module, monkeypatch, tmp_path, fail_on=None, jump=False, clear_fails=False, key=True):
         self.calls, self.fail_on, self.key = [], fail_on, key
         self.agent_stdout, self.journal = '{"agent": "absent"}', ""
@@ -188,6 +190,8 @@ class Node:
         self.calls.append(tuple(args))
         failed = clear_fails and tuple(args[:5]) == ("pct", "exec", "102", "--", "rm")
         failed = failed or (not self.key and tuple(args[:5]) == ("pct", "exec", "100", "--", "test"))
+        # The restore marker (#1237) is there only when a test puts it there.
+        failed = failed or (args[-1] == "/var/lib/carrel/restore-in-progress" and not self.restoring)
         stdout = (
             self.agent_stdout
             if "--agent-service" in args
@@ -310,6 +314,17 @@ def test_a_failed_upgrade_puts_the_previous_release_back(tmp_path, monkeypatch, 
     assert (set(module.ACTIVATED) <= set(names)) is (restored == "ACTIVATED")
     assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
     assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls
+
+
+def test_a_failed_restore_leaves_the_service_stopped(tmp_path, monkeypatch):
+    """The release a failed restore falls back to may not know the hold (#1237)."""
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate")
+    node.restoring = True
+    with pytest.raises(RuntimeError):
+        module.host(staged(tmp_path), "1.0.0")
+    last_restore = max(i for i, c in enumerate(node.calls) if c[6:8] == ("ct", "restore"))
+    assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") not in node.calls[last_restore:]
 
 
 @pytest.mark.parametrize("key", [True, False])
@@ -541,6 +556,9 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     db.execute("CREATE TABLE objects(kind TEXT, id TEXT, tenant INTEGER, data TEXT)")
     db.execute("CREATE TABLE oauth(kind TEXT, id TEXT, data TEXT, expires INTEGER)")
     db.execute(
+        "CREATE TABLE site(kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind, id))"
+    )
+    db.execute(
         "INSERT INTO objects VALUES('operations','a',1,?)", (json.dumps({"id": "a", "state": "succeeded"}),)
     )
     db.commit()
@@ -589,14 +607,23 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
         ),
     )
     db.execute("INSERT INTO objects VALUES('machines','100',1,?)", (json.dumps({"operation_id": "e"}),))
+    db.execute(
+        "INSERT INTO objects VALUES('operations','f',1,?)",
+        (json.dumps({"id": "f", "state": "running", "attempts": 1, "tool": "reconcile_run"}),),
+    )
     db.commit()
     module.ct_preflight()
     out = json.loads(capsys.readouterr().out)
     assert out["active_operations"] == 2 and out["restoring"]
-    assert sorted(out["cancelled_by_restore"]) == ["c", "d"]
+    assert sorted(out["cancelled_by_restore"]) == ["c", "d", "f"]
     state = {i: json.loads(v) for i, v in db.execute("SELECT id, data FROM objects WHERE kind='operations'")}
     assert state["c"]["state"] == "failed" and state["c"]["phase"] == "cancelled"
     assert state["b"]["state"] == "running" and state["e"]["state"] == "waiting"
+    # Every private site waits for reconcile_run with restore_done (#1237).
+    assert (
+        db.execute("SELECT count(*) FROM site WHERE kind='restore' AND id='private_sites_hold'").fetchone()[0]
+        == 1
+    )
 
 
 def test_a_binary_of_another_version_stops_the_install(monkeypatch, tmp_path):

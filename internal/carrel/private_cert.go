@@ -217,7 +217,7 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 	// The rows, not the cache: approval reloads the cache only after it
 	// commits, and a fetch in between must not read the site as missing.
 	v, ok := privateSiteOf(p.Store.queryPairedSites(), id)
-	if !ok || v.State != siteActive || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
+	if !ok || v.State != siteActive || p.privateSitesHeld.Load() || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
 		return pairingRefused, 403
 	}
 	ca := p.privateSiteCA()

@@ -2854,6 +2854,11 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "restore_done": {
+            "type": "boolean",
+            "default": false,
+            "description": "After a control plane restore: lift the hold on private sites once those revoked after the archive are revoked again."
+          },
           "idempotency_key": {
             "type": "string",
             "minLength": 8,

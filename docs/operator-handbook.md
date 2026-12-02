@@ -266,7 +266,8 @@ To restore the control plane (rehearsed on staging, #571):
    `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
    Create `/var/lib/carrel/restore-in-progress`: the installer then accepts operations the archive
    caught midway, which only the restored service can finish, and removes the file once healthy.
-   Jobs that had changed nothing are cancelled instead (their owner may have cancelled them since);
+   Jobs that had changed nothing, and any `reconcile_run`, are cancelled instead (their owner may
+   have cancelled them since);
    the installer lists them under `cancelled_by_restore`, and their owners submit them again.
    An installer older than this file refuses any active operation. With such a release, take an
    earlier nightly archive with none, or install a release that has the file: it migrates the
@@ -275,37 +276,44 @@ To restore the control plane (rehearsed on staging, #571):
 4. A node that lost its own files takes `nodes/<name>/{node.json,templates.json,site.json}` back
    under `/etc/carrel`, mode 0644 root, before the service starts: a node without its `site.json`
    fails every reconcile.
-5. If the site has private sites, keep the private site CA (`files/etc/carrel/private-site-ca/`)
-   aside for now, and on a CT 100 that survived move `/etc/carrel/private-site-ca` aside too.
-   The restored database shows a site revoked after the archive as active, and with the CA its
-   nodes would sign in again. Without it they get `403 Invalid agent token`, and the deploy makes
-   a new CA in its place, which step 7 replaces.
-   This does not fence such a site completely: until `site_revoke` in step 7, its owner can still
-   redeem a new certificate, and the service puts its WireGuard peer back (#1237). Know which sites
-   were revoked after the archive before step 6, and revoke them first.
+5. If the site has private sites, put the private site CA back with the other files. The marker of
+   step 3 also holds every private site (#1237): the archive may show one active that was revoked
+   after it, so the service gives none a peer, a route, an agent sign-in or a certificate until
+   step 8 lifts the hold. A release from before the hold (#1245) has none: install a release
+   that has it in step 6.
+   Before step 6, check on the exit node that `wg show wg-sites peers` prints nothing: a revoke
+   whose exit node update failed may have left a peer, and the hold only stops new ones. Remove
+   a leftover with `wg set wg-sites peer <key> remove`.
+   While held, a member's call to a machine on a private site fails, and a guest there may lose
+   its saved keys until the hold lifts. If the install fails during a restore, the service stays
+   stopped: the release it fell back to may not know the hold.
    An archive from before #571 has no `files/`; its private sites must pair again.
-6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
-   at the archive's date); a newer one migrates the database. It starts the service on the
+6. Install with `deploy-go.py` the release that made the archive (the newest release on the site
+   at the archive's date), or a newer one, which migrates the database as an upgrade would; for a
+   site with private sites, at least the first release with the hold (#1245). It starts the service on the
    restored database.
 7. Before anything else:
-   - Run `site_revoke` for every private site revoked after the archive. Then put the CA back,
-     owner `carrel`, and restart `carrel`.
+   - Check again that the exit node holds no private site peer (step 5).
+   - Run `site_revoke` for every private site revoked after the archive.
    - Do not run `reconcile_run` yet: it sweeps freeze backups that no record names. A machine
      frozen after the archive shows as not frozen, and its freeze backup is its only copy. List
      the protected backups on the site's backup storage, and copy each one that no frozen machine
      names before the first `reconcile_run`.
    - Find guests that no machine names: a `tenant-<n>` tag on a VMID that no machine of tenant `<n>`
-     has (`machine_list` with that tenant and `detail=full`, which shows each `vmid`). Those were made after the archive. Let the owner save what they need, then remove them
+     has (`machine_list` with that tenant and `detail=full`, which shows each `vmid`). Those were
+     made after the archive. Let the owner save what they need, then remove them
      (`pct destroy` or `qm destroy`). A new machine can take such a VMID, and on the same tenant and
      node carrel would take the old guest for the new machine.
-8. Then run `reconcile_run`, check that `node_list` shows every node connected and that a member's
-   name and port answer, and create and delete one machine.
+8. Then run `reconcile_run` with `restore_done: true`, which lifts the hold on private sites. A
+   reconcile that fails keeps the hold: fix the cause and run it again.
+   Check that `node_list` shows every node connected and that a member's name and port answer,
+   and create and delete one machine.
 
 On staging this took 2 minutes 45 seconds from a destroyed CT 100 to a healthy service, with the
 archive at hand.
 
 A restore loses every change after the archive: machines made or frozen after it (step 7),
-approvals, and revocations of private sites (step 5). Site ids and octets handed out after the
+approvals, and revocations of private sites (step 7). Site ids and octets handed out after the
 archive are handed out again when CT 100 was rebuilt, as `site-marks.json` went with it (#1155):
 a site paired after the archive pairs again.
 

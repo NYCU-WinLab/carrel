@@ -322,6 +322,8 @@ func (a *App) span(tool string, args, who D, start time.Time, result D) {
 	t.Span(tool, tenant, start, outcome, extra...)
 }
 func (p *Platform) Start() {
+	// Before anything that can reach a private site (#1237).
+	p.loadRestoreHold()
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
