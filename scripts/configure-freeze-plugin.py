@@ -173,15 +173,25 @@ def acls(node, backup, guest, former=()):
         f"/storage/{backup}": "CarrelFreezeBackup",
         f"/nodes/{node}": "CarrelFreezeNode",
     }
+    if guest != backup:
+        out[f"/storage/{guest}"] = "CarrelFreezeGuest"
     # A storage the site froze to before: its machines still thaw from it.
+    # CarrelFreezeBackup holds every privilege of CarrelFreezeGuest, so it
+    # replaces that role where the guest storage once held the backups.
     for f in former:
         if f != backup:
             out[f"/storage/{f}"] = "CarrelFreezeBackup"
-    if guest != backup:
-        out[f"/storage/{guest}"] = "CarrelFreezeGuest"
     for zone in SDN_ZONES:
         out[f"/sdn/zones/{zone}"] = "CarrelFreezeSDN"
     return out
+
+
+def formers(entry):
+    """A node entry's former backup storages; anything but a list of storage ids counts as none."""
+    former = entry.get("former")
+    if not isinstance(former, list):
+        return []
+    return [f for f in former if isinstance(f, str) and STORAGE.fullmatch(f)]
 
 
 def nodes_file():
@@ -203,7 +213,7 @@ def needed(nodes):
     for name, n in nodes.items():
         if NAME.fullmatch(name) and isinstance(n, dict):
             backup, guest = n.get("backup"), n.get("guest")
-            former = [f for f in n.get("former", []) if isinstance(f, str) and STORAGE.fullmatch(f)]
+            former = formers(n)
             if isinstance(backup, str) and isinstance(guest, str) and STORAGE.fullmatch(backup) and STORAGE.fullmatch(guest):
                 out |= set(acls(name, backup, guest, former).items())
     return out
@@ -320,7 +330,7 @@ def provision(args):
     # frozen there thaw from there. --forget-backup-storage drops one once
     # no frozen machine is on it.
     before = nodes.get(node) if isinstance(nodes.get(node), dict) else {}
-    former = [f for f in before.get("former", []) if isinstance(f, str) and STORAGE.fullmatch(f)]
+    former = formers(before)
     if isinstance(before.get("backup"), str) and STORAGE.fullmatch(before["backup"]) and before["backup"] != backup:
         former.append(before["backup"])
     forget = set(args.forget_backup_storage or [])
