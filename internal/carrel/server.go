@@ -371,6 +371,10 @@ func (p *Platform) Start() {
 					pushJump = true
 					e.ExpireGrants()
 					e.checkAlumniNow()
+					// Daily backups go to the queue as operations (#572).
+					if problem := attemptLogged("backup_schedule", func() { e.ScheduleBackups(time.Now()) }); problem != nil {
+						slog.Error("backup_schedule_failed", "type", "maintenance", "error", describe(problem))
+					}
 					e.ExpireVPNClients()
 					e.ReapPreviews()
 					// A failed gateway send is retried here: Reconcile queues the

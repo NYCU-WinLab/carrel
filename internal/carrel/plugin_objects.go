@@ -35,7 +35,7 @@ const pluginObjectRows = "plugin_objects"
 const pluginQuotaRows = "plugin_quota"
 
 var (
-	pluginHolds   = []string{"freeze", "migrate", "backfill", "delete"}
+	pluginHolds   = []string{"freeze", "migrate", "backfill", "delete", "resize"}
 	pluginEffects = []string{"create", "delete", "use", "list"}
 	// pluginPer are the machine facts a charge may be counted per.
 	pluginPer = []string{"", "cpu", "memory_mb", "disk_gb"}
@@ -218,9 +218,6 @@ func pluginObjectProblem(pl PluginInfo, op PluginOperation) string {
 			return `an operation that asks to confirm must name its object and require a string "confirm"`
 		}
 	}
-	if op.Rewinds && !k.Disk {
-		return fmt.Sprintf("an operation that rewinds to a %s needs a kind with disk", k.Name)
-	}
 	if op.ObjectEffect == "list" {
 		if !op.ReadOnly || op.ObjectParam != "" || op.Rewinds || op.Stopped {
 			return "a list of objects is read_only and names no object_param"
@@ -402,7 +399,7 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 		}
 		e.refuseVMIDOnAnotherSite(id, integer(m["vmid"]), e.P.siteOf(m).Name)
 		charge := pluginCharge(k, m)
-		q := e.Quota(t, "", e.pluginDelta(integer(t["n"]), charge))
+		q := e.Quota(t, e.P.siteOf(m).Name, e.pluginDelta(integer(t["n"]), charge))
 		// A measured dimension holds nothing new yet, so there is no size to
 		// check: a tenant already over its limit gets no more.
 		measured, _ := e.measuredNow(integer(t["n"]))
@@ -428,7 +425,9 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			fail("conflict", fmt.Sprintf("The %s %s is %s", op.ObjectKind, name, row.State), D{"recovery": "resolve_prerequisite"})
 		}
 		// A record with no configuration cannot show the machine unchanged.
-		if op.Rewinds && (row.Configuration == nil || !equal(row.Configuration, diskConfiguration(m))) {
+		// A kind without disk keeps no configuration: its plugin compares
+		// the machine with what it rewinds to.
+		if op.Rewinds && k.Disk && (row.Configuration == nil || !equal(row.Configuration, diskConfiguration(m))) {
 			fail("conflict", fmt.Sprintf("Resources or NICs changed since this %s; administrator review required", op.ObjectKind))
 		}
 	}
@@ -606,6 +605,10 @@ func (e *Execution) refusePluginHeld(n int, vmid any, action, verb string) {
 		fail("conflict", "Delete the machine's "+noun+" first; a frozen machine cannot keep them", details)
 	case "migrate":
 		fail("conflict", "Delete the machine's "+plural+" before moving it", details)
+	case "resize":
+		// A charge per disk_gb was set at the disk's size: a larger disk
+		// would outgrow it (#572).
+		fail("conflict", "Delete the machine's "+plural+" before growing its disk; they are charged by its size", details)
 	}
 	fail("conflict", fmt.Sprintf("Delete the machine's %s %s first; %s cannot keep it", held[0]["kind"], held[0]["name"], verb), details)
 }

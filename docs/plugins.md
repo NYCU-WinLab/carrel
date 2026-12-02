@@ -49,8 +49,9 @@ Each `OperationType` becomes a tool. Its fields decide how carrel treats it:
   may not use `$ref` outside itself. Set `additionalProperties: false`.
 - `member`: members may call it on their own machines. The schema must then require a top-level
   string `machine`. carrel checks it and sends the plugin the VMID, never the name: `params.machine`
-  becomes the VMID as a string, and `StartRequest.machine` carries the facts (`vmid`, `kind`, `node`,
-  `cpu`, `memory_mb`, `disk_gb`, `power_state`, `configuration`). `node` is carrel's name for the
+  becomes the VMID as a string, and `StartRequest.machine` carries the facts (`vmid`, `allocation_id`,
+  `kind`, `node`, `cpu`, `memory_mb`, `disk_gb`, `power_state`, `configuration`). `allocation_id`
+  is carrel's id of the machine: a later machine on the same VMID has another one. `node` is carrel's name for the
   node, which can differ from the PVE node name: read the PVE name from your environment.
 - `read_only`: it changes nothing. It is also listed on `/mcp/read-only`.
 - `dry_run`: the plugin honours `StartRequest.dry_run`. Without it carrel answers a dry run
@@ -61,7 +62,9 @@ Each `OperationType` becomes a tool. Its fields decide how carrel treats it:
   first and starts it again after. The plugin must refuse a start whose `machine` does not say
   `power_state` stopped.
 - `rewinds`: the operation may bring the disk back to an earlier state. It must also be
-  `stopped`.
+  `stopped`. On a kind with `disk`, carrel refuses it when the machine's resources or NICs
+  changed since the object; on another kind, the plugin compares them itself. Before the
+  guest runs again, carrel writes its current firewall file and SSH principals.
 - `confirm`: the schema takes a string `confirm` that repeats the object's name. carrel checks
   it before anything changes.
 

@@ -518,16 +518,18 @@ func (e *Execution) pluginInline(pt *pluginTool, a, w, t D) D {
 			if row != nil {
 				object["state"], view = row.State, pluginObjectView(*row)
 			}
+			// On the machine's site, as planPluginObject checks it.
+			site := e.P.siteOf(m).Name
 			if dry {
-				before = e.Quota(t, "")
+				before = e.Quota(t, site)
 				planned["quota_after"] = before
 			}
 			switch {
 			case charge != nil:
 				object["charge"] = charge
-				planned["quota_after"] = e.Quota(t, "", e.pluginDelta(n, charge))
+				planned["quota_after"] = e.Quota(t, site, e.pluginDelta(n, charge))
 			case dry && op.ObjectEffect == "delete":
-				planned["quota_after"] = e.Quota(t, "", e.pluginFreed(n, []pluginObject{*row}))
+				planned["quota_after"] = e.Quota(t, site, e.pluginFreed(n, []pluginObject{*row}))
 			}
 			planned["object"], planned[op.ObjectKind] = object, view
 		}

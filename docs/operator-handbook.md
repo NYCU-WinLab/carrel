@@ -972,6 +972,26 @@ row and a plugin record that differ` and change nothing. Compare the 2 rows with
 wrong one (`snapshots/<vmid>-<name>` or `plugin_objects/snapshot/snapshot/<vmid>/<name>` in
 `objects`) and run the move again. Do not touch PVE, or the tenant loses that snapshot.
 
+#### The backup plugin
+
+`plugins/backup` gives members daily backups of their machines on the site's backup storage, the
+newest 7 kept, and a restore over the machine (#572). See
+[`plugins/backup/README.md`](../plugins/backup/README.md) for the tools and the token.
+
+1. Run `scripts/configure-backup-plugin.py --backup-storage <storage> --guest-storage <storage>`
+   as root on every node that runs the plugin. It makes the token `root@pam!carrel-backup`, apart
+   from the freeze plugin's, and writes `/etc/carrel/plugins/backup.env` and `backup-ca.pem`.
+2. List the release's `backup.tar.gz` in the site file with `network: true` and `env_file: true`.
+3. A site with no backup storage leaves the plugin unsupported: `catalog_get` lists the tools
+   under `sites[].plugins.left_out` with the reason.
+
+- Each backup's note is `carrel-backup <site> <allocation id> <run key>`. Never remove such a
+  backup by hand while its machine has a schedule; `backup_disable` removes them all.
+- The plugin does not wait for a Proxmox Backup Server's verification. A backup that failed it is
+  removed at the next run, and the 7 newest of the others stay.
+- A machine with a schedule cannot be deleted, frozen, moved or given a larger disk until its owner
+  runs `backup_disable`. A restore is refused while the machine has snapshots.
+
 #### The freeze plugin
 
 `plugins/freeze` backs a stopped machine up to the backup storage, waits for a Proxmox Backup Server

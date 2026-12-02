@@ -17,7 +17,7 @@
     },
     {
       "name": "quota_get",
-      "description": "Refresh one tenant's used/limit/remaining quota, and images_gb with the imported images and ISOs that use it; whoami already includes all visible tenants. With one site the answer names it in site. With several sites, quota holds the tenant totals and sites holds each site's used/limit/remaining for the per-site dimensions (vcpu, memory_mb, disk_gb, frozen_gb, snapshots, snapshot_gb).",
+      "description": "Refresh one tenant's used/limit/remaining quota, and images_gb with the imported images and ISOs that use it; whoami already includes all visible tenants. With one site the answer names it in site. With several sites, quota holds the tenant totals and sites holds each site's used/limit/remaining for the per-site dimensions (vcpu, memory_mb, disk_gb, frozen_gb, snapshots, snapshot_gb, backups_gb).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2382,6 +2382,7 @@
               "networks",
               "snapshots",
               "snapshot_gb",
+              "backups_gb",
               "frozen_gb",
               "images_gb",
               "services",
@@ -2406,7 +2407,7 @@
           "site": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
-            "description": "Apply to this site only, from catalog_get sites[].name. Only vcpu, memory_mb, disk_gb, frozen_gb, snapshots and snapshot_gb count per site. Omit for the tenant-wide limit."
+            "description": "Apply to this site only, from catalog_get sites[].name. Only vcpu, memory_mb, disk_gb, frozen_gb, snapshots, snapshot_gb and backups_gb count per site. Omit for the tenant-wide limit."
           },
           "tenant": {
             "type": "string",
@@ -3217,6 +3218,7 @@
               "networks",
               "snapshots",
               "snapshot_gb",
+              "backups_gb",
               "frozen_gb",
               "images_gb",
               "services",
@@ -3231,7 +3233,7 @@
           "site": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
-            "description": "Apply to this site only, from catalog_get sites[].name. Only vcpu, memory_mb, disk_gb, frozen_gb, snapshots and snapshot_gb count per site. Omit for the tenant-wide limit."
+            "description": "Apply to this site only, from catalog_get sites[].name. Only vcpu, memory_mb, disk_gb, frozen_gb, snapshots, snapshot_gb and backups_gb count per site. Omit for the tenant-wide limit."
           },
           "tenant": {
             "type": "string",

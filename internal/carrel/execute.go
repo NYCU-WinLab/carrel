@@ -413,6 +413,9 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			}
 		}
 		delta = D{"vcpu": num(spec["cpu"]) - num(m["cpu"]), "memory_mb": num(spec["memory_mb"]) - num(m["memory_mb"]), "disk_gb": num(spec["disk_gb"]) - num(m["disk_gb"])}
+		if num(delta["disk_gb"]) > 0 {
+			e.refusePluginHeld(n, m["vmid"], "resize", "a larger disk")
+		}
 		e.Quota(t, e.P.siteOf(m).Name, delta)
 		for _, v := range delta {
 			if num(v) > 0 {
