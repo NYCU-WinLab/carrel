@@ -167,7 +167,7 @@ def storage(value, what, known):
     return value
 
 
-def acls(node, backup, guest):
+def acls(node, backup, guest, former=()):
     out = {
         "/vms": "CarrelFreezeVM",
         f"/storage/{backup}": "CarrelFreezeBackup",
@@ -175,9 +175,23 @@ def acls(node, backup, guest):
     }
     if guest != backup:
         out[f"/storage/{guest}"] = "CarrelFreezeGuest"
+    # A storage the site froze to before: its machines still thaw from it.
+    # CarrelFreezeBackup holds every privilege of CarrelFreezeGuest, so it
+    # replaces that role where the guest storage once held the backups.
+    for f in former:
+        if f != backup:
+            out[f"/storage/{f}"] = "CarrelFreezeBackup"
     for zone in SDN_ZONES:
         out[f"/sdn/zones/{zone}"] = "CarrelFreezeSDN"
     return out
+
+
+def formers(entry):
+    """A node entry's former backup storages; anything but a list of storage ids counts as none."""
+    former = entry.get("former")
+    if not isinstance(former, list):
+        return []
+    return [f for f in former if isinstance(f, str) and STORAGE.fullmatch(f)]
 
 
 def nodes_file():
@@ -199,8 +213,9 @@ def needed(nodes):
     for name, n in nodes.items():
         if NAME.fullmatch(name) and isinstance(n, dict):
             backup, guest = n.get("backup"), n.get("guest")
+            former = formers(n)
             if isinstance(backup, str) and isinstance(guest, str) and STORAGE.fullmatch(backup) and STORAGE.fullmatch(guest):
-                out |= set(acls(name, backup, guest).items())
+                out |= set(acls(name, backup, guest, former).items())
     return out
 
 
@@ -246,6 +261,11 @@ def main():
         "--backup-storage", help="the PVE storage that keeps the backups, such as a PBS store"
     )
     parser.add_argument("--guest-storage", help="the PVE storage a thawed machine's disks go to")
+    parser.add_argument(
+        "--forget-backup-storage",
+        action="append",
+        help="a backup storage used before that no frozen machine is on any more; may repeat",
+    )
     parser.add_argument(
         "--remove", action="store_true", help="remove the token, its roles and ACLs on every node, and this node's files"
     )
@@ -305,9 +325,21 @@ def provision(args):
     have = {r["roleid"] for r in listed("role", "list")}
     for role, privs in ROLES.items():
         pveum("role", "modify" if role in have else "add", role, "--privs", privs)
-    want = acls(node, backup, guest)
     nodes = nodes_file()
-    nodes[node] = {"backup": backup, "guest": guest}
+    # The backup storage this node used before stays readable: machines
+    # frozen there thaw from there. --forget-backup-storage drops one once
+    # no frozen machine is on it.
+    # A node with no entry yet (new, or renamed) takes what the other nodes used.
+    entries = [nodes[node]] if isinstance(nodes.get(node), dict) else [n for n in nodes.values() if isinstance(n, dict)]
+    former = []
+    for before in entries:
+        former += formers(before)
+        if isinstance(before.get("backup"), str) and STORAGE.fullmatch(before["backup"]) and before["backup"] != backup:
+            former.append(before["backup"])
+    forget = set(args.forget_backup_storage or [])
+    former = sorted({f for f in former if f != backup and f not in forget})
+    want = acls(node, backup, guest, former)
+    nodes[node] = {"backup": backup, "guest": guest, **({"former": former} if former else {})}
     write(NODES, json.dumps(nodes, sort_keys=True), 0o600)
     keep = needed(nodes)
     for a in listed("acl", "list"):
@@ -330,6 +362,7 @@ def provision(args):
                 ("CARREL_PVE_CA", str(CA)),
                 ("CARREL_PVE_TOKEN", authorization),
                 ("CARREL_BACKUP_STORAGE", backup),
+                ("CARREL_FORMER_BACKUP_STORAGES", ",".join(former)),
                 ("CARREL_GUEST_STORAGE", guest),
                 ("CARREL_SITE", site),
                 ("CARREL_TENANT_POOL", POOL),

@@ -188,7 +188,16 @@ def test_a_rerun_keeps_what_some_node_needs_and_drops_any_other(node, monkeypatc
 def test_a_storage_no_node_uses_loses_its_acl(node, monkeypatch, capsys):
     m, state, _ = node
     run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
-    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
+    run(
+        m,
+        monkeypatch,
+        "--backup-storage",
+        "pbs-new",
+        "--guest-storage",
+        "rs822rp1",
+        "--forget-backup-storage",
+        "pbs-old",
+    )
     assert "/storage/pbs-old" not in paths(state) and paths(state)["/storage/pbs-new"] == "CarrelFreezeBackup"
 
 
@@ -356,3 +365,62 @@ def test_the_tenant_pool_is_created_when_missing(monkeypatch):
     )
     m.ensure_pool()
     assert len(calls) == 1
+
+
+def test_a_new_backup_storage_keeps_the_old_one_for_frozen_machines(node, monkeypatch, capsys):
+    m, state, tmp = node
+    run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
+    acl = paths(state)
+    assert acl["/storage/pbs-new"] == "CarrelFreezeBackup" and acl["/storage/pbs-old"] == "CarrelFreezeBackup"
+    text = (tmp / "plugins" / "freeze.env").read_text()
+    assert 'CARREL_BACKUP_STORAGE="pbs-new"' in text and 'CARREL_FORMER_BACKUP_STORAGES="pbs-old"' in text
+    # A rerun keeps it; forgetting it drops its grant and its name.
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "rs822rp1")
+    assert "/storage/pbs-old" in paths(state)
+    run(
+        m,
+        monkeypatch,
+        "--backup-storage",
+        "pbs-new",
+        "--guest-storage",
+        "rs822rp1",
+        "--forget-backup-storage",
+        "pbs-old",
+    )
+    assert "/storage/pbs-old" not in paths(state)
+    assert 'CARREL_FORMER_BACKUP_STORAGES=""' in (tmp / "plugins" / "freeze.env").read_text()
+    capsys.readouterr()
+
+
+def test_a_former_backup_storage_that_is_the_guest_storage_keeps_the_backup_role(node, monkeypatch, capsys):
+    m, state, _ = node
+    run(m, monkeypatch, "--backup-storage", "local", "--guest-storage", "local")
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "local")
+    # The backup role holds the guest role's privilege too, and thaws read the storage.
+    assert paths(state)["/storage/local"] == "CarrelFreezeBackup"
+    assert paths(state)["/storage/pbs-new"] == "CarrelFreezeBackup"
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("former", ["pbs-old", None, 7, {"a": 1}])
+def test_a_malformed_former_entry_counts_as_none(node, monkeypatch, capsys, former):
+    m, state, _ = node
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    nodes = json.loads(m.NODES.read_text())
+    nodes["pve"]["former"] = former
+    m.NODES.write_text(json.dumps(nodes))
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert set(paths(state)) == {*SDN, "/vms", "/storage/pbs", "/storage/local", "/nodes/pve"}
+    capsys.readouterr()
+
+
+def test_a_new_node_takes_the_former_storages_of_the_others(node, monkeypatch, capsys):
+    m, _, tmp = node
+    m.NODES.write_text(
+        json.dumps({"carrel01": {"backup": "pbs-new", "guest": "local", "former": ["pbs-old"]}})
+    )
+    run(m, monkeypatch, "--backup-storage", "pbs-new", "--guest-storage", "local")
+    assert json.loads(m.NODES.read_text())["pve"]["former"] == ["pbs-old"]
+    assert 'CARREL_FORMER_BACKUP_STORAGES="pbs-old"' in (tmp / "plugins" / "freeze.env").read_text()
+    capsys.readouterr()

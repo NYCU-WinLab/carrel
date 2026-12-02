@@ -50,6 +50,10 @@ type server struct {
 	pve *pve
 	// storage is the backup storage, from CARREL_BACKUP_STORAGE.
 	storage string
+	// former are backup storages the site used before, from
+	// CARREL_FORMER_BACKUP_STORAGES: a machine frozen there still thaws from
+	// there, and its backup is deleted there; nothing new goes to them.
+	former []string
 	// guestStorage is the site's guest storage, from CARREL_GUEST_STORAGE:
 	// a thaw restores the disks there, as the node agent does.
 	guestStorage string
@@ -178,16 +182,21 @@ func (s *server) listsLate(ctx context.Context) string {
 // backupStore is the site's backup storage as the cluster configures it,
 // or why a freeze cannot go to it.
 func (s *server) backupStore(ctx context.Context) (*backupStore, string, error) {
-	st, err := s.pve.storageOf(ctx, s.storage)
+	return s.backupStoreOf(ctx, s.storage)
+}
+
+// backupStoreOf reads a backup storage: the site's, or one it used before.
+func (s *server) backupStoreOf(ctx context.Context, storage string) (*backupStore, string, error) {
+	st, err := s.pve.storageOf(ctx, storage)
 	switch {
 	case err != nil:
 		return nil, "", err
 	case st == nil:
-		return nil, fmt.Sprintf("the backup storage %s is not on node %s", s.storage, s.pve.node), nil
+		return nil, fmt.Sprintf("the backup storage %s is not on node %s", storage, s.pve.node), nil
 	case st.Disable != 0:
-		return nil, fmt.Sprintf("the backup storage %s is disabled", s.storage), nil
+		return nil, fmt.Sprintf("the backup storage %s is disabled", storage), nil
 	case !st.holdsBackups():
-		return nil, fmt.Sprintf("the storage %s does not hold backups: add the content type backup to it", s.storage), nil
+		return nil, fmt.Sprintf("the storage %s does not hold backups: add the content type backup to it", storage), nil
 	}
 	return st, "", nil
 }
@@ -784,6 +793,11 @@ func newServer() *server {
 		storage:      strings.TrimSpace(os.Getenv("CARREL_BACKUP_STORAGE")),
 		guestStorage: strings.TrimSpace(os.Getenv("CARREL_GUEST_STORAGE")), site: strings.TrimSpace(os.Getenv("CARREL_SITE")),
 		verifyWait: defaultVerifyWait}
+	for _, f := range strings.Split(os.Getenv("CARREL_FORMER_BACKUP_STORAGES"), ",") {
+		if f = strings.TrimSpace(f); f != "" && f != s.storage {
+			s.former = append(s.former, f)
+		}
+	}
 	if v := strings.TrimSpace(os.Getenv("CARREL_FREEZE_VERIFY_WAIT")); v != "" {
 		// Seconds; at most an hour, as the node agent bounded it.
 		n, err := strconv.Atoi(v)

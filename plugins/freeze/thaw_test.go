@@ -690,3 +690,21 @@ func TestVolidVMID(t *testing.T) {
 		}
 	}
 }
+
+// A site that moved its backups to another storage still thaws, and
+// deletes, a machine frozen on the one it used before.
+func TestAMachineFrozenOnAFormerStorageThaws(t *testing.T) {
+	n := newThawNode()
+	t.Setenv("CARREL_FORMER_BACKUP_STORAGES", "pbs, other")
+	s := fixtureWith(t, "pbs-new", n.ServeHTTP)
+	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
+	if op.State != "succeeded" || n.restoreForm.Get("archive") != volid {
+		t.Fatalf("op %+v calls %v", op, n.calls)
+	}
+	// A storage the site never used is refused before anything is sent.
+	t.Setenv("CARREL_FORMER_BACKUP_STORAGES", "")
+	s2 := fixtureWith(t, "pbs-new", newThawNode().ServeHTTP)
+	if _, err := s2.StartOperation(context.Background(), thawReq("t2")); err == nil || !strings.Contains(err.Error(), "not on the site's backup storage") {
+		t.Fatalf("unknown storage: %v", err)
+	}
+}
