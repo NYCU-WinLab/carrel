@@ -134,7 +134,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 			return D{"dry_run": true, "result": counts}
 		}
-		released := boolean(a["restore_done"]) && e.P.releaseRestoreHold()
+		released := boolean(a["restore_done"]) && e.P.releaseRestoreHold(num(e.Op["created_at"]))
 		if released {
 			// The reconcile must see the sites to give them back their
 			// peers; one that fails leaves them held, for a retry.

@@ -587,6 +587,7 @@ def install(stage, version):
     # Read before configure-nodes.py can make one: only a key this run made goes on a failure (#934).
     had_key = subprocess.run(["pct", "exec", CT, "--", "test", "-f", NODE_KEY], check=False).returncode == 0
     configured = activated = False
+    restoring = subprocess.run(["pct", "exec", CT, "--", "test", "-f", str(RESTORING)], check=False).returncode == 0
     try:
         ct_command("preflight")
         ct_command("backup", stamp)
@@ -627,6 +628,10 @@ def install(stage, version):
                           "control_backup": f"/opt/carrel/rollback/go-{stamp}.tar.gz"}))
     except BaseException:
         undo(stage, stamp, before, had_release, configured, activated, configured and not had_key)
+        if restoring:
+            # The release undo put back may not know the restore's hold
+            # (#1237): it stays stopped until a restore succeeds.
+            subprocess.run(["pct", "exec", CT, "--", "systemctl", "stop", "carrel"], capture_output=True, check=False)
         raise
     finally:
         # Absent only when a first install failed before its units existed.

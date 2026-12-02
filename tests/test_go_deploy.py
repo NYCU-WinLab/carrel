@@ -161,6 +161,8 @@ def test_a_release_must_be_a_version_tag(tmp_path, monkeypatch):
 class Node:
     """Records what install-control's host part runs, and can fail one step."""
 
+    restoring = False
+
     def __init__(self, module, monkeypatch, tmp_path, fail_on=None, jump=False, clear_fails=False, key=True):
         self.calls, self.fail_on, self.key = [], fail_on, key
         self.agent_stdout, self.journal = '{"agent": "absent"}', ""
@@ -188,6 +190,8 @@ class Node:
         self.calls.append(tuple(args))
         failed = clear_fails and tuple(args[:5]) == ("pct", "exec", "102", "--", "rm")
         failed = failed or (not self.key and tuple(args[:5]) == ("pct", "exec", "100", "--", "test"))
+        # The restore marker (#1237) is there only when a test puts it there.
+        failed = failed or (args[-1] == "/var/lib/carrel/restore-in-progress" and not self.restoring)
         stdout = (
             self.agent_stdout
             if "--agent-service" in args
@@ -310,6 +314,22 @@ def test_a_failed_upgrade_puts_the_previous_release_back(tmp_path, monkeypatch, 
     assert (set(module.ACTIVATED) <= set(names)) is (restored == "ACTIVATED")
     assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
     assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls
+
+
+def test_a_failed_restore_leaves_the_service_stopped(tmp_path, monkeypatch):
+    """The release a failed restore falls back to may not know the hold (#1237)."""
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate")
+    node.restoring = True
+    with pytest.raises(RuntimeError):
+        module.host(staged(tmp_path), "1.0.0")
+    stop = ("pct", "exec", "100", "--", "systemctl", "stop", "carrel")
+    starts = [
+        i
+        for i, c in enumerate(node.calls)
+        if c == ("pct", "exec", "100", "--", "systemctl", "start", "carrel")
+    ]
+    assert starts and max(i for i, c in enumerate(node.calls) if c == stop) > max(starts)
 
 
 @pytest.mark.parametrize("key", [True, False])

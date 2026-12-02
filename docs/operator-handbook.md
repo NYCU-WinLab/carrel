@@ -282,12 +282,16 @@ To restore the control plane (rehearsed on staging, #571):
    archive with a release that has it (step 6), or keep the CA aside until step 7 is done,
    knowing that the owner of a revoked site can still redeem a certificate meanwhile.
    While held, a member's call to a machine on a private site fails, and a guest there may lose
-   its saved keys until the hold lifts.
+   its saved keys until the hold lifts. If the install fails during a restore, the service stays
+   stopped: the release it fell back to may not know the hold.
    An archive from before #571 has no `files/`; its private sites must pair again.
 6. Install the release that made the archive with `deploy-go.py` (the newest release on the site
    at the archive's date), or a newer one, which migrates the database as an upgrade would. It starts the service on the
    restored database.
 7. Before anything else:
+   - Check that the exit node holds no private site peer (`wg show wg-sites peers` prints
+     nothing): a revoke whose exit node update failed may have left one, and the hold only stops
+     new ones. Remove a leftover with `wg set wg-sites peer <key> remove`.
    - Run `site_revoke` for every private site revoked after the archive.
    - Do not run `reconcile_run` yet: it sweeps freeze backups that no record names. A machine
      frozen after the archive shows as not frozen, and its freeze backup is its only copy. List
@@ -298,7 +302,8 @@ To restore the control plane (rehearsed on staging, #571):
      made after the archive. Let the owner save what they need, then remove them
      (`pct destroy` or `qm destroy`). A new machine can take such a VMID, and on the same tenant and
      node carrel would take the old guest for the new machine.
-8. Then run `reconcile_run` with `restore_done: true`, which lifts the hold on private sites.
+8. Then run `reconcile_run` with `restore_done: true`, which lifts the hold on private sites. A
+   reconcile that fails, such as with a lab node down, keeps the hold: fix it and run it again.
    Check that `node_list` shows every node connected and that a member's name and port answer,
    and create and delete one machine.
 

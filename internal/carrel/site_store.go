@@ -275,9 +275,15 @@ func (p *Platform) loadRestoreHold() {
 	}
 }
 
-// releaseRestoreHold lifts the hold.
-func (p *Platform) releaseRestoreHold() bool {
-	if !p.privateSitesHeld.Load() && p.Store.SiteGet(restoreHoldKind, restoreHoldID) == nil {
+// releaseRestoreHold lifts the hold, for a request made after it: a
+// reconcile_run the archive caught midway must not lift the hold its own
+// restore set.
+func (p *Platform) releaseRestoreHold(requestedAt float64) bool {
+	hold := p.Store.SiteGet(restoreHoldKind, restoreHoldID)
+	if hold == nil && !p.privateSitesHeld.Load() {
+		return false
+	}
+	if hold != nil && requestedAt != 0 && requestedAt <= num(hold["at"]) {
 		return false
 	}
 	p.Store.SiteRemove(restoreHoldKind, restoreHoldID)

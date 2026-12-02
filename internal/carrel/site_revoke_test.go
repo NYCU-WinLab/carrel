@@ -123,7 +123,11 @@ func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
 	if len(e.P.privateSites(sitePending, siteActive, siteRevoked)) != 1 {
 		t.Fatal("a held site is hidden from site_revoke")
 	}
-	if !e.P.releaseRestoreHold() || e.P.releaseRestoreHold() || e.S.SiteGet(restoreHoldKind, restoreHoldID) != nil {
+	// A request the archive caught, made before the hold, does not lift it.
+	if e.P.releaseRestoreHold(now()-3600) || len(e.P.privateSites(siteActive)) != 0 {
+		t.Fatal("an older request lifted the hold")
+	}
+	if !e.P.releaseRestoreHold(now()+1) || e.P.releaseRestoreHold(now()+1) || e.S.SiteGet(restoreHoldKind, restoreHoldID) != nil {
 		t.Fatal("the hold did not lift once")
 	}
 	if len(e.P.privateSites(siteActive)) != 1 || len(e.sitePeers()) != 1 || st.State != siteActive {
