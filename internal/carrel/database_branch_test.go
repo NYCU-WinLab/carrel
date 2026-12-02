@@ -162,3 +162,35 @@ func TestAFailedBranchCopyLeavesTheRecordInError(t *testing.T) {
 		t.Fatalf("record: %s", encoded(m))
 	}
 }
+
+// After the copy, jobs on the branch wait for its readiness, as for any new
+// machine (#1264 review).
+func TestJobsOnABranchWaitForItsReadiness(t *testing.T) {
+	p, b := fixture(t)
+	seedDatabase(p, "db", 10101)
+	p.sshProbe = func(context.Context, D) bool { return true }
+	var created D
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "inventory":
+			return baseInventory(), nil
+		case "branch_copy":
+			return D{"state": "copied"}, nil
+		case "create":
+			created = obj(r["machine"])
+			return D{}, nil
+		}
+		return D{"status": "running"}, nil
+	}
+	runQueue(p)
+	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+	id := str(obj(r["operation"])["id"])
+	awaitState(t, p, id, "waiting_for_guest")
+	power := member(p, "machine_power", D{"machine": "db-b", "action": "shutdown", "wait_seconds": 0})
+	waiting := awaitState(t, p, str(obj(power["operation"])["id"]), "waiting_for_machine_operation")
+	if waiting["state"] != "waiting" {
+		t.Fatalf("branch job: %s", encoded(waiting))
+	}
+	p.Store.Put("guest_reports", created["vmid"], 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
+	awaitState(t, p, id, "succeeded")
+}

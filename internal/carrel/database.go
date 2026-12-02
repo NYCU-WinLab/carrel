@@ -442,6 +442,10 @@ func (e *Execution) PerformBranchCopy() {
 		return c
 	}
 	if err := attempt(func() { e.Call(D{"op": "branch_copy", "machine": m}) }); err != nil {
+		if e.Ctx.Err() != nil {
+			// A shutdown cut the call: the restarted job copies again.
+			panic(err)
+		}
 		e.P.writer.Lock()
 		defer e.P.writer.Unlock()
 		if c := e.S.Get("machines", str(m["vmid"])); c != nil && equal(machineIdentity(c), identity) {
@@ -456,6 +460,9 @@ func (e *Execution) PerformBranchCopy() {
 		m = current()
 		delete(m, "branch_copy")
 		e.Provision(m, false)
+		// Jobs on the branch wait for its readiness, as for any new machine.
+		e.Op["phase"] = "waiting_for_guest"
+		e.P.Operations.Save(e.Op)
 	}()
 	e.WaitReady(m, "")
 }

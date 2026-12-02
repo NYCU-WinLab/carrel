@@ -722,7 +722,7 @@ def owned(m, allow_provisioning=False, node=None):
         if allow_provisioning and kind == "qemu" and manifest.exists():
             saved = json.loads(manifest.read_text())
             marker = provision_marker(m)
-            if saved.get("marker") == marker and cfg.get("description") == marker:
+            if saved.get("marker") == marker and str(cfg.get("description", "")).strip() == marker:
                 return cfg
         raise ValueError("refusing unowned VMID")
     return cfg
