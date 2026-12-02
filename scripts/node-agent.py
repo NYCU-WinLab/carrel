@@ -704,7 +704,8 @@ def branch_source(m):
         raise ValueError("the parent database is not on this node")
     cfg = pve_get(f"/nodes/{NODE}/qemu/{source}/config")
     tags = cfg.get("tags", "").split(";")
-    if "carrel" not in tags or f"tenant-{m['tenant_n']}" not in tags or cfg.get("description") != branch.get("marker"):
+    marker = branch.get("marker")
+    if not marker or "carrel" not in tags or f"tenant-{m['tenant_n']}" not in tags or cfg.get("description", "").strip() != marker:
         raise ValueError("refusing to copy a VMID that is not the parent database")
     if not cfg.get("scsi0", "").startswith(storage_id() + ":"):
         raise ValueError("the parent's disk is not on this node's guest storage")
@@ -2597,6 +2598,10 @@ def cloud_init(m, *, prepared=False, environment="development"):
             *m.get("runcmd", []),
         ],
     }
+    if m.get("branch_of"):
+        # A database branch boots its parent's disk: the parent's login keys
+        # go, once, before cloud-init writes the branch's own.
+        data["bootcmd"] = [["cloud-init-per", "instance", "carrel-branch-keys", "rm", "-f", "/home/user/.ssh/authorized_keys"]]
     if not data["packages"]:
         del data["packages"]
     distro = str(m.get("image", "")).split("-", 1)[0]

@@ -109,7 +109,8 @@ func callTimeout(request D, target string) time.Duration {
 		// not hold jumpMu for the node-sized timeouts.
 		return jumpTimeout
 	}
-	if request["op"] == "create" && obj(request["machine"])["import_volume"] != nil {
+	if request["op"] == "create" && (obj(request["machine"])["import_volume"] != nil || obj(request["machine"])["branch_of"] != nil) {
+		// Or a full copy of a database's disk (#644), up to the node's 2 hours.
 		// Hashing and importing up to 20 GB over NFS (PLAN 7.8).
 		return 3 * time.Hour
 	}

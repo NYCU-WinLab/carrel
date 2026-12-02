@@ -645,6 +645,13 @@ func (e *Execution) CheckBusy(t D) {
 	if id := obj(e.Op["machine_target"])["vmid"]; id != nil {
 		targets[integer(id)] = true
 	}
+	// A database branch copies its parent's disk: it waits for the parent's
+	// moves, restores and freezes like a job on the parent.
+	if parent := obj(obj(e.Op["args"])["database"])["branch_of"]; parent != nil && e.Op["tool"] == "machine_create" {
+		if m := find(e.S.Objects("machines", integer(t["n"])), func(m D) bool { return m["name"] == parent || str(m["vmid"]) == str(parent) }); m != nil {
+			targets[integer(m["vmid"])] = true
+		}
+	}
 	// A frozen machine has no live row to bind; a thaw may be restoring it.
 	if f := e.frozenMachine(t, obj(e.Op["args"])["machine"]); f != nil && obj(e.Op["args"])["machine"] != nil {
 		targets[integer(f["vmid"])] = true

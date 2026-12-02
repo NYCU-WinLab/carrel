@@ -71,6 +71,10 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	creds := filepath.Join(home, "database.env")
 	script := strings.ReplaceAll(databaseSetup, "/home/user/", home+"/")
 	script = strings.ReplaceAll(script, "/etc/postgresql", filepath.Join(dir, "etc", "postgresql"))
+	guest := filepath.Join(dir, "guest.json")
+	must(os.WriteFile(guest, []byte(`{"vmid": 10101, "token": "t"}`), 0o600))
+	script = strings.ReplaceAll(script, "/etc/carrel/guest.json", guest)
+	script = strings.ReplaceAll(script, "find /home/user", "find "+home)
 	run := func() {
 		cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
@@ -128,5 +132,20 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "etc", "postgresql", "carrel-branch")); err == nil {
 		t.Fatal("the branch note stayed")
+	}
+	// A member who rewrote listen_addresses still has the VMID: a copy of
+	// that disk under another VMID is a branch too.
+	must(os.WriteFile(filepath.Join(conf, "conf.d", "carrel.conf"), []byte("listen_addresses = '*'\n"), 0o644))
+	must(os.WriteFile(guest, []byte(`{"vmid": 10102, "token": "t"}`), 0o600))
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.15 uid 0'")
+	stub("openssl", "echo 0011223344556677")
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != "DATABASE_URL=postgresql://shop:0011223344556677@10.200.1.15:5432/shop\n" {
+		t.Fatalf("branch of an edited config: %q", got)
+	}
+	// The same machine again keeps its password.
+	run()
+	if got, _ := os.ReadFile(creds); !strings.Contains(string(got), "0011223344556677") {
+		t.Fatalf("a re-run changed the password: %q", got)
 	}
 }

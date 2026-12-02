@@ -56,8 +56,20 @@ ip=$(ip -4 -o route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 # It is noted before carrel.conf changes, so a run that fails halfway
 # still finishes the branch next time.
 was=$(sed -n "s/^listen_addresses = 'localhost,\(.*\)'$/\1/p" "$dir/conf.d/carrel.conf" 2>/dev/null || true)
-if [ -n "$was" ] && [ "$was" != "$ip" ]; then
+# Also the VMID it last ran as, and the address in its credentials, in case
+# carrel.conf was edited: any one that differs means a branch.
+vmid=$(sed -n 's/.*"vmid": *\([0-9]*\).*/\1/p' /etc/carrel/guest.json 2>/dev/null || true)
+seen=$(cat /etc/postgresql/carrel-vmid 2>/dev/null || true)
+cred=$(sed -n 's/.*@\([0-9.]*\):5432.*/\1/p' ` + databaseCredentials + ` 2>/dev/null || true)
+other=
+if [ -n "$was" ] && [ "$was" != "$ip" ]; then other=1; fi
+if [ -n "$seen" ] && [ "$seen" != "$vmid" ]; then other=1; fi
+if [ -n "$cred" ] && [ "$cred" != "$ip" ]; then other=1; fi
+if [ -n "$other" ]; then
   touch /etc/postgresql/carrel-branch
+fi
+if [ -n "$vmid" ]; then
+  echo "$vmid" > /etc/postgresql/carrel-vmid
 fi
 printf "listen_addresses = 'localhost,%s'\npassword_encryption = 'scram-sha-256'\n" "$ip" > "$dir/conf.d/carrel.conf"
 if ! grep -qxF 'include_if_exists /etc/postgresql/carrel/hba.conf' "$dir/pg_hba.conf"; then
@@ -69,7 +81,8 @@ if [ -e /etc/postgresql/carrel-branch ]; then
   # branch's, and the branch gets a password of its own.
   branch=1
   rm -f /etc/postgresql/carrel/hba.conf /etc/postgresql/carrel/server.crt /etc/postgresql/carrel/server.key /etc/postgresql/carrel/ca.pem "$dir/conf.d/carrel-tls.conf"
-  rm -rf /home/user/.postgresql/carrel /home/user/database-*.env
+  rm -rf /home/user/.postgresql/carrel
+  find /home/user -maxdepth 1 -type f -name 'database-*.env' -delete
 fi
 systemctl restart postgresql
 pw=$(openssl rand -hex 24)
@@ -155,7 +168,9 @@ func withDatabase(m, a D, parent D) D {
 		fail("invalid", "A database is a Debian 13 VM; leave kind and image unset", D{"recovery": "revise_request"})
 	}
 	m["packages"] = append(arr(m["packages"]), "postgresql")
-	m["runcmd"] = append(arr(m["runcmd"]), []any{"sh", "-c", databaseSetup, "carrel-database", name})
+	// First of the member's commands: they find the database set up, and on
+	// a branch they never reach the parent with its credentials.
+	m["runcmd"] = append([]any{[]any{"sh", "-c", databaseSetup, "carrel-database", name}}, arr(m["runcmd"])...)
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
 	// certificates: first boot includes the certificate rules (#644); an
 	// older database does not, so database_access refuses it.
