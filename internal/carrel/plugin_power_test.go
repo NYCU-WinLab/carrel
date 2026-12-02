@@ -23,6 +23,8 @@ type guest struct {
 	calls                       []string
 	refuseStart, ignoreShutdown int
 	boots                       int
+	// oldAgent: the node agent does not know the firewall action.
+	oldAgent bool
 }
 
 func (g *guest) seen() []string {
@@ -58,6 +60,10 @@ func withRewindPlugin(t *testing.T, power string) (*Platform, *fakePlugins, *gue
 			action := str(r["action"])
 			g.calls = append(g.calls, action)
 			switch action {
+			case "firewall":
+				if g.oldAgent {
+					return nil, fmt.Errorf("unsupported machine operation")
+				}
 			case "shutdown":
 				if g.ignoreShutdown > 0 {
 					g.ignoreShutdown--
@@ -297,5 +303,18 @@ func TestARewindMustStopTheGuest(t *testing.T) {
 	reportPlugins(p, bad)
 	if _, left := p.pluginRegistry(); left["disks_rewind"] != "an operation that rewinds the disk must also declare stopped" {
 		t.Fatalf("left out: %v", left)
+	}
+}
+
+// A node agent that does not know the firewall action still gets the guest
+// back: the next reconcile writes the file (#572).
+func TestAnOldNodeAgentStillStartsTheGuest(t *testing.T) {
+	p, _, g := withRewindPlugin(t, "running")
+	g.mu.Lock()
+	g.oldAgent = true
+	g.mu.Unlock()
+	r := member(p, "disks_rewind", D{"machine": "web", "wait_seconds": 10})
+	if obj(r["operation"])["state"] != "succeeded" || obj(obj(r["operation"])["result"])["power_state"] != "running" {
+		t.Fatalf("old agent: %s, calls %v", encoded(r), g.seen())
 	}
 }

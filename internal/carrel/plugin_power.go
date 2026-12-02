@@ -15,6 +15,7 @@ package carrel
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 // pluginMachineFacts are what a plugin learns of the machine it acts on.
@@ -135,7 +136,17 @@ func (e *Execution) restorePluginPower() {
 		// A restore can bring back the guest's firewall file as it was;
 		// carrel writes the current one before the guest runs again (#572).
 		if m := e.S.Get("machines", str(obj(e.Op["machine_target"])["vmid"])); m != nil {
-			e.Call(D{"op": "action", "machine": m, "action": "firewall"})
+			// A node agent older than this action leaves it to the next
+			// reconcile, which writes every guest's file, rather than
+			// keeping the guest stopped.
+			if problem := attemptLogged("plugin_firewall", func() {
+				e.Call(D{"op": "action", "machine": m, "action": "firewall"})
+			}); problem != nil {
+				if !strings.Contains(describe(problem), "unsupported machine operation") {
+					panic(problem)
+				}
+				e.P.kickMaintenance()
+			}
 		}
 		e.P.writer.Lock()
 		pw["firewall"] = true
