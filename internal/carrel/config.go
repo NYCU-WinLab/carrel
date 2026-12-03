@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -329,6 +331,10 @@ func (c Config) dnsOff() bool {
 // HasDNSProvider is false on a site that runs with no DNS provider.
 func (c Config) HasDNSProvider() bool { return !c.dnsOff() }
 
+// CheckingConfig is set by carrel -check-config: the file is checked before
+// the install, so files that the install itself writes may be missing.
+var CheckingConfig bool
+
 // Validate is what main checks before anything opens (ValidateNodes before #189).
 var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
@@ -543,8 +549,14 @@ func (c Config) Validate() error {
 		return fmt.Errorf("a node on the agent transport needs agent_listen, agent_cert_file and agent_key_file")
 	}
 	if c.AgentClientCAFile != "" {
-		if _, err := LoadCertPool(c.AgentClientCAFile); err != nil {
-			return fmt.Errorf("agent_client_ca_file: %w", err)
+		// configure-nodes.py writes this file after the first install: a
+		// config copied from a live site is checked without it (#1274). A
+		// file that is there must still load, and carrel itself needs it.
+		_, missing := os.Stat(c.AgentClientCAFile)
+		if !(CheckingConfig && errors.Is(missing, fs.ErrNotExist)) {
+			if _, err := LoadCertPool(c.AgentClientCAFile); err != nil {
+				return fmt.Errorf("agent_client_ca_file: %w", err)
+			}
 		}
 	}
 	if c.AgentListen != "" {

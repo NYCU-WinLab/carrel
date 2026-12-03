@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +167,18 @@ func TestAgentCertificateConfig(t *testing.T) {
 		if err := base(mut); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) {
 			t.Errorf("%s: %v", want, err)
 		}
+	}
+	// carrel -check-config runs before the install writes the CA file
+	// (#1274): a missing one passes there, a broken one still fails.
+	CheckingConfig = true
+	defer func() { CheckingConfig = false }()
+	if err := base(func(c *Config, _ *NodeConfig) { c.AgentClientCAFile = agentDir + "missing.crt" }); err != nil {
+		t.Fatalf("check-config with the CA file not written yet: %v", err)
+	}
+	broken := filepath.Join(t.TempDir(), "root.crt")
+	must(os.WriteFile(broken, []byte("not a certificate"), 0o600))
+	if err := base(func(c *Config, _ *NodeConfig) { c.AgentClientCAFile = broken }); err == nil {
+		t.Fatal("check-config took a broken CA file")
 	}
 }
 
