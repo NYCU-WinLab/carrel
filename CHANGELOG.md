@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.30.0](https://github.com/NYCU-WinLab/carrel/compare/v0.29.0...v0.30.0) (2026-12-03)
+
+
+### Features
+
+* a minimal site config with no WinLab defaults ([#1267](https://github.com/NYCU-WinLab/carrel/issues/1267)) ([23fcc6c](https://github.com/NYCU-WinLab/carrel/commit/23fcc6cbb75e0d5d506f7fd48477c3eb37d7b40b))
+* install a release on the first exit node with install.sh --release ([#1272](https://github.com/NYCU-WinLab/carrel/issues/1272)) ([458ad0b](https://github.com/NYCU-WinLab/carrel/commit/458ad0b6552bafb2d915cff089faa43d8515dc2a))
+* **install:** ship the default image with each release ([#1276](https://github.com/NYCU-WinLab/carrel/issues/1276)) ([14c361c](https://github.com/NYCU-WinLab/carrel/commit/14c361c15a3faa6965007bfd0161d2b8d15bef04))
+
 ## [0.29.0](https://github.com/NYCU-WinLab/carrel/compare/v0.28.0...v0.29.0) (2026-12-02)
 
 
