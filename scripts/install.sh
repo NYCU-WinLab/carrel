@@ -16,6 +16,7 @@
 #
 # The first exit node:  install.sh --site sites/<site>/cluster.json --admin-key KEY.pub
 #                       [--release vX.Y.Z --config config.json --prepared-dir DIR]
+#                       (--config needs v0.30.0 or newer)
 # Another node:         install.sh --site sites/<site>/cluster.json --join <existing node>
 # A private site:       install.sh --site site.json --agent-archive carrel-vX-linux-amd64.tar.gz --agent-sha256 HEX
 #
@@ -53,7 +54,7 @@ while (($#)); do
 	--agent-sha256) agent_sha256=$2; shift 2 ;;
 	--release) release=$2; shift 2 ;;
 	--config) config=$2; shift 2 ;;
-	-h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -115,6 +116,11 @@ fi
 if [[ -n $config ]]; then
 	[[ -n $release ]] || die "--config needs --release"
 	[[ -f $config ]] || die "--config $config is not a file"
+	# The release checks the file with carrel -check-config (v0.30.0), before
+	# anything on this host changes.
+	if [[ $(printf '%s\n' v0.30.0 "$release" | sort -V | head -n1) != v0.30.0 ]]; then
+		die "--config needs a release from v0.30.0 on; with $release, write CT 100's /etc/carrel/config.json yourself"
+	fi
 fi
 
 # node-agent.py takes a ZFS pool or an LVM thin pool for guests (PLAN 8.2).

@@ -264,9 +264,9 @@ def test_the_example_site_installs_its_first_exit_node(tmp_path):
 def test_the_first_exit_node_installs_a_release_with_its_config(tmp_path):
     config = tmp_path / "config.json"
     config.write_text("{}")
-    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.29.0", "--config", config)
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.30.0", "--config", config)
     assert r.returncode == 0, r.stderr
-    assert f"deploy-go.py --local --release v0.29.0 --config {config}" in r.stdout
+    assert f"deploy-go.py --local --release v0.30.0 --config {config}" in r.stdout
     assert "Next: run install.sh again" not in r.stdout
 
 
@@ -300,3 +300,11 @@ def test_a_release_with_prepared_images_imports_the_minimal_template(tmp_path):
     r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.29.0", "--prepared-dir", tmp_path)
     assert r.returncode == 0, r.stderr
     assert "build-templates.py --prepared-dir" in r.stdout and "--image debian-13-minimal" in r.stdout
+
+
+def test_config_with_a_release_before_check_config_stops_first(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.29.0", "--config", config)
+    assert r.returncode != 0 and "v0.30.0" in r.stderr
+    assert "install-network.py" not in r.stdout
