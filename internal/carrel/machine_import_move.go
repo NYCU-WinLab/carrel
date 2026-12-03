@@ -170,7 +170,7 @@ func (e *Execution) importTargetSecret() string {
 // importStart runs under the writer: it checks what the move needs, reserves
 // the machine record (which is also the quota reservation) and leaves the
 // slow part to PerformMachineImport.
-func (e *Execution) importStart(a D, c importContext, plan D) D {
+func (e *Execution) importStart(a, w D, c importContext, plan D, grants []importGrant) D {
 	cfg := e.P.Config
 	if cfg.ImportTargetEndpoint == "" || cfg.ImportTargetNode == "" || cfg.ImportTargetTokenID == "" || cfg.ImportTargetFingerprint == "" {
 		fail("invalid", "This site does not say where imported guests go: set import_target_endpoint, import_target_node, import_target_token_id and import_target_fingerprint", D{"recovery": "resolve_prerequisite"})
@@ -204,23 +204,44 @@ func (e *Execution) importStart(a D, c importContext, plan D) D {
 	// ZFS lands on the hop storage on its way to the guest storage.
 	hop := c.Hop
 	job := D{"source": c.Source, "guest": c.VMID, "node": c.SourceNode, "api": c.API, "kind": c.Kind, "running": c.Running,
-		"cloud_init_key": cloudInitKey, "hop": hop, "target_node": c.Target.Name, "target_vmid": integer(obj(obj(plan["plan"])["target"])["vmid"])}
+		"cloud_init_key": cloudInitKey, "hop": hop, "target_storage": c.TargetStorage, "target_node": c.Target.Name, "target_vmid": integer(obj(obj(plan["plan"])["target"])["vmid"])}
 	spec := D{"name": name, "kind": c.Kind, "image": "imported", "cpu": c.CPU, "memory_mb": c.Memory, "disk_gb": c.DiskGiB, "node": c.Target.Name,
 		"public_ssh": false, "imported": true, "nested_virt": c.Kind == "vm" && boolean(a["nested_virt"]), "import": pickImport(job),
 		// An imported guest has no carrel reporter: unmanaged, so its
 		// readiness follows SSH alone, as the verification does.
 		"guest_management": 0}
-	m, _ := e.AllocateMachine(t, spec)
-	if integer(m["vmid"]) != integer(job["target_vmid"]) {
-		e.S.Remove("machines", m["vmid"])
-		fail("conflict", "The target slot changed; plan the import again", D{"recovery": "revise_request"})
+	// The machine, its grants and the job commit together (#898 review): a
+	// refusal (the slot or a name taken since the plan) leaves nothing, as
+	// the source has not been changed, and a restart after the commit finds
+	// the job with its machine instead of checking its own grants again.
+	granted := []D{}
+	e.Transaction(func(tx *Execution) {
+		m, _ := tx.AllocateMachine(t, spec)
+		if integer(m["vmid"]) != integer(job["target_vmid"]) {
+			fail("conflict", "The target slot changed; plan the import again", D{"recovery": "revise_request"})
+		}
+		if len(grants) > 0 {
+			granted = tx.grantImport(grants, w, t, fmt.Sprintf("machine_import of guest %d from %s", c.VMID, c.Source))
+			// Kept with the job: a failure that removes the record releases them.
+			kept := []any{}
+			for _, g := range granted {
+				kept = append(kept, pick(g, "kind", "grant"))
+			}
+			job["grants"] = kept
+		}
+		// Not provisioning: nothing waits for a guest report on this machine yet.
+		m["state"] = "importing"
+		tx.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
+		e.Op["import"] = job
+		e.Op["updated_at"] = now()
+		tx.S.Put("operations", e.Op["id"], integer(e.Op["tenant_n"]), e.Op)
+	})
+	e.P.NetBoxKick()
+	out := D{"machine": D{"name": name}, "state": "importing", "plan": plan["plan"]}
+	if len(granted) > 0 {
+		out["grants"] = granted
 	}
-	// Not provisioning: nothing waits for a guest report on this machine yet.
-	m["state"] = "importing"
-	e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
-	e.Op["import"] = job
-	e.P.Operations.Save(e.Op)
-	return D{"machine": D{"name": name}, "state": "importing", "plan": plan["plan"]}
+	return out
 }
 
 // importResume turns a retried import back into its saved job: the record
@@ -234,7 +255,9 @@ func (e *Execution) importResume() (D, bool) {
 		return nil, false
 	}
 	m := e.S.Get("machines", str(integer(job["target_vmid"])))
-	if m == nil || m["state"] != "import_failed" || m["operation_id"] != e.Op["id"] {
+	// importing too: a restart between the commit of the job and the save
+	// of its result dispatches the operation again.
+	if m == nil || (m["state"] != "import_failed" && m["state"] != "importing") || m["operation_id"] != e.Op["id"] {
 		return nil, false
 	}
 	m["state"] = "importing"
@@ -280,6 +303,9 @@ func (e *Execution) PerformMachineImport() {
 			e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
 		} else {
 			e.S.Remove("machines", vmid)
+			// Nothing was imported: its grants go with the record, so a
+			// retry with the same grants is not refused by them (#898).
+			e.releaseImportGrants(obj(e.Op["import"]))
 		}
 	}
 	panic(problem)
@@ -393,10 +419,7 @@ func (e *Execution) verifyImported(m D, target string) D {
 	if !found {
 		reasons = append(reasons, "The guest does not report the address "+ip+"; check its network setup on the console")
 	}
-	probe := probeSSH
-	if e.P.sshProbe != nil {
-		probe = e.P.sshProbe
-	}
+	probe := e.sshProbe()
 	open := false
 	for deadline := time.Now().Add(time.Duration(importVerifySeconds) * time.Second); ; {
 		if open = probe(e.Ctx, m); open || !time.Now().Before(deadline) || !sleep(e.Ctx, importVerifyPoll) {
@@ -530,7 +553,10 @@ func (e *Execution) startMigration(job D, client *http.Client, base, tokenID, se
 		note("cloud_init_dropped", true)
 	}
 
-	storage := importTargetStorage
+	storage := str(job["target_storage"])
+	if storage == "" {
+		fail("conflict", "The import was planned without a target storage; plan the import again", D{"recovery": "revise_request"})
+	}
 	if job["hop"] == true {
 		storage = cfg.ImportHopStorage
 	}
@@ -607,6 +633,11 @@ func (e *Execution) FinishMachineImport(t D) D {
 	}
 	m["state"] = state
 	e.Put("machines", m["vmid"], integer(m["tenant_n"]), m)
+	// A guest left stopped (imported_unverified) keeps its names held: the
+	// old host still answers for them until the owner publishes one.
+	if verify["gated"] != true {
+		e.settleImportGrants(job)
+	}
 	e.P.invalidateInventory()
 	r := D{"machine": D{"name": m["name"]}, "state": state, "source": D{"name": job["source"], "guest": job["guest"], "state": "stopped", "lock": "migrate"}}
 	if used := str(job["stopped_with"]); used != "" {

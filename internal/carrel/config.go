@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/crypto/acme"
@@ -29,10 +33,11 @@ type Config struct {
 	// so a bench can hide one for its control arm. It is server config, not a
 	// tool argument, so the agent under test cannot see or change its arm.
 	SkillsHidden []string `json:"skills_hidden,omitempty"`
-	// Site names this control plane's site in catalog_get, such as b09.
+	// Site names this control plane's site in catalog_get and in the owner
+	// tag of its DNS records, such as b09.
 	Site string `json:"site,omitempty"`
 	// Domain is the site's own DNS zone: tenants get *.<slug>.<domain>.
-	// Empty: winlab.tw.
+	// Required (#1251).
 	Domain string `json:"domain,omitempty"`
 	// PublicHost is the name members reach SSH ports and the jump host
 	// at. Empty: carrel.<domain>.
@@ -82,6 +87,10 @@ type Config struct {
 	KeycloakRealm            string `json:"keycloak_realm,omitempty"`
 	KeycloakClientID         string `json:"keycloak_client_id,omitempty"`
 	KeycloakClientSecretFile string `json:"keycloak_client_secret_file,omitempty"`
+	// AlumniGroup is the group that ends a membership in the alumni check
+	// (#1268); any other group beside it under the same parent keeps it.
+	// Default lab-member/alumni, WinLab's.
+	AlumniGroup string `json:"alumni_group,omitempty"`
 
 	// TelemetryURL is any OTLP/HTTP collector, e.g. https://otel.example:4318:
 	// WARN and ERROR log records, each node's capacity and one span per tool
@@ -98,6 +107,10 @@ type Config struct {
 	HostedRedirects []string `json:"hosted_redirects,omitempty"`
 	SSHJump         bool     `json:"ssh_jump,omitempty"`
 	Fetch           bool     `json:"fetch,omitempty"`
+	// NoGateway is a site whose CT 101 runs the tenant resolver alone, with
+	// no HTTPS gateway (#991): the sync carries the hosts file only, and
+	// nothing that publishes a name is offered. Absent means a gateway.
+	NoGateway bool `json:"no_gateway,omitempty"`
 
 	// BackupStorage and FreezeVerifyWait are read and ignored since #720:
 	// the freeze plugin's environment names the storage and the wait. A
@@ -138,6 +151,31 @@ type Config struct {
 	// step-ca provisioner that issues them (#601).
 	AgentClientCAFile string `json:"agent_client_ca_file,omitempty"`
 	AgentProvisioner  string `json:"agent_provisioner,omitempty"`
+	// PairingListen is the public pairing listener (#1092): the agent of a
+	// member's private site redeems its pairing token there, reached through
+	// a DNAT from the lab public address, never through the gateway.
+	// PairingURL is what that agent dials, such as https://140.113.60.184:8444.
+	// The listener serves PairingCertFile, which must chain to PairingCAFile
+	// and name PairingURL's host; the pairing code pins that CA by its
+	// SHA-256. All 5 are set together or not at all.
+	PairingListen   string `json:"pairing_listen,omitempty"`
+	PairingURL      string `json:"pairing_url,omitempty"`
+	PairingCertFile string `json:"pairing_cert_file,omitempty"`
+	PairingKeyFile  string `json:"pairing_key_file,omitempty"`
+	PairingCAFile   string `json:"pairing_ca_file,omitempty"`
+	// PrivateSiteCACertFile and PrivateSiteCAKeyFile are the CA that signs
+	// private site agents' client certificates (#1153), set together. It is
+	// neither the lab step-ca nor the pairing CA.
+	PrivateSiteCACertFile string `json:"private_site_ca_cert_file,omitempty"`
+	PrivateSiteCAKeyFile  string `json:"private_site_ca_key_file,omitempty"`
+	// DatabaseCACertFile and DatabaseCAKeyFile are the CA that signs the
+	// certificates database machines and their clients use (#644).
+	DatabaseCACertFile string `json:"database_ca_cert_file,omitempty"`
+	DatabaseCAKeyFile  string `json:"database_ca_key_file,omitempty"`
+	// SiteMarksFile keeps the next private site id and octet outside the
+	// store, so a restore of an older store never hands them out again
+	// (#1155). It defaults to site-marks.json next to the database.
+	SiteMarksFile string `json:"site_marks_file,omitempty"`
 	// ServiceEnvKey encrypts services' environment values at rest: 32
 	// bytes in standard base64. Without it service_env is unavailable.
 	ServiceEnvKey string `json:"service_env_key,omitempty"`
@@ -153,6 +191,24 @@ type Config struct {
 
 	VMEnvironment D `json:"vm_environment,omitempty"`
 	NetBox        D `json:"netbox,omitempty"`
+
+	// Sites lists the sites by name, in place of the flat site keys (site,
+	// public_address, nodes, fetch, no_gateway, service_hosts, ipv6_prefix),
+	// PLAN 8.4 (#1036). A config lists 1 until each site has its own
+	// desired state and exit node.
+	Sites []SiteConfig `json:"sites,omitempty"`
+}
+
+// SiteConfig is one site of a config that lists them: one Proxmox cluster,
+// its nodes and what it has.
+type SiteConfig struct {
+	Name          string              `json:"name"`
+	PublicAddress string              `json:"public_address"`
+	Nodes         []NodeConfig        `json:"nodes"`
+	Fetch         bool                `json:"fetch,omitempty"`
+	NoGateway     bool                `json:"no_gateway,omitempty"`
+	ServiceHosts  []ServiceHostConfig `json:"service_hosts,omitempty"`
+	IPv6Prefix    string              `json:"ipv6_prefix,omitempty"`
 }
 
 // NodeConfig names a node and the SSH target that reaches it.
@@ -176,7 +232,6 @@ type NodeConfig struct {
 // Defaults that the readers used to supply at each call site.
 const (
 	defaultCloudflareAPI  = "https://api.cloudflare.com/client/v4"
-	defaultDomain         = "winlab.tw"
 	defaultCertificateDir = "/var/lib/carrel/certificates"
 	defaultZoneDir        = "/var/lib/carrel/zones"
 	defaultSourceDir      = "/var/lib/carrel/sources"
@@ -196,13 +251,67 @@ const (
 // LoadConfig decodes and validates a configuration file.
 func LoadConfig(content []byte) (Config, error) {
 	var c Config
+	if CheckingConfig {
+		content = renameUpgradedKeys(content)
+	}
 	dec := json.NewDecoder(bytes.NewReader(content))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
 		return c, fmt.Errorf("invalid configuration: %w", err)
 	}
 	c = c.WithDefaults()
-	return c, c.Validate()
+	if err := c.Validate(); err != nil {
+		return c, err
+	}
+	// One site is the flat config, so the platform is built as from one.
+	// Two or more stay listed (main refuses them until step 3 of #1036).
+	if len(c.Sites) == 1 {
+		c = c.fold(c.Sites[0])
+	}
+	return c, nil
+}
+
+// upgradedKeys are the keys install-control.py renames when it activates a
+// release (RENAMED_KEYS there). -check-config reads the file before that
+// step (#1268), so it reads them under their new names.
+var upgradedKeys = map[string]string{
+	"function_hosts":        "service_hosts",
+	"function_env_key":      "service_env_key",
+	"function_env_old_keys": "service_env_old_keys",
+}
+
+// renameUpgradedKeys renames the top-level upgradedKeys as activation does:
+// a key already under the new name wins. Content that is not a JSON object
+// comes back unchanged, for the decoder to refuse.
+func renameUpgradedKeys(content []byte) []byte {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(content, &top) != nil || top == nil {
+		return content
+	}
+	changed := false
+	for before, after := range upgradedKeys {
+		if value, ok := top[before]; ok {
+			delete(top, before)
+			if _, taken := top[after]; !taken {
+				top[after] = value
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return content
+	}
+	out, err := json.Marshal(top)
+	if err != nil {
+		return content
+	}
+	return out
+}
+
+// fold is the config with the site's keys in the flat fields and no list.
+func (c Config) fold(s SiteConfig) Config {
+	c.Sites, c.Site, c.PublicAddress, c.Nodes, c.Fetch, c.NoGateway, c.ServiceHosts, c.IPv6Prefix = nil, s.Name, s.PublicAddress, s.Nodes, s.Fetch, s.NoGateway, s.ServiceHosts, s.IPv6Prefix
+	return c
 }
 
 // WithDefaults fills every optional value the control plane reads.
@@ -217,9 +326,15 @@ func (c Config) WithDefaults() Config {
 			*v = d
 		}
 	}
+	if c.Database != "" && c.Database != ":memory:" {
+		def(&c.SiteMarksFile, filepath.Join(filepath.Dir(c.Database), "site-marks.json"))
+	}
 	def(&c.CloudflareAPI, defaultCloudflareAPI)
-	def(&c.Domain, defaultDomain)
-	def(&c.PublicHost, "carrel."+c.Domain)
+	if c.Domain != "" {
+		def(&c.PublicHost, "carrel."+c.Domain)
+		// The control plane's own name, public or private (#1252).
+		def(&c.Origin, "https://carrel."+c.Domain)
+	}
 	def(&c.CertificateDir, defaultCertificateDir)
 	def(&c.ZoneDir, defaultZoneDir)
 	def(&c.SourceDir, defaultSourceDir)
@@ -248,27 +363,101 @@ func (c Config) WithDefaults() Config {
 	return c
 }
 
+// dnsOff reports a site with no DNS provider: neither the zone nor its token
+// is set. Then nothing under the site's domain is published or checked, and
+// the control plane's own certificate is the operator's to provide. One of
+// the two set without the other is a mistake, not a choice, and keeps failing
+// where it is used.
+func (c Config) dnsOff() bool {
+	return c.CloudflareZone == "" && c.CloudflareToken == ""
+}
+
+// HasDNSProvider is false on a site that runs with no DNS provider.
+func (c Config) HasDNSProvider() bool { return !c.dnsOff() }
+
+// CheckingConfig is set by carrel -check-config: the file is checked before
+// the install, so files that the install itself writes may be missing.
+var CheckingConfig bool
+
 // Validate is what main checks before anything opens (ValidateNodes before #189).
+var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
 func (c Config) Validate() error {
-	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {
+	if len(c.Sites) > 0 {
+		if c.Site != "" || c.PublicAddress != "" || len(c.Nodes) > 0 || c.Fetch || c.NoGateway || len(c.ServiceHosts) > 0 || c.IPv6Prefix != "" {
+			return errors.New("sites replaces site, public_address, nodes, fetch, no_gateway, service_hosts and ipv6_prefix: set one or the other")
+		}
+		// Each site is checked as the flat config it would be alone; the
+		// names and the nodes must also keep apart across sites.
+		sites, nodes := map[string]bool{}, map[string]bool{}
+		for _, s := range c.Sites {
+			if s.Name == "" {
+				return errors.New("each site needs a name")
+			}
+			if !sitePattern.MatchString(s.Name) {
+				return fmt.Errorf("site %q must be a lower-case DNS label of up to 32 characters, such as b09", s.Name)
+			}
+			if sites[s.Name] {
+				return fmt.Errorf("duplicate site %s", s.Name)
+			}
+			sites[s.Name] = true
+			if len(s.Nodes) == 0 {
+				return fmt.Errorf("site %s: nodes must list at least one node", s.Name)
+			}
+			for _, n := range s.Nodes {
+				if nodes[n.Name] {
+					return fmt.Errorf("site %s: duplicate node %s", s.Name, n.Name)
+				}
+				nodes[n.Name] = true
+			}
+			if err := c.fold(s).Validate(); err != nil {
+				return fmt.Errorf("site %s: %w", s.Name, err)
+			}
+		}
+		return nil
+	}
+	// No public address is a site reached on its private network alone
+	// (#1252): public entry is off and SSH goes through the jump host.
+	if ip, err := netip.ParseAddr(c.PublicAddress); c.PublicAddress != "" && (err != nil || !ip.Is4()) {
 		return errors.New("public_address must be an IPv4 address")
+	}
+	// The guest firewall admits SSH from the tenant and the infra
+	// containers only: with no public port, the jump host is the way in.
+	if c.PublicAddress == "" && !c.SSHJump {
+		return errors.New("a site with no public_address needs ssh_jump: its machines have no public SSH port")
 	}
 	if c.OriginHost() == "" {
 		return errors.New("origin is required")
 	}
-	if c.Domain != "" && !zonePattern.MatchString(c.Domain) {
-		return errors.New("domain must be a lower-case DNS name, such as winlab.tw")
+	// No default: a wrong zone would name every tenant's hosts and
+	// certificates after another organization (#1251).
+	if c.Domain == "" {
+		return errors.New("domain is required: the DNS zone carrel names hosts under, such as example.org")
+	}
+	if !zonePattern.MatchString(c.Domain) {
+		return errors.New("domain must be a lower-case DNS name, such as example.org")
+	}
+	// The site's name goes into the owner tag of its DNS records (#828):
+	// one DNS label, as configure-nodes.py takes it, keeps tags of two
+	// sites apart and inside the provider's comment limit.
+	if c.Site != "" && !sitePattern.MatchString(c.Site) {
+		return errors.New("site must be a lower-case DNS label of up to 32 characters, such as b09")
 	}
 	// The gateway builds the origin site in the site's own zone, where its
 	// certificate is issued, and refuses any other host (#794).
-	if zone := or(c.Domain, defaultDomain); !under(c.OriginHost(), zone) || c.OriginHost() == zone {
+	if zone := c.Domain; !under(c.OriginHost(), zone) || c.OriginHost() == zone {
 		return errors.New("origin must be a host under domain, such as carrel." + zone)
 	}
 	if c.PublicHost != "" && !zonePattern.MatchString(c.PublicHost) {
-		return errors.New("public_host must be a lower-case DNS name, such as carrel.winlab.tw")
+		return errors.New("public_host must be a lower-case DNS name, such as carrel.example.org")
 	}
 	if err := c.OIDC.Validate(); err != nil {
 		return err
+	}
+	// Who may sign in has no default: an empty list would refuse everyone,
+	// and the alumni schedule would then suspend every tenant (#1251).
+	if c.Issuer != "" && (len(c.OIDC.AdminGroups) == 0 || len(c.OIDC.MemberGroups) == 0) {
+		return errors.New("oidc.admin_groups and oidc.member_groups are required with issuer: the groups whose members are admins and members")
 	}
 	if c.IPv6Prefix != "" {
 		if _, err := ipv6Prefix(c.IPv6Prefix); err != nil {
@@ -308,6 +497,16 @@ func (c Config) Validate() error {
 		}
 		if c.KeycloakRealm == "" || c.KeycloakClientID == "" || c.KeycloakClientSecretFile == "" {
 			return errors.New("keycloak_url needs keycloak_realm, keycloak_client_id and keycloak_client_secret_file")
+		}
+		if g := c.AlumniGroup; g != "" && (strings.HasPrefix(g, "/") || strings.HasSuffix(g, "/") || !strings.Contains(g, "/") || strings.ContainsAny(g, "*?[")) {
+			return errors.New("alumni_group must be a group path under a parent, such as lab-member/alumni, with no leading or trailing slash or pattern")
+		}
+		// Sign-in and the alumni check must agree: a group that lets its
+		// members sign in cannot also end their membership.
+		// Only a configured group is checked: configs from before
+		// alumni_group keep working with the default.
+		if g := c.AlumniGroup; g != "" && (matchesAny(c.OIDC.AdminGroups, g) || matchesAny(c.OIDC.MemberGroups, g)) {
+			return fmt.Errorf("alumni_group %q matches an oidc admin or member group pattern: sign-in would accept the group that the alumni check suspends", g)
 		}
 		if strings.ContainsAny(c.KeycloakRealm, "/?#\\%") || c.KeycloakRealm == "." || c.KeycloakRealm == ".." || url.PathEscape(c.KeycloakRealm) != c.KeycloakRealm {
 			// The lookup sends url.PathEscape(realm); a realm that changes
@@ -404,14 +603,29 @@ func (c Config) Validate() error {
 		return fmt.Errorf("a node on the agent transport needs agent_listen, agent_cert_file and agent_key_file")
 	}
 	if c.AgentClientCAFile != "" {
-		if _, err := LoadCertPool(c.AgentClientCAFile); err != nil {
-			return fmt.Errorf("agent_client_ca_file: %w", err)
+		// configure-nodes.py writes this file after the first install: a
+		// config copied from a live site is checked without it (#1274). A
+		// file that is there must still load, and carrel itself needs it.
+		_, missing := os.Stat(c.AgentClientCAFile)
+		if !(CheckingConfig && errors.Is(missing, fs.ErrNotExist)) {
+			if _, err := LoadCertPool(c.AgentClientCAFile); err != nil {
+				return fmt.Errorf("agent_client_ca_file: %w", err)
+			}
 		}
 	}
 	if c.AgentListen != "" {
 		if _, err := netip.ParseAddrPort(c.AgentListen); err != nil {
 			return fmt.Errorf("agent_listen must be an address and port, such as 10.200.0.3:8443")
 		}
+	}
+	if err := c.validatePairing(); err != nil {
+		return err
+	}
+	if err := c.validatePrivateSiteCA(); err != nil {
+		return err
+	}
+	if err := c.validateDatabaseCA(); err != nil {
+		return err
 	}
 	if len(c.ServiceEnvOldKeys) > 0 && c.ServiceEnvKey == "" {
 		return fmt.Errorf("service_env_old_keys needs service_env_key")

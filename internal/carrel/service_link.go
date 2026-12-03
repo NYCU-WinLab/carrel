@@ -45,6 +45,10 @@ func (e *Execution) serviceLink(a, t D) D {
 		fail("invalid", "A preview is not linked; link the service it previews")
 	}
 	previews := boolean(a["previews"])
+	if previews {
+		// A preview's address is a name under the tenant's domain.
+		e.requireSiteNames()
+	}
 	if !dry {
 		// Another repository starts unpinned; the same one keeps its id.
 		moved := f["repo"] != repo

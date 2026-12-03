@@ -13,7 +13,7 @@ func TestPowerWaitsAndReturnsObservedMachine(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			p, b := fixture(t)
 			seedMachine(p, "dev", 10100)
-			before := p.execution(context.Background()).Quota(p.Store.TenantN(1))
+			before := p.execution(context.Background()).Quota(p.Store.TenantN(1), "")
 			state := "stopped"
 			if action == "pause" {
 				state = "paused"
@@ -36,7 +36,7 @@ func TestPowerWaitsAndReturnsObservedMachine(t *testing.T) {
 			if b.count("action") != 1 || b.count("inventory") != 0 || b.count("reconcile") != 0 {
 				t.Fatal("unnecessary infrastructure calls")
 			}
-			if !equal(p.execution(context.Background()).Quota(p.Store.TenantN(1)), before) || len(p.Store.Objects("machines")) != 1 {
+			if !equal(p.execution(context.Background()).Quota(p.Store.TenantN(1), ""), before) || len(p.Store.Objects("machines")) != 1 {
 				t.Fatal("power operation removed the allocation")
 			}
 		})
@@ -167,7 +167,7 @@ func TestSummaryPreservesFullDurableResultAndIdempotency(t *testing.T) {
 	p, _ := fixture(t)
 	m := seedMachine(p, "dev", 10100)
 	e := p.execution(context.Background())
-	op := D{"id": "done", "tenant_n": 1, "tool": "machine_create", "state": "succeeded", "created_at": 100.25, "updated_at": 128.536, "result": mutationResult(e.Quota(p.Store.TenantN(1)), D{"ok": true, "machine": e.PublicMachine(m, nil)}, false)}
+	op := D{"id": "done", "tenant_n": 1, "tool": "machine_create", "state": "succeeded", "created_at": 100.25, "updated_at": 128.536, "result": mutationResult(e.Quota(p.Store.TenantN(1), ""), D{"ok": true, "machine": e.PublicMachine(m, nil)}, false)}
 	p.Store.Put("operations", "done", 1, op)
 	app := NewApp(p, nil)
 	args := D{"id": "done"}
@@ -206,7 +206,7 @@ func TestAQuotaRefusalNamesTheSameDimensionEveryTime(t *testing.T) {
 	p, _ := fixture(t)
 	e := p.execution(context.Background())
 	for range 20 {
-		f, _ := attempt(func() { e.Quota(p.Store.TenantN(1), D{"vcpu": 100, "memory_mb": 1 << 30, "disk_gb": 1 << 20}) }).(Failure)
+		f, _ := attempt(func() { e.Quota(p.Store.TenantN(1), "", D{"vcpu": 100, "memory_mb": 1 << 30, "disk_gb": 1 << 20}) }).(Failure)
 		err := obj(f.Result["error"])
 		if err["dimension"] != "disk_gb" || len(arr(err["violations"])) != 3 || fmt.Sprint(obj(err["quota_after"])["over_limit"]) != "[disk_gb memory_mb vcpu]" {
 			t.Fatal(err)

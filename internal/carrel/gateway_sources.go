@@ -179,6 +179,11 @@ func machineTarget(d D, machines map[int]D, vips map[string]D, frozen map[int]in
 		target = machines[integer(d["vmid"])]
 	}
 	owner := integer(d["tenant_n"])
+	if boolean(d["site_entry"]) {
+		// A private site's machine, live (#1102): the lab state has no
+		// such machine, so the control plane gives its address.
+		return owner, str(d["ip"])
+	}
 	if n, parked := frozen[integer(d["vmid"])]; target == nil && d["vip"] == nil && parked && n == owner {
 		// No address: the route answers 503 (forward).
 		return owner, ""
@@ -217,6 +222,9 @@ func appendOriginSite(lines []string, certificates map[string]D, origin string, 
 	// The origin lives in the site's own zone, where its certificate is issued.
 	if !originPattern.MatchString(origin) || origin == specialZone || !under(origin, specialZone) {
 		fail("conflict", "Invalid origin host")
+	}
+	if skipExpired(originBundle, origin) {
+		return lines
 	}
 	// "_origin" is no tenant label, so no slug can take its directory.
 	certificates["_origin"] = checkedPair(originBundle, origin)
@@ -274,6 +282,9 @@ func appendTenantSites(lines []string, certificates map[string]D, routes map[str
 		if bundle == nil {
 			fail("conflict", "Missing domain certificate", D{"tenant": slug})
 		}
+		if skipExpired(bundle, "*."+slug+"."+specialZone) {
+			continue
+		}
 		certificates[slug] = checkedPair(bundle, "probe."+slug+"."+specialZone)
 		lines = append(lines, "https://*."+slug+"."+specialZone+" {", " tls "+gatewayCerts+"/"+slug+"/fullchain.pem "+gatewayCerts+"/"+slug+"/privkey.pem")
 		// Caddy runs a handle without a matcher after every named one, so a
@@ -305,6 +316,9 @@ func appendGrantSites(lines []string, certificates map[string]D, grants map[stri
 		bundle := byName[lineage]
 		if bundle == nil {
 			fail("conflict", "Missing domain certificate", D{"grant": g.ID})
+		}
+		if skipExpired(bundle, g.Name) {
+			continue
 		}
 		probe := g.Name
 		if g.Kind == "wildcard" {

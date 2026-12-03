@@ -79,7 +79,7 @@ Oversized arguments are rejected before queueing or reserving resources, includi
 Use the known machine name directly. Normal member work does not need operator memories,
 infrastructure runbooks, hypervisor access, or a preliminary list/quota/catalog call.
 Choose the tenant only for project resources or an explicitly selected account.
-For feature questions, use `catalog_get`. Its `sites` list each site's features (snapshot, machine_freeze, machine_migrate, image_import, services) with `available` and, where missing, the `reason`; a tool of a missing feature fails with `unsupported` and names the sites that have it. If tool discovery is necessary, list names first and
+For feature questions, use `catalog_get`. Its `sites` list each site's features (snapshot, machine_freeze, machine_migrate, image_import, domains, site_names, services) with `available` and, where missing, the `reason`; a tool of a missing feature fails with `unsupported` and names the sites that have it. If tool discovery is necessary, list names first and
 inspect only the relevant tool definitions instead of dumping every description and repeated instructions.
 
 | Request | Direct tool call |
@@ -91,7 +91,9 @@ inspect only the relevant tool definitions instead of dumping every description 
 | Restart | `machine_power(machine="sandbox", action="reboot")` |
 | Pause / continue a VM | `machine_power(machine="sandbox", action="pause" / "resume")` |
 | Change RAM | `machine_resize(machine="sandbox", memory_mb=4096)` |
+| A PostgreSQL database | `machine_create` with `database: {name}`; the connection string is in `~/database.env` on the machine, read over SSH |
 | Save / restore disk contents | `snapshot_create` / `snapshot_rollback` with the machine and snapshot name |
+| Back up every day / restore a backup | `backup_enable` with `schedule: daily`, then `backup_list` and `backup_restore` with the backup's time |
 | Publish a running service | `domain_add` for HTTPS, `port_open` for TCP/UDP |
 | Permanently remove it | `machine_delete(machine="sandbox", confirm="sandbox")` |
 
@@ -337,7 +339,7 @@ When a temporary quota grant expires, the limit returns to its previous value an
 reports any excess. Existing machines keep running. Growth in the exceeded dimension is blocked;
 cleanup and reductions remain available. Administrator suspension is a separate explicit action.
 
-Snapshots use separate `snapshot_gb` (default 200 GiB) and `snapshots` (default 4) limits.
+Snapshots use separate `snapshot_gb` (default 200 GiB) and `snapshots` (default 4) limits. A daily backup schedule counts 7 times the machine's disk in `backups_gb` (default 200 GiB).
 `snapshot_gb` counts the space that only the tenant's snapshots hold, as the nodes last measured
 it: a 40 GiB VM with two snapshots that differ from the disk by 3 GiB uses 40 GiB `disk_gb` and
 3 GiB `snapshot_gb`. A new snapshot holds nothing, so it is refused only while the tenant is already
@@ -349,15 +351,16 @@ snapshot is refused when its disk would not fit in the node's physical headroom,
 storage is above the admission ceiling. `capacity_get` reports the storage watermark (`ok`,
 `warning` above 70 percent real use, `blocked` above 80, `critical` above 85). `quota_get` and
 `snapshot_list` expose timestamped actual snapshot-retained bytes, sampled from ZFS
-`usedbysnapshots`. Shared blocks are counted once.
+`usedbysnapshots`. Shared blocks are counted once. A node that keeps guests on an LVM thin pool
+does not measure snapshot bytes, so there each snapshot counts at the size of its disk.
 Accounting sample failure does not release quota charges. Rollback can briefly stop a VM, restores
 its previous power state, and waits for readiness if it was running. It is still a disk-only rollback.
 
 ## Freeze a machine you do not need now
 
-`machine_freeze` parks a **stopped** machine: carrel backs it up to the Proxmox Backup Server, checks the
-backup and only then removes the machine from the cluster. A failed or unchecked backup leaves the
-machine as it was. A frozen machine appears in `machine_list` with `state=frozen`; it frees `vcpu`,
+`machine_freeze` parks a **stopped** machine: carrel backs it up to the site's backup storage and only
+then removes the machine from the cluster. On a Proxmox Backup Server it first waits until the server
+has verified the backup. A failed or unverified backup leaves the machine as it was. A frozen machine appears in `machine_list` with `state=frozen`; it frees `vcpu`,
 `memory_mb`, `disk_gb` and `machines`, keeps its name, internal address, domains, ports and peers, and
 charges its configured disk size to `frozen_gb` (default 200 GiB, like `disk_gb`; `quota_request` raises
 it) and its address to `ips`. `machine_thaw` restores it with the same name and address; it needs the
@@ -368,10 +371,14 @@ Freeze is refused while the machine runs, has disk snapshots (delete them first;
 backup) or holds a bound public IP, a fixed public port or a special domain. Release those first; they
 are shared and scarce. The backup is the only copy: freezing is not an off-site backup.
 
-Admins set this up by hand; carrel does not manage PBS. Add the datastore to Proxmox VE as a PBS storage
-(use a namespace of its own for frozen machines) and turn on **Verify New Snapshots** for the datastore:
-a machine is removed only after PBS reports its backup verified, so without it every freeze fails and the
-machine stays. Then install the freeze plugin on every node ("The freeze plugin" in
+Admins set this up by hand; carrel does not manage the backup storage. Any PVE storage that holds
+backups works. With a Proxmox Backup Server, add the datastore to Proxmox VE as a PBS storage (use a
+namespace of its own for frozen machines) and turn on **Verify New Snapshots** for the datastore: a
+machine is removed only after PBS reports its backup verified, so without it every freeze fails and the
+machine stays. A storage of any other type (a directory, NFS) verifies no backup: there the machine is
+removed once the backup task ended well and the backup is on the storage with a size, so nothing has
+read the backup back. On a cluster of more than one node the storage must be shared, since a thaw runs
+on any node. Then install the freeze plugin on every node ("The freeze plugin" in
 [`operator-handbook.md`](operator-handbook.md)); its environment names the storage and the wait for the
 verification. `/etc/carrel/config.json` keeps two settings:
 
@@ -383,6 +390,8 @@ verification. `/etc/carrel/config.json` keeps two settings:
 `frozen_total_gb` caps the frozen disk space across every tenant. carrel marks each backup protected once
 PBS has verified it, so PBS prune jobs skip it from then on; still keep prune jobs off the frozen
 namespace, and never delete its backups by hand: `machine_delete` and `machine_thaw` remove them.
+The PBS account that PVE signs in with needs `Datastore.Prune` on the datastore (for example the role
+`DatastorePowerUser`) as well, or the removal fails and the backup is kept.
 
 The cluster may also run scheduled backups of the same machines, into this storage or another. carrel
 tells its own backups apart by their notes (`carrel-freeze <site> <run>`) and never reads, reuses, counts or
@@ -439,7 +448,7 @@ Implemented: VM/CT lifecycle, stable image templates, public SSH/port grants, te
 private L2 networks and NICs, explicit cross-tenant TCP grants, snapshots, quota requests/approval,
 audit records, and reconciliation. [The rollout record](b09-rollout-record.md#154-member-platform-deployment) records the
 implementation and remaining milestones. Custom images/imports, console/access recovery, special
-names, skills, PBS/observability and alumni scheduling remain to be implemented.
+names, skills and PBS/observability remain to be implemented.
 
 The B09 site is the four-node PVE cluster `carrel` ([sites/b09/cluster.json](../sites/b09/cluster.json)),
 on ZFS `local-zfs`. Its first exit node, `carrel01`, holds the public address `140.113.60.184`,
@@ -447,6 +456,13 @@ CT 100 (the control plane) and CT 101 (the TLS gateway and tenant DNS). Tenant S
 management jump account. [sites/b09/ssh-config.example](../sites/b09/ssh-config.example) contains
 administrator aliases. Hypervisor administrators can technically read disks; Carrel exposes no general guest
 execution or file-reading API. Verification uses disposable guests and their owner's SSH key.
+
+## When you leave the lab
+
+When your account is disabled or moved to `lab-member/alumni`, your machines keep running for 30
+days. After that carrel stops them and suspends your tenant; disks stay, and an admin can resume it.
+A project tenant follows its Keycloak group: the same happens when the group is gone or none of its
+members is still in the lab. Copy what you need off your machines before the 30 days end.
 
 ## Install from an ISO
 

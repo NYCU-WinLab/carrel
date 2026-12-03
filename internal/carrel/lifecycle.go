@@ -35,6 +35,19 @@ func (e *Execution) freeSlot(t D) int {
 	}
 	return slot
 }
+
+// machineAddress is the address of tenant n's host on site st: 10.200.N.host
+// on a lab site, 10.O.N.host on a private site (PLAN 8.4).
+func machineAddress(st site, n, host int) string {
+	if st.Kind == siteKindPrivate {
+		if p := privateTenantPrefix(st.Prefix, n); p != "" {
+			return strings.TrimSuffix(p, "0/24") + strconv.Itoa(host)
+		}
+		fail("backend_unavailable", "The private site has no address pool", D{"site": st.Name, "recovery": "contact_administrator"})
+	}
+	return fmt.Sprintf("10.200.%d.%d", n, host)
+}
+
 func (e *Execution) AllocateMachine(t, spec D) (D, portGrant) {
 	n := integer(t["n"])
 	slot := e.freeSlot(t)
@@ -43,9 +56,17 @@ func (e *Execution) AllocateMachine(t, spec D) (D, portGrant) {
 	if e.Op != nil {
 		op = e.Op["id"]
 	}
-	m := merge(spec, D{"vmid": vmid, "tenant_n": n, "ip": fmt.Sprintf("10.200.%d.%d", n, 10+slot), "host": 10 + slot, "mac": fmt.Sprintf("02:ca:%02x:%02x:00:01", n, slot), "state": "provisioning", "created_at": time.Now().Unix(), "allocation_id": randomID(), "nics": []D{}, "operation_id": op})
+	at := e.P.siteOfNode(str(spec["node"]))
+	m := merge(spec, D{"vmid": vmid, "tenant_n": n, "ip": machineAddress(at, n, 10+slot), "host": 10 + slot, "mac": fmt.Sprintf("02:ca:%02x:%02x:00:01", n, slot), "state": "provisioning", "created_at": time.Now().Unix(), "allocation_id": randomID(), "nics": []D{}, "operation_id": op})
+	if at.Kind == siteKindPrivate {
+		// The guest reports to its own gateway, where the site's agent
+		// relays it (#1099); a lab guest reports to the control plane.
+		m["report_base"] = "http://" + machineAddress(at, n, 1) + ":8080"
+	}
 	e.Put("machines", vmid, n, m)
-	if m["public_ssh"] == false {
+	// A private site has no public entry yet (#1102): its machines get no
+	// SSH port on the lab's address.
+	if m["public_ssh"] == false || at.Kind == siteKindPrivate || at.PublicAddress == "" {
 		return m, portGrant{}
 	}
 	port := e.AllocatePort(t)
@@ -91,6 +112,7 @@ func (e *Execution) NetworkSpec(t, a D, existing []D) D {
 				fail("invalid", "Private subnet overlaps infrastructure")
 			}
 		}
+		e.refusePrivatePool(n, prefix)
 		for _, v := range existing {
 			if v["mode"] == "managed" && str(v["cidr"]) != "" {
 				p, err := netip.ParsePrefix(str(v["cidr"]))
@@ -196,10 +218,7 @@ func (e *Execution) WaitReady(original D, previousBoot string) {
 			fail("conflict", "Machine allocation changed while waiting for readiness")
 		}
 		e.RequireActive(integer(m["tenant_n"]))
-		probe := probeSSH
-		if e.P.sshProbe != nil {
-			probe = e.P.sshProbe
-		}
+		probe := e.sshProbe()
 		ssh := probe(e.Ctx, m)
 		r := e.S.guestReport(id)
 		var reportedAt float64
@@ -366,6 +385,27 @@ func probeServicePort(ctx context.Context, m D) bool {
 	return true
 }
 
+// sshProbe is how carrel checks that a machine's SSH answers: dialed from
+// the control plane on a lab site, and by the node on a private site, which
+// sits behind its owner's NAT (#1099).
+func (e *Execution) sshProbe() func(context.Context, D) bool {
+	if e.P.sshProbe != nil {
+		return e.P.sshProbe
+	}
+	return func(ctx context.Context, m D) bool {
+		if e.P.siteOf(m).Kind != siteKindPrivate {
+			return probeSSH(ctx, m)
+		}
+		var out any
+		if attempt(func() {
+			out = e.Call(D{"op": "probe_ssh", "machine": pick(m, "vmid", "ip")}, e.P.nodeOf(m).Target)
+		}) != nil {
+			return false
+		}
+		return obj(out)["open"] == true
+	}
+}
+
 func probeSSH(ctx context.Context, m D) bool {
 	conn, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(str(m["ip"]), "22"))
 	if err != nil {
@@ -421,11 +461,15 @@ func (e *Execution) GuestReport(body D, source string) D {
 	}
 	e.S.Put("guest_reports", m["vmid"], integer(m["tenant_n"]), D{"vmid": m["vmid"], "initialization_status": init, "application_status": app, "checks": safe, "interfaces": ifs, "failed_step": body["failed_step"], "boot_id": body["boot_id"], "reported_at": now(), "principals": guestPrincipals(body["principals"])})
 	e.P.notifyReport(integer(m["vmid"]))
+	answer := D{}
 	// The VM's principals file (machine_access): the reporter writes it.
 	if m["ca_sync"] == "pull" {
-		return D{"principals": caPrincipals(m)}
+		answer["principals"] = caPrincipals(m)
 	}
-	return D{}
+	for k, v := range e.databaseReport(m, body) {
+		answer[k] = v
+	}
+	return answer
 }
 
 // keepCloudInit stores the files a node reported for a VM, unchanged.
@@ -497,10 +541,30 @@ func (e *Execution) CollectCloudInit() int {
 	return added
 }
 
+// releaseMachineNames gives back the names approved for a private site's
+// machine (#1213), through the grant release path so the DNS record goes
+// too. It runs before the machine's transaction, as the release calls the
+// DNS provider. A release that fails is left to the unused-grant timer: the
+// machine's record must still go.
+func (e *Execution) releaseMachineNames(n int, m D) {
+	if m["allocation_id"] == nil || str(m["allocation_id"]) == "" {
+		return
+	}
+	for _, g := range e.grants(n) {
+		if g.Target == "" || g.Target != str(m["allocation_id"]) || g.VMID != integer(m["vmid"]) {
+			continue
+		}
+		if err := attempt(func() { e.releaseGrant(g, "machine deleted") }); err != nil {
+			slog.Warn("machine_name_not_released", "grant", g.ID, "vmid", m["vmid"], "error", describe(err))
+		}
+	}
+}
+
 // removeMachineRecord drops a deleted machine's apps, runners and record with
 // everything that hangs off its VMID, which frees its quota and reservation.
 func (e *Execution) removeMachineRecord(n int, m D) {
 	e.removeApps(filter(e.S.Objects("apps", n), func(a D) bool { return integer(a["vmid"]) == integer(m["vmid"]) }))
+	e.releaseMachineNames(n, m)
 	e.Transaction(func(tx *Execution) {
 		tx.removeRunners(n, m["vmid"])
 		tx.forgetMachine(n, m)

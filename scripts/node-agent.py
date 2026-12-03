@@ -46,7 +46,7 @@ CT_TEMPLATES = {
 
 
 def storage_id():
-    # One guest storage id per site (PLAN 8.2), a ZFS pool.
+    # One guest storage id per site (PLAN 8.2), a ZFS pool or an LVM thin pool.
     value = json.loads(CONFIG.read_text()).get("storage")
     if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,62}", value):
         raise ValueError("invalid storage id")
@@ -64,16 +64,64 @@ def storage_entry(storage, text=None):
             if name.strip() == storage:
                 found = {"type": kind.strip()}
         elif found is not None and line.strip():
-            key, _, value = line.strip().partition(" ")
+            key, value = (line.split(None, 1) + [""])[:2]
             found[key] = value.strip()
     return found
 
 
+# The kinds of storage a site may keep guests on (#993): a ZFS pool, or an
+# LVM thin pool, which the Proxmox installer makes on a disk without ZFS.
+GUEST_STORAGE_TYPES = ("zfspool", "lvmthin")
+
+
 def storage_definition(storage, text=None):
     found = storage_entry(storage, text)
-    if found is None or found["type"] != "zfspool":
-        raise ValueError("guest storage must be a ZFS pool")
+    if found is None or found["type"] not in GUEST_STORAGE_TYPES:
+        raise ValueError("guest storage must be a ZFS pool or an LVM thin pool")
     return found
+
+
+def thin_metadata_fraction(definition):
+    # A thin pool stops writing to every disk once its metadata is full, well
+    # before its data is: admission reads both (capacity.go).
+    pool = json.loads(run("lvs", "--reportformat", "json", "-o", "metadata_percent",
+                          f"{definition['vgname']}/{definition['thinpool']}", timeout=30))
+    # LVM leaves the field blank when it cannot read the pool's status: an
+    # unknown reading counts as full, so admission stops growth until it returns.
+    # The second value says whether the reading is real, so the control plane
+    # can tell an unreadable pool from a full one.
+    try:
+        percent = float(pool["report"][0]["lv"][0]["metadata_percent"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 1.0, False
+    if 0 <= percent <= 100:
+        return percent / 100, True
+    return 1.0, False
+
+
+def thin_snapshots(definition):
+    # Proxmox lists vm- and base- volumes but not the snap_ LVs of a thin
+    # pool, so a snapshot made outside Carrel is in no count (#1026). The
+    # control plane counts the ones it has no record of.
+    out = json.loads(run("lvs", "--reportformat", "json", "--units", "b", "--nosuffix",
+                         "-o", "lv_name,lv_size", "-S", f"pool_lv={definition['thinpool']}",
+                         definition["vgname"], timeout=30))
+    found = []
+    for lv in out["report"][0]["lv"]:
+        match = re.fullmatch(r"snap_(?:vm|base)-([0-9]+)-disk-[0-9]+_(.+)", lv["lv_name"])
+        if match:
+            found.append({"vmid": int(match[1]), "name": match[2], "bytes": int(float(lv["lv_size"]))})
+    return found
+
+
+def unmeasured_usage(machines):
+    # Thin snapshots share blocks with their disk, and only a dump of the
+    # pool's metadata tells which are a snapshot's alone. Without a sample
+    # the snapshot quota counts each snapshot at the size of its disk.
+    now = time.time()
+    return [{"tenant_n": n, "sampled_at": now, "available": False,
+             "retained_snapshot_bytes": 0, "unique_total_bytes": 0,
+             "accounting": "lvmthin_unmeasured"} for n in sorted({m["tenant_n"] for m in machines})]
 
 
 class StorageUnavailable(RuntimeError):
@@ -208,6 +256,55 @@ def inventory_read(storage):
     }
 
 
+def report_base(m):
+    """Where a guest of a private site reports: its own gateway, where the
+    site's agent relays it (#1099). A lab guest keeps the control plane."""
+    base = m.get("report_base")
+    if base is None:
+        return {}
+    if not isinstance(base, str) or not re.fullmatch(r"http://10\.([1-9]|[1-9][0-9])\.([1-9][0-9]?|1[0-9][0-9]|2[0-4][0-9]|25[0-4])\.1:8080", base):
+        raise ValueError("invalid report base")
+    return {"report_base": base}
+
+
+def owner_site_prefixes(state, n):
+    """The /24s of tenant n's private sites that admit its lab /24, from the
+    lab state's site_peers. A malformed entry is skipped, never trusted."""
+    lab = f"10.200.{n}.0/24"
+    out = []
+    for p in state.get("site_peers") or []:
+        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access", "tenant") != "tenant":
+            continue
+        try:
+            net = ipaddress.IPv4Network(p.get("prefix"))
+        except (ValueError, TypeError):
+            continue
+        if net.prefixlen == 24 and net.subnet_of(ipaddress.IPv4Network("10.0.0.0/8")) and not net.subnet_of(
+            ipaddress.IPv4Network("10.200.0.0/16")
+        ):
+            out.append(str(net))
+    return sorted(set(out))
+
+
+def probe_ssh(m):
+    """Whether a guest's SSH answers, dialed from this node inside the tenant
+    VRF: a private site's guests are behind its owner's NAT (#1099)."""
+    if not isinstance(m, dict):
+        raise TypeError("invalid machine")
+    integer(m.get("vmid"), 10000, 99999)
+    ip = ipaddress.IPv4Address(m.get("ip"))
+    if ip not in ipaddress.IPv4Network("10.0.0.0/8") or ip in ipaddress.IPv4Network("10.200.0.0/16"):
+        raise ValueError("invalid address")
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b"vrf_tenants")
+            s.settimeout(3)
+            s.connect((str(ip), 22))
+            return {"open": s.recv(4).startswith(b"SSH-")}
+    except OSError:
+        return {"open": False}
+
+
 def vmids_present(vmids):
     # A per-VM ACL can hide a guest from /cluster/resources while the parent-path
     # VM.Audit check passes. /etc/pve is cluster-wide and not ACL-filtered.
@@ -288,8 +385,25 @@ def guest_firewall(m, state, config):
     # restricted machine's private NICs stay unfiltered (issue #75).
     machine(m)
     n = m["tenant_n"]
+    base = tenant_base()
+    gateway = f"{base}.{n}.1"
     v6 = site_ipv6()
     address6 = machine_ipv6(m, v6)
+    # A lab guest resolves at CT 101 and reports to the control plane; a
+    # private site's guest does both at its gateway, the node (#1185).
+    infra = (
+        [
+            "OUT ACCEPT -dest 10.200.0.2 -p udp -dport 53",
+            "OUT ACCEPT -dest 10.200.0.2 -p tcp -dport 53",
+            "OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080",
+        ]
+        if base == "10.200"
+        else [
+            f"OUT ACCEPT -dest {gateway} -p udp -dport 53",
+            f"OUT ACCEPT -dest {gateway} -p tcp -dport 53",
+            f"OUT ACCEPT -dest {gateway} -p tcp -dport 8080",
+        ]
+    )
     rules = [
         "[OPTIONS]",
         "enable: 1",
@@ -325,9 +439,7 @@ def guest_firewall(m, state, config):
         # Path MTU discovery for the guest's own sends. proxmox-firewall's
         # allow-icmp chain accepts this today; the rule keeps it if that changes.
         "IN ACCEPT -p icmp -icmp-type fragmentation-needed",
-        "OUT ACCEPT -dest 10.200.0.2 -p udp -dport 53",
-        "OUT ACCEPT -dest 10.200.0.2 -p tcp -dport 53",
-        "OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080",
+        *infra,
     ]
     for peer in state["peers"]:
         # Peering is a grant by the destination owner, scoped to one port.
@@ -342,13 +454,24 @@ def guest_firewall(m, state, config):
         if dst == m["ip"]:
             rules.append(f"IN ACCEPT -source {src} -p {proto} -dport {port}")
     rules += [
-        f"OUT DROP -dest 10.200.{n}.1",
-        f"OUT ACCEPT -dest 10.200.{n}.0/24",
+        f"OUT DROP -dest {gateway}",
+        f"OUT ACCEPT -dest {base}.{n}.0/24",
     ]
     if m.get("network_access", "tenant") == "tenant":
-        rules.append(f"IN ACCEPT -source 10.200.{n}.0/24")
+        rules.append(f"IN ACCEPT -source {base}.{n}.0/24")
         # The tenant's VPN clients count as its network (PLAN 6.11).
         rules.append(f"IN ACCEPT -source 10.201.{n}.0/24")
+        if base != "10.200":
+            # The owner's lab machines, over the site's tunnel (PLAN 8.4),
+            # both ways: the 10/8 drop below would take the way out.
+            rules.append(f"IN ACCEPT -source 10.200.{n}.0/24")
+            rules.append(f"OUT ACCEPT -dest 10.200.{n}.0/24")
+        else:
+            # The other way: a lab machine to its owner's private sites,
+            # whose /24s the exit node routes over wg-sites (staging run, #568).
+            for prefix in owner_site_prefixes(state, n):
+                rules.append(f"IN ACCEPT -source {prefix}")
+                rules.append(f"OUT ACCEPT -dest {prefix}")
     if address6:
         # Rules without an address apply to IPv6 too; these are the IPv6 twins
         # of the tenant and private-range rules (PLAN 6.13).
@@ -408,8 +531,12 @@ def guest_firewall(m, state, config):
             proto = grant["proto"]
             if proto not in ("tcp", "udp"):
                 raise ValueError("invalid protocol")
-            # The exit node DNATs only, so the client's address arrives.
-            rules.append(f"IN ACCEPT -p {proto} -dport {port}")
+            if base != "10.200":
+                # Through the tunnel, from the exit node's entry address (#1102).
+                rules.append(f"IN ACCEPT -source {SITE_ENTRY} -p {proto} -dport {port}")
+            else:
+                # The exit node DNATs only, so the client's address arrives.
+                rules.append(f"IN ACCEPT -p {proto} -dport {port}")
     if binding:
         # The internet reaches a machine with a public address on the ports
         # its owner chose, or on all of them (issue #91).
@@ -431,6 +558,9 @@ def guest_firewall(m, state, config):
     for port in [integer(p, 1, 65535) for p in m.get("service_ports") or []] or [22]:
         rules.append(f"IN ACCEPT -source 10.200.0.3 -p tcp -dport {port}")
         rules.append(f"IN ACCEPT -source 10.200.0.4 -p tcp -dport {port}")
+        if base != "10.200":
+            # A private site's node probes its guests from their gateway (#1099).
+            rules.append(f"IN ACCEPT -source {gateway} -p tcp -dport {port}")
     return "\n".join(rules) + "\n"
 
 
@@ -464,6 +594,57 @@ def api(method, path, **kwargs):
         raise
 
 
+# One site-wide PVE pool for every tenant guest. Tenant isolation stays with
+# tags and VMID ranges; the pool is the single /pool/<name> path to grant on.
+TENANT_POOL = "carrel-tenants"
+TENANT_VMIDS = range(10100, 35500)
+
+
+def ensure_pool():
+    """Create the tenant pool when pvesh does not list it. Idempotent."""
+    pools = json.loads(run("pvesh", "get", "/pools", "--output-format", "json") or "[]")
+    if any(p.get("poolid") == TENANT_POOL for p in pools):
+        return False
+    run("pvesh", "create", "/pools", "--poolid", TENANT_POOL)
+    return True
+
+
+def pool_add(vmid):
+    """Add one tenant guest to the pool; a guest already in it is a no-op."""
+    if type(vmid) is not int or vmid not in TENANT_VMIDS:
+        raise ValueError(f"vmid {vmid!r} is outside the tenant range 10100-35499")
+    ensure_pool()
+    pool = json.loads(run("pvesh", "get", f"/pools/{TENANT_POOL}", "--output-format", "json") or "{}")
+    if any(m.get("vmid") == vmid for m in pool.get("members", [])):
+        return False
+    run("pvesh", "set", f"/pools/{TENANT_POOL}", "--vms", vmid)
+    return True
+
+
+def pool_adopt():
+    """Add this node's existing tenant guests to the pool. Idempotent, add-only.
+
+    A tenant guest is one tagged `carrel` and `tenant-N` whose VMID is in the
+    tenant range. Infra guests (CT 100 and 101) and untagged guests never match.
+    """
+    ensure_pool()
+    pool = json.loads(run("pvesh", "get", f"/pools/{TENANT_POOL}", "--output-format", "json") or "{}")
+    pooled = {m.get("vmid") for m in pool.get("members", [])}
+    moved = []
+    for kind in ("qemu", "lxc"):
+        for g in pve_get(f"/nodes/{NODE}/{kind}"):
+            vmid = g.get("vmid")
+            tags = str(g.get("tags", "")).split(";")
+            if type(vmid) is not int or vmid not in TENANT_VMIDS or vmid in pooled:
+                continue
+            if "carrel" not in tags or not any(re.fullmatch(r"tenant-\d+", t) for t in tags):
+                continue
+            if pool_add(vmid):
+                print(f"pool: added {kind} {vmid} to {TENANT_POOL}", file=sys.stderr)
+                moved.append(vmid)
+    return moved
+
+
 def write(path, data, mode=0o640):
     p = Path(path)
     if p.exists() and p.read_text() == data:
@@ -495,7 +676,7 @@ def machine(m):
     label(m["name"])
     if m["kind"] not in ("vm", "ct"):
         raise ValueError("invalid machine kind")
-    expected = f"10.200.{n}.{m['host']}"
+    expected = f"{tenant_base()}.{n}.{m['host']}"
     if m["ip"] != expected:
         raise ValueError("address does not match tenant")
     if not re.fullmatch(r"02:ca:[0-9a-f:]{11}", m["mac"]):
@@ -514,6 +695,23 @@ def provision_marker(m):
     return "carrel-provision-" + hashlib.sha256(str(m.get("readiness_token", m["name"])).encode()).hexdigest()
 
 
+def branch_source(m):
+    """The VMID of a branch's parent, once it checks: a carrel VM of the same
+    tenant on this node, still the machine carrel named (its marker)."""
+    branch = m["branch_of"]
+    source = integer(branch["vmid"], 100, 999999999)
+    if not (PVE_NODES / NODE / "qemu-server" / f"{source}.conf").exists():
+        raise ValueError("the parent database is not on this node")
+    cfg = pve_get(f"/nodes/{NODE}/qemu/{source}/config")
+    tags = cfg.get("tags", "").split(";")
+    marker = branch.get("marker")
+    if not marker or "carrel" not in tags or f"tenant-{m['tenant_n']}" not in tags or cfg.get("description", "").strip() != marker:
+        raise ValueError("refusing to copy a VMID that is not the parent database")
+    if not cfg.get("scsi0", "").startswith(storage_id() + ":"):
+        raise ValueError("the parent's disk is not on this node's guest storage")
+    return source
+
+
 def owned(m, allow_provisioning=False, node=None):
     vmid = machine(m)
     kind = "qemu" if m["kind"] == "vm" else "lxc"
@@ -524,7 +722,7 @@ def owned(m, allow_provisioning=False, node=None):
         if allow_provisioning and kind == "qemu" and manifest.exists():
             saved = json.loads(manifest.read_text())
             marker = provision_marker(m)
-            if saved.get("marker") == marker and cfg.get("description") == marker:
+            if saved.get("marker") == marker and str(cfg.get("description", "")).strip() == marker:
                 return cfg
         raise ValueError("refusing unowned VMID")
     return cfg
@@ -576,10 +774,27 @@ def mirror_command(image):
 
 def public_ingress():
     # The first exit node holds the public address and terminates ingress (PLAN 15.15).
+    # A private site has neither (PLAN 8.4).
+    # A lab site without public has a private entry instead (#1252).
     s = site()
-    if s["exit_nodes"][0] != NODE:
+    if s.get("private") is True or "public" not in s or s["exit_nodes"][0] != NODE:
         return None
     return str(ipaddress.IPv4Interface(s["public"]["address"]).ip)
+
+
+# The jump host's port on a private entry: 22 there is the node's own SSH.
+PRIVATE_JUMP_PORT = 2222
+
+
+def private_entry():
+    """A lab site with no public address (#1252): the first exit node's
+    underlay address takes HTTPS for the gateway and the jump host's SSH on
+    PRIVATE_JUMP_PORT, from the operator's network only. No granted ports,
+    public addresses, client VPN or site tunnel: the control plane offers none."""
+    s = site() if SITE.exists() else {"private": True}
+    if s.get("private") is True or "public" in s or s["exit_nodes"][0] != NODE:
+        return None
+    return str(ipaddress.IPv4Address(next(n["address"] for n in s["nodes"] if n["name"] == NODE)))
 
 
 def public_interface():
@@ -604,6 +819,9 @@ def public_bindings(state, protected=()):
     if not state.get("public_ips"):
         return []
     s = site()
+    if "public" not in s:
+        # A private site has no lab uplink; its state carries no bindings.
+        return []
     shared = ipaddress.IPv4Interface(s["public"]["address"])
     gateway = ipaddress.IPv4Address(s["public"]["gateway"])
     active = {t["n"] for t in state["tenants"] if t.get("status", "active") == "active"}
@@ -689,8 +907,9 @@ def public_addresses_release():
     old = json.loads(PUBLIC_IPS.read_text())
     if not old:
         return
-    if not Path(f"/sys/class/net/{public_interface()}").exists():
-        # The interface went with the role: only the connections remain.
+    if "public" not in site() or not Path(f"/sys/class/net/{public_interface()}").exists():
+        # The interface went with the role, or with the site's public
+        # address (#1252): only the connections remain.
         for a in sorted(old):
             conntrack_flush(a)
         write(PUBLIC_IPS, "{}")
@@ -716,26 +935,47 @@ def conntrack_flush(address):
 # The public port blocks of tenants 1 to 254 (20000 + 10n to 20009 + 10n).
 TENANT_PORTS = "20010:22549"
 
+# The public pairing listener in CT 100 (#1147), behind "pairing_listener" in
+# the site file; configure-nodes.py keeps the same port.
+PAIRING_PORT = 8444
+
 # Public ports never granted to a tenant as a special port (PLAN 6.10);
 # internal/carrel/special_ports.go keeps the same list.
-NEVER_PORTS = {22, 25, 53, 80, 111, 443, 3128, 8006}
+NEVER_PORTS = {22, 25, 53, 80, 111, 443, 3128, 8006, PAIRING_PORT}
 
 
 def grantable(public):
-    """A special public port: none of the site's own, no tenant block, no client VPN port."""
-    return public not in NEVER_PORTS and not 20000 <= public <= 22549 and not VPN_PORT_BASE <= public <= VPN_PORT_BASE + 254
+    """A special public port: none of the site's own, no tenant block, no client VPN
+    port, not the private sites' tunnel."""
+    return (
+        public not in NEVER_PORTS
+        and not 20000 <= public <= 22549
+        and not VPN_PORT_BASE <= public <= VPN_PORT_BASE + 254
+        and public != SITE_PORT
+    )
 
 
-def ports_nft(state, address, bindings=()):
+def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
     """DNAT the public address: HTTP(S) to the infra gateway, granted ports to
-    machines; and each bound public address to its machine, 1:1 (issue #91)."""
+    machines; and each bound public address to its machine, 1:1 (issue #91).
+    A private entry (#1252) puts the jump host on jump_port, and takes only
+    what arrives on entry_iface, the underlay (#1284)."""
     iface = public_interface() if bindings else ""
     bound = [f'iifname "{iface}" ip daddr {public} dnat to {m["ip"]}' for public, m, _ in bindings]
     rules = [f"ip daddr {address} tcp dport {{ 80, 443 }} dnat to 10.200.0.2"]
+    if SITE.exists() and site().get("no_gateway"):
+        # No HTTPS gateway listens in CT 101 (issue #991).
+        rules = []
     if SITE.exists() and site().get("ssh_jump"):
         # The platform SSH jump host (issue #98) in CT 102.
-        rules.append(f"ip daddr {address} tcp dport 22 dnat to 10.200.0.4")
-    seen = set()
+        to = "10.200.0.4" if jump_port == 22 else "10.200.0.4:22"
+        rules.append(f"ip daddr {address} tcp dport {integer(jump_port, 1, 65535)} dnat to {to}")
+    if SITE.exists() and site().get("pairing_listener") and jump_port == 22:
+        # A member's private site redeems its pairing token here (#1147); the
+        # listener rate limits by the client address, which DNAT keeps. Not
+        # on a private entry (#1252): with no site tunnel, a pairing goes nowhere.
+        rules.append(f"ip daddr {address} tcp dport {PAIRING_PORT} dnat to 10.200.0.3:{PAIRING_PORT}")
+    seen, entry_nets = set(), set()
     for g in state["ports"]:
         n = integer(g["tenant_n"], 1, 254)
         if g.get("special"):
@@ -751,15 +991,30 @@ def ports_nft(state, address, bindings=()):
         ip = ipaddress.IPv4Address(g["ip"])
         # A machine address, or a virtual address of the tenant (issue #146).
         hosts = range(251, 255) if g.get("vip") else range(10, 110)
-        if ip not in ipaddress.IPv4Network(f"10.200.{n}.0/24") or int(str(ip).rsplit(".", 1)[1]) not in hosts:
+        if g.get("site_entry"):
+            # A machine of the tenant's private site (#1102): its /24 there.
+            nets = [ipaddress.IPv4Network(p) for _, _, p in site_peers(state)]
+            net = ipaddress.IPv4Network(f"{ip}/24", strict=False)
+            if net not in nets or net.network_address.packed[2] != n or g.get("vip") or int(str(ip).rsplit(".", 1)[1]) not in hosts:
+                raise ValueError("site entry outside the tenant's private site")
+            entry_nets.add(str(net))
+        elif ip not in ipaddress.IPv4Network(f"10.200.{n}.0/24") or int(str(ip).rsplit(".", 1)[1]) not in hosts:
             raise ValueError("port grant outside tenant network")
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
-    body = "\n".join("  " + r for r in bound + rules)
+    if entry_iface is not None and not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", entry_iface):
+        raise ValueError("invalid entry interface")
+    arriving = [f'iifname "{entry_iface}" {r}' for r in rules] if entry_iface else rules
+    body = "\n".join("  " + r for r in bound + arriving)
     egress = "".join(f'\n  oifname "{iface}" ip saddr {m["ip"]} snat to {public}' for public, m, _ in bindings)
+    if entry_nets:
+        # A public flow to a private site's machine takes SITE_ENTRY as its
+        # source before it enters the VRF, so the answer comes back through
+        # the tunnel (#1102); carrel_site admits only that source.
+        egress += f"\n  ct status dnat ip daddr {{ {', '.join(sorted(entry_nets))} }} snat to {SITE_ENTRY}"
     # The node itself reaches its public address too (issue #48): its own
     # packets take the output hook, not prerouting.
-    local = "\n".join("  " + r for r in rules if "dport 22 dnat to 10.200.0.4" not in r)
+    local = "\n".join("  " + r for r in rules if not re.search(r"dnat to 10\.200\.0\.4(:22)?$", r))
     return f"""add table ip carrel_ports
 flush table ip carrel_ports
 table ip carrel_ports {{
@@ -812,6 +1067,46 @@ def vpn_clients(state):
     return out
 
 
+# Private sites (issue #1109, PLAN 8.4): one WireGuard interface on the exit node
+# with one peer per private site, each allowed its own /24 (10.<site>.<tenant>.0/24)
+# and nothing else. No IPv6 for private sites.
+SITE_DEV = "wg-sites"
+SITE_PORT = 31300
+
+
+def site_peers(state):
+    """The checked private-site peers: [(site, public key, prefix)], sorted by site.
+    A bad key, a prefix that is not a /24 of 10.1 to 10.99, or an overlapping or
+    repeated prefix, key or site refuses the whole list."""
+    out, seen_keys, nets = [], set(), []
+    for p in state.get("site_peers", []):
+        site = integer(p["site"], 1, 99)
+        key = str(p["public_key"])
+        if not WG_KEY.fullmatch(key):
+            raise ValueError("invalid private site public key")
+        try:
+            net = ipaddress.IPv4Network(str(p["prefix"]))
+        except ValueError:
+            raise ValueError("invalid private site prefix") from None
+        if net.prefixlen != 24 or net.network_address.packed[1] != site or not 1 <= net.network_address.packed[2] <= 254:
+            raise ValueError("private site prefix is not a /24 of its own range")
+        if key in seen_keys or any(net.overlaps(o) or s == site for s, o in nets):
+            raise ValueError("private site repeats or overlaps another")
+        seen_keys.add(key)
+        nets.append((site, net))
+        out.append((site, key, str(net)))
+    return sorted(out)
+
+
+def site_wg_conf(state, private_key):
+    """The exit node's WireGuard config for the private sites. Pure: no file or
+    command is touched; the caller holds the private key."""
+    conf = f"[Interface]\nListenPort = {SITE_PORT}\nPrivateKey = {private_key}\n"
+    for site, key, prefix in site_peers(state):
+        conf += f"\n# site {site}\n[Peer]\nPublicKey = {key}\nAllowedIPs = {prefix}\n"
+    return conf
+
+
 def vpn_nft(tenants):
     """A client reaches its own tenant's network and nothing else: not another
     tenant, not the infra or fetch network, not the node, not the internet.
@@ -841,6 +1136,392 @@ table inet carrel_vpn {{
  }}
 }}
 """
+
+
+SITE_JUMP = "10.200.0.4"  # the platform SSH jump host (CT 102)
+
+
+def site_nft(sites):
+    """The nft table for the private-site star (PLAN 8.4). A private site is
+    untrusted: its owner has root. Every site shares SITE_DEV, one WireGuard
+    peer each, so a rule names the site by its /24 (10.<octet>.<tenant>.0/24,
+    which AllowedIPs pins to that peer). A site reaches its owner's own lab
+    10.200.N.0/24 (only when network_access is "tenant"), the jump host and the
+    DNAT targets an admin approved, which are tenant lab addresses only.
+    Everything else is dropped: infrastructure (10.200.0.0/24), management, VPN
+    clients, service egress, the control plane, every other tenant and site.
+    SITE_DEV drops by default, IPv6 included (table inet), and the table loads
+    before the interface is up (as in vpn_apply).
+
+    Each allowed flow has 2 rules: its first direction, and its replies
+    (ct direction reply, same addresses and port). There is no blanket
+    established or related accept: a forged ICMP error or a reply to a flow
+    that never crossed SITE_DEV matches nothing, and when a grant goes away
+    its rules go with it, cutting the flows it allowed. Allowed: from the
+    site, its owner's lab (both ways, network_access "tenant"), the jump
+    host's SSH and its DNAT targets; into the site, SSH from the jump host.
+
+    Into the site also go the lab ports and names an admin approved for its
+    machines ("entries", #1102): a port from SITE_ENTRY, a name from the
+    gateway.
+
+    sites: [{"octet": O (1-99), "tenant_n": owner's serial, "network_access":
+    "tenant" | "restricted", "dnat": [{"ip", "proto", "port"}],
+    "entries": [{"ip", "proto", "port", "source"}]}]. Pure: no I/O."""
+    ingress, egress, seen = [], [], set()
+    dev = SITE_DEV
+    lab_range = ipaddress.IPv4Network("10.200.0.0/16")
+    for site in sorted(sites, key=lambda s: s["octet"]):
+        o = integer(site["octet"], 1, 99)
+        if o == 10:
+            raise ValueError("private site octet 10 is the old host's range")
+        if o in seen:
+            raise ValueError("private site repeats another")
+        seen.add(o)
+        n = integer(site["tenant_n"], 1, 254)
+        own, lab = f"10.{o}.{n}.0/24", f"10.200.{n}.0/24"
+        # The node's own gateway address is in the tenant /24 too: never for a site.
+        ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr 10.200.{n}.1 counter drop')
+        # The site's SSH to the jump host, and the jump host's SSH into the site.
+        ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {SITE_JUMP} tcp dport 22 accept')
+        egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} tcp sport 22 ip daddr {own} ct direction reply accept')
+        egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} tcp dport 22 accept')
+        ingress.append(f'iifname "{dev}" ip saddr {own} tcp sport 22 ip daddr {SITE_JUMP} ct direction reply accept')
+        if site.get("network_access", "tenant") == "tenant":
+            ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab} accept')
+            egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
+        for t in site.get("dnat", []):
+            ip = ipaddress.IPv4Address(t["ip"])
+            # A tenant's lab /24 only: serials 1 to 254, never infra (0) or fetch (255).
+            if ip not in lab_range or not 1 <= ip.packed[2] <= 254 or ip.packed[3] in (0, 1, 255):
+                raise ValueError("a site's DNAT target is a tenant lab address only")
+            if t["proto"] not in ("tcp", "udp"):
+                raise ValueError("invalid DNAT protocol")
+            port = integer(t["port"], 1, 65535)
+            ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
+            egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} ct direction reply accept')
+        for t in site.get("entries", []):
+            # A lab port or name an admin approved for a machine of the site
+            # (#1102): the exit node gave a port's flow SITE_ENTRY as its
+            # source; the gateway proxies a name's from its own address.
+            source = t.get("source", SITE_ENTRY)
+            if source not in (SITE_ENTRY, SITE_GATEWAY):
+                raise ValueError("invalid entry source")
+            ip = ipaddress.IPv4Address(t["ip"])
+            if ip not in ipaddress.IPv4Network(own) or not 10 <= ip.packed[3] <= 109:
+                raise ValueError("a site's entry target is a machine of that site only")
+            if t["proto"] not in ("tcp", "udp"):
+                raise ValueError("invalid entry protocol")
+            port = integer(t["port"], 1, 65535)
+            egress.append(f'oifname "{dev}" ip saddr {source} ip daddr {ip} {t["proto"]} dport {port} accept')
+            ingress.append(f'iifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {source} ct direction reply accept')
+    return f"""add table inet carrel_site
+flush table inet carrel_site
+table inet carrel_site {{
+ chain prerouting {{
+  type filter hook prerouting priority -150; policy accept;
+  iifname "{dev}" ct state invalid counter drop
+{"".join("  " + r + chr(10) for r in ingress)}  iifname "{dev}" counter drop
+ }}
+ chain forward {{
+  type filter hook forward priority -25; policy accept;
+  oifname "{dev}" ct state invalid counter drop
+{"".join("  " + r + chr(10) for r in egress)}  oifname "{dev}" counter drop
+ }}
+}}
+"""
+
+
+# The source the exit node gives a public flow to a private site (#1102),
+# whose guests answer by their owner's uplink otherwise. No host holds it.
+SITE_ENTRY = "10.200.0.5"
+SITE_GATEWAY = "10.200.0.2"  # the platform HTTPS gateway (CT 101)
+
+
+def site_entries(state, peers):
+    """The approved lab entries into each private site, by its /24: the
+    state's port grants marked site_entry, from SITE_ENTRY, and its domains
+    marked site_entry, from the gateway (#1102), whose address is a machine
+    of its tenant in a site that has a peer here. Another one is refused,
+    failing the reconcile."""
+    out = {}
+    nets = [ipaddress.IPv4Network(prefix) for _, _, prefix in peers]
+
+    def add(g, source, proto, port):
+        ip = ipaddress.IPv4Address(g["ip"])
+        net = next((n for n in nets if ip in n), None)
+        if net is None or net.network_address.packed[2] != integer(g["tenant_n"], 1, 254):
+            raise ValueError("a site entry outside its tenant's private site")
+        out.setdefault(str(net), []).append({"ip": str(ip), "proto": proto, "port": integer(port, 1, 65535), "source": source})
+
+    for g in state.get("ports", []):
+        if g.get("site_entry"):
+            add(g, SITE_ENTRY, g["proto"], g["port"])
+    for d in state.get("domains", []):
+        if d.get("site_entry"):
+            add(d, SITE_GATEWAY, "tcp", d["target_port"])
+    return out
+
+
+SITE_NFT = "/etc/carrel/sites.nft"
+SITE_KEY = VPN_KEYS / "sites.key"
+NET = Path("/sys/class/net")
+
+
+def sites(state):
+    """Bring the private-site star (PLAN 8.4, #1111) to the desired peers on an
+    exit node: the nft table first, then the interface, its peers and one route
+    per site /24 in the tenant VRF. Returns the exit node's public key and port,
+    which a site's install needs. A failure stays here, as in vpn()."""
+    if not public_ingress():
+        return {}
+    try:
+        return site_apply(state)
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def site_apply(state):
+    peers = site_peers(state)
+    access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
+    entries = site_entries(state, peers)
+    star = [
+        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
+        for o, _, prefix in peers
+    ]
+    # The filter goes first, so the interface is never up without it; with no
+    # site it still drops everything on SITE_DEV.
+    write(SITE_NFT, site_nft(star))
+    run("nft", "-c", "-f", SITE_NFT)
+    run("nft", "-f", SITE_NFT)
+    dev = SITE_DEV
+    if not peers:
+        site_main_routes(set())
+        if (NET / dev).exists():
+            run("ip", "link", "del", dev)
+        (VPN_KEYS / f"{dev}.conf").unlink(missing_ok=True)
+        return {}
+    if not shutil.which("wg"):
+        raise CommandFailure("wireguard-tools is not installed on the exit node")
+    if not SITE_KEY.exists():
+        VPN_KEYS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private = run("wg", "genkey")
+        with os.fdopen(os.open(SITE_KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(private + "\n")
+    private = SITE_KEY.read_text().strip()
+    if not (NET / dev).exists():
+        run("ip", "link", "add", dev, "type", "wireguard")
+    run("ip", "link", "set", dev, "master", "vrf_tenants", "mtu", str(VPN_MTU))
+    conf = VPN_KEYS / f"{dev}.conf"
+    write(conf, site_wg_conf(state, private), 0o600)
+    run("wg", "syncconf", dev, conf)
+    run("ip", "link", "set", dev, "up")
+    wanted = {prefix for _, _, prefix in peers}
+    for prefix in sorted(wanted):
+        run("ip", "route", "replace", prefix, "dev", dev, "vrf", "vrf_tenants")
+    # A site that left keeps no route: its /24 goes nowhere.
+    for r in json.loads(run("ip", "-j", "route", "show", "vrf", "vrf_tenants", "dev", dev) or "[]"):
+        if r.get("dst") not in wanted:
+            run("ip", "route", "del", str(r.get("dst")), "dev", dev, "vrf", "vrf_tenants")
+    site_main_routes(wanted)
+    return {"public_key": run("wg", "pubkey", input=private), "port": SITE_PORT}
+
+
+SITE_PROTO = 97  # the main-table routes site_main_routes owns
+
+
+def site_main_routes(wanted):
+    """The main table's way into the VRF for each site /24, as PVE's SDN
+    makes for the lab /24s: the jump host (on vmbr98, in the main table)
+    reaches a private machine only through it. Only routes with this
+    protocol number are ever removed."""
+    if not (NET / "xvrf_tenants").exists():
+        return
+    site_rules(wanted)
+    for prefix in sorted(wanted):
+        run("ip", "route", "replace", prefix, "via", "10.255.255.2", "dev", "xvrf_tenants", "proto", str(SITE_PROTO))
+    for r in json.loads(run("ip", "-j", "route", "show", "proto", str(SITE_PROTO)) or "[]"):
+        if r.get("dst") not in wanted:
+            run("ip", "route", "del", str(r.get("dst")), "proto", str(SITE_PROTO))
+
+
+SITE_RULE_PRIORITY = 1598  # before the public table rules of install-network.py (1599 and up)
+
+
+def site_rules(wanted):
+    """`to <site prefix> lookup main` for each live site (#1211). The jump
+    host's SSH replies (priority 1605) and the exit node's own connections
+    (1601) would otherwise take the public table and never reach a site.
+    Only rules at this priority are ever removed."""
+    have = set()
+    for r in json.loads(run("ip", "-j", "rule", "show", "priority", str(SITE_RULE_PRIORITY)) or "[]"):
+        dst = str(r.get("dst", ""))
+        if r.get("dstlen") is not None and "/" not in dst:
+            dst = f"{dst}/{r['dstlen']}"
+        have.add(dst)
+    for prefix in sorted(wanted - have):
+        run("ip", "rule", "add", "to", prefix, "lookup", "main", "priority", str(SITE_RULE_PRIORITY))
+    for prefix in sorted(have - wanted):
+        run("ip", "rule", "del", "to", prefix, "lookup", "main", "priority", str(SITE_RULE_PRIORITY))
+
+
+LAB_DEV = "wg-lab"
+SITE_OWN_KEY = VPN_KEYS / "site.key"
+SITE_OWN_PUB = VPN_KEYS / "site.pub"
+
+
+def private_site():
+    return SITE.exists() and site().get("private") is True
+
+
+SITE_PREFIX = STATE / "site-prefix"
+
+
+def checked_site_prefix(prefix):
+    """A private site's 10.O.0.0/16 (PLAN 8.4): O from 1 to 99, never 10."""
+    net = ipaddress.IPv4Network(str(prefix))
+    o = net.network_address.packed[1]
+    if net.prefixlen != 16 or net.network_address.packed[0] != 10 or not 1 <= o <= 99 or o == 10:
+        raise ValueError("invalid private site prefix")
+    return f"10.{o}"
+
+
+def tenant_base():
+    """The first 2 octets of the tenant networks on this node: 10.200 in the
+    lab, 10.O on a private site, whose prefix the control plane sends (#1185)."""
+    if not private_site():
+        return "10.200"
+    if not SITE_PREFIX.exists():
+        raise ValueError("this private site has no prefix yet: it is set at its first reconciliation")
+    return checked_site_prefix(SITE_PREFIX.read_text().strip())
+
+
+def nameserver(n):
+    """The guests' resolver: the lab's CT 101, or a private site's gateway (#1115)."""
+    base = tenant_base()
+    return "10.200.0.2" if base == "10.200" else f"{base}.{n}.1"
+
+
+def site_key():
+    """The private site's WireGuard key, made once (0600), with its public half
+    in site.pub, which carrel-agent reports for the exit node's peer (#1108)."""
+    if not SITE_OWN_KEY.exists():
+        VPN_KEYS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        private = run("wg", "genkey")
+        with os.fdopen(os.open(SITE_OWN_KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(private + "\n")
+    private = SITE_OWN_KEY.read_text().strip()
+    public = run("wg", "pubkey", input=private)
+    if not SITE_OWN_PUB.exists() or SITE_OWN_PUB.read_text().strip() != public:
+        write(SITE_OWN_PUB, public + "\n", 0o644)
+    return private
+
+
+def lab_peer(state):
+    """The checked lab end of a private site's tunnel, or None."""
+    peer = state.get("lab_peer")
+    if not peer:
+        return None
+    if not WG_KEY.fullmatch(str(peer["public_key"])):
+        raise ValueError("invalid lab public key")
+    host, _, port = str(peer["endpoint"]).rpartition(":")
+    # Any address the site can route to, such as staging's 198.18.61.0/24,
+    # but never one inside the tenant ranges or one that leaves no host.
+    address = ipaddress.IPv4Address(host)
+    if (
+        address in ipaddress.IPv4Network("10.0.0.0/8")
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_unspecified
+        or address.is_reserved
+        or not port.isdigit()
+        or not 1 <= int(port) <= 65535
+    ):
+        raise ValueError("invalid lab endpoint")
+    allowed = []
+    for a in peer["allowed_ips"]:
+        net = ipaddress.IPv4Network(str(a))
+        # The lab's tenant /24s and the jump host only: never the infra range or the site's own.
+        if not net.subnet_of(ipaddress.IPv4Network("10.200.0.0/16")) or (net.prefixlen < 24) or (
+            net.network_address.packed[2] == 0 and str(net) not in ("10.200.0.4/32", f"{SITE_ENTRY}/32", f"{SITE_GATEWAY}/32")
+        ):
+            raise ValueError("a lab address outside the tenant lab and the jump host")
+        allowed.append(str(net))
+    return {"public_key": peer["public_key"], "endpoint": f"{host}:{port}", "allowed": sorted(set(allowed))}
+
+
+PRIVATE_HOSTS = STATE / "private-hosts"
+
+
+def private_hosts(state):
+    """The .internal names of a private site's machines for its node's resolver
+    (#1115), in the format gateway-sync.py writes for CT 101."""
+    slugs = {}
+    for t in state["tenants"]:
+        n, _ = tenant_config(t)
+        slugs[n] = t["slug"]
+    lines = []
+    for m in state.get("machines", []):
+        n = integer(m["tenant_n"], 1, 254)
+        if n in slugs:
+            lines.append(f"{ipaddress.IPv4Address(m['ip'])} {label(m['name'])}.{slugs[n]}.internal")
+    return "".join(line + "\n" for line in sorted(lines))
+
+
+def resolver(state):
+    """Write the names and have the resolver read them again, on a private
+    site's node only. A failure stays here, as in vpn()."""
+    if not private_site():
+        return {}
+    try:
+        # Readable by dnsmasq, which reads it again after dropping root.
+        if write(PRIVATE_HOSTS, private_hosts(state), 0o644):
+            run("systemctl", "reload-or-restart", "carrel-resolver")
+        return {}
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
+
+
+def site_link(state):
+    """A private site's end of its tunnel to the lab (#1182): wg-lab in the tenant
+    VRF, one peer (the lab exit node), routes to the owner's lab and the jump
+    host. Only on a private site's node. A failure stays here, as in vpn()."""
+    if not private_site():
+        return {}
+    try:
+        if not shutil.which("wg"):
+            raise CommandFailure("wireguard-tools is not installed")
+        private = site_key()
+        peer = lab_peer(state)
+        dev = LAB_DEV
+        conf = VPN_KEYS / f"{dev}.conf"
+        if peer is None:
+            # The exit node has not reported yet: the key is ready, no link.
+            if (NET / dev).exists():
+                run("ip", "link", "del", dev)
+            conf.unlink(missing_ok=True)
+            return {}
+        if not (NET / dev).exists():
+            run("ip", "link", "add", dev, "type", "wireguard")
+        run("ip", "link", "set", dev, "master", "vrf_tenants", "mtu", str(VPN_MTU))
+        # A fixed port: wg syncconf without one picks a new port on every
+        # reconcile, and the exit node then sends to a NAT mapping that is gone
+        # until the next keepalive (staging run, #568).
+        text = f"[Interface]\nListenPort = {SITE_PORT}\nPrivateKey = {private}\n\n[Peer]\nPublicKey = {peer['public_key']}\nEndpoint = {peer['endpoint']}\n"
+        text += f"AllowedIPs = {', '.join(peer['allowed'])}\nPersistentKeepalive = 25\n"
+        write(conf, text, 0o600)
+        run("wg", "syncconf", dev, conf)
+        run("ip", "link", "set", dev, "up")
+        for a in peer["allowed"]:
+            run("ip", "route", "replace", a, "dev", dev, "vrf", "vrf_tenants")
+        for r in json.loads(run("ip", "-j", "route", "show", "vrf", "vrf_tenants", "dev", dev) or "[]"):
+            dst = str(r.get("dst"))
+            if dst not in peer["allowed"] and dst + "/32" not in peer["allowed"]:
+                run("ip", "route", "del", dst, "dev", dev, "vrf", "vrf_tenants")
+        return {"linked": True}
+    except Exception as e:  # noqa: BLE001 - reported to the control plane
+        return {"error": f"{type(e).__name__}: {e}"[:300]}
 
 
 def vpn(state):
@@ -1257,7 +1938,11 @@ def first_exit_node():
     # The first exit node reconciles before the others. It alone serves
     # private DHCP (a private network is one layer 2 segment across the
     # nodes: one DHCP server and one .1) and writes cluster-wide files.
-    return site()["exit_nodes"][0] == NODE
+    # A private site has no exit node: its first node does this (PLAN 8.4).
+    s = site()
+    if s.get("private") is True:
+        return s["nodes"][0]["name"] == NODE
+    return s["exit_nodes"][0] == NODE
 
 
 def private_dhcp(state, serve=True):
@@ -1432,12 +2117,18 @@ def replay():
         # vpn() and ipv6() check public_ingress() themselves.
         private_dhcp(state, serve=first_exit_node())
         tunnels = vpn(state)
+        star = sites(state)
+        link = site_link(state)
         site6 = ipv6(state, site_ipv6())
     if "error" in tunnels:
         # Exit non-zero, so systemd tries again (Restart=on-failure).
         raise RuntimeError("VPN replay failed: " + str(tunnels["error"]))
     if "error" in site6:
         raise RuntimeError("IPv6 replay failed: " + str(site6["error"]))
+    if "error" in star:
+        raise RuntimeError("private site replay failed: " + str(star["error"]))
+    if "error" in link:
+        raise RuntimeError("lab link replay failed: " + str(link["error"]))
     return {"replayed": True, **desired_info(), "vpn_tenants": sorted(tunnels)}
 
 
@@ -1460,6 +2151,12 @@ def reconcile(state, first=True, revision=None):
     # From here on, node files change. Until desired.json is saved, a boot
     # replay would bring back older state, so it stays out (see replay).
     write(PENDING, "")
+    if private_site():
+        # Before anything uses tenant_base(); a lab state has no prefix.
+        checked_site_prefix(state["site_prefix"])
+        write(SITE_PREFIX, str(state["site_prefix"]) + "\n")
+    pool_adopt()
+    base = tenant_base()
     for t in state["tenants"]:
         n, vnet = tenant_config(t)
         if ensure(
@@ -1467,13 +2164,24 @@ def reconcile(state, first=True, revision=None):
         ):
             changed.append(vnet)
         subnets = subnets_by_vnet.get(vnet, [])
+        want = f"{base}.{n}.0/24"
+        if private_site():
+            # A site paired again gets a new 10.O (approval never hands an
+            # octet out twice): the old /24 goes, so the new one can be made
+            # (staging run, #568). Guests left on it were the revoked site's.
+            for x in subnets:
+                cidr = str(x.get("cidr", ""))
+                if ":" not in cidr and cidr != want:
+                    api("delete", f"/cluster/sdn/vnets/{vnet}/subnets/{x['subnet']}")
+                    changed.append(f"removed-{x['subnet']}")
+            subnets = [x for x in subnets if ":" in str(x.get("cidr", "")) or str(x.get("cidr", "")) == want]
         if not subnets:
             api(
                 "create",
                 f"/cluster/sdn/vnets/{vnet}/subnets",
-                subnet=f"10.200.{n}.0/24",
+                subnet=want,
                 type="subnet",
-                gateway=f"10.200.{n}.1",
+                gateway=f"{base}.{n}.1",
                 snat=1,
             )
             changed.append(f"subnet-{n}")
@@ -1595,6 +2303,20 @@ def reconcile(state, first=True, revision=None):
         "iifname { " + ", ".join('"' + i + '"' for i in interfaces) + " } ct zone set 1" if interfaces else ""
     )
     v6_zone = f'\n  iifname "{V6_DEV}" ct zone set 1' if v6 and public_ingress() else ""
+    # On a private site the node itself answers its guests inside the VRF
+    # (the relay on 8080, the resolver, the SSH probe). Its packets leave by
+    # the output hook, which the prerouting rules never see: without the
+    # same zone, a guest's reply or the node's SYN-ACK misses the entry the
+    # other way made, and the guest's firewall drops it as new.
+    own_zone = (
+        '\n chain output { type filter hook output priority -300; policy accept;\n  oifname "vrf_tenants" ct zone set 1\n }'
+        if private_site()
+        else ""
+    )
+    # The site tunnels (wg-sites on the exit node, wg-lab on a site) carry
+    # routed tenant traffic like the VPN's wg-t*: their replies must meet the
+    # entries in zone 1, or the jump host's SSH to a private machine dies as
+    # invalid (staging run, #568).
     tracking = f"""add table bridge carrel_conntrack
 flush table bridge carrel_conntrack
 table bridge carrel_conntrack {{
@@ -1607,8 +2329,9 @@ flush table inet carrel_conntrack
 table inet carrel_conntrack {{
  chain prerouting {{ type filter hook prerouting priority -300; policy accept;
   iifname {{ "xvrfp_tenants", "vrf_tenants", "vrfbr_tenants" }} ct zone set 1
-  iifname "wg-t*" ct zone set 1{v6_zone}
- }}
+  iifname "wg-t*" ct zone set 1
+  iifname {{ "{SITE_DEV}", "{LAB_DEV}" }} ct zone set 1{v6_zone}
+ }}{own_zone}
 }}
 """
     write("/etc/carrel/conntrack.nft", tracking)
@@ -1638,20 +2361,24 @@ table inet carrel_conntrack {{
             write(f"/etc/pve/firewall/{FETCH_CT}.fw", fetch_firewall(config))
     private_dhcp(state, serve=first_exit_node())
     address = public_ingress()
+    entry = None if address else private_entry()
     if not address:
         # Not the first exit node: a public address it still holds from
         # when it was answers ARP beside the current one (#179).
         public_addresses_release()
-    if address:
-        bindings = public_bindings(state, config.get("protected_addresses", []))
-        rules = ports_nft(state, address, bindings)
+    if address or entry:
+        bindings = public_bindings(state, config.get("protected_addresses", [])) if address else []
+        rules = (ports_nft(state, address, bindings) if address
+                 else ports_nft(dict(state, ports=[]), entry, jump_port=PRIVATE_JUMP_PORT,
+                                entry_iface=site()["underlay_interface"]))
         write("/etc/carrel/ports.nft.next", rules)
         run("nft", "-c", "-f", "/etc/carrel/ports.nft.next")
         write("/etc/carrel/ports.nft", rules)
         run("nft", "-f", "/etc/carrel/ports.nft")
         # The rules first: an address held without them reaches only the
-        # node, whose public input drops it.
-        public_addresses({public: m["ip"] for public, m, _ in bindings})
+        # node, whose public input drops it. A private entry holds none.
+        if address:
+            public_addresses({public: m["ip"] for public, m, _ in bindings})
         unit = """[Unit]
 Description=Carrel public port forwarding
 After=carrel-public.service
@@ -1667,6 +2394,9 @@ WantedBy=multi-user.target
             run("systemctl", "daemon-reload")
             run("systemctl", "enable", "carrel-ports")
     tunnels = vpn(state)
+    star = sites(state)
+    link = site_link(state)
+    names = resolver(state)
     site6 = ipv6(state, v6)
     write(STATE / "vips.json", json.dumps(vip_targets(state)))
     if write("/etc/systemd/system/carrel-vip-probe.service", VIP_PROBE_UNIT):
@@ -1685,6 +2415,12 @@ WantedBy=multi-user.target
         out["pruned_sets"] = pruned
     if tunnels:
         out["vpn"] = tunnels
+    if star:
+        out["sites"] = star
+    if link:
+        out["lab_link"] = link
+    if names:
+        out["resolver"] = names
     if site6:
         out["ipv6"] = site6
     # Last, so a failure above never leaves the node reporting a revision it
@@ -1890,6 +2626,10 @@ def cloud_init(m, *, prepared=False, environment="development"):
             *m.get("runcmd", []),
         ],
     }
+    if m.get("branch_of"):
+        # A database branch boots its parent's disk: the parent's login keys
+        # go, once, before cloud-init writes the branch's own.
+        data["bootcmd"] = [["cloud-init-per", "instance", "carrel-branch-keys", "rm", "-f", "/home/user/.ssh/authorized_keys"]]
     if not data["packages"]:
         del data["packages"]
     distro = str(m.get("image", "")).split("-", 1)[0]
@@ -1913,7 +2653,7 @@ def cloud_init(m, *, prepared=False, environment="development"):
         commands += "p.write_text(json.dumps({'state':'complete'}))\n"
         data["write_files"] += [
             {"path": "/usr/local/lib/carrel/guest-report.py", "content": reporter, "permissions": "0755"},
-            {"path": "/etc/carrel/guest.json", "content": json.dumps({"vmid": m["vmid"], "token": m["readiness_token"], "health_checks": m.get("health_checks", [])}), "permissions": "0600"},
+            {"path": "/etc/carrel/guest.json", "content": json.dumps({"vmid": m["vmid"], "token": m["readiness_token"], "health_checks": m.get("health_checks", []), **report_base(m)}), "permissions": "0600"},
             {"path": "/usr/local/lib/carrel/bootstrap.py", "content": commands, "permissions": "0700"},
             {"path": "/etc/systemd/system/carrel-guest-report.service", "content": "[Unit]\nAfter=cloud-final.service\n[Service]\nType=oneshot\nExecStart=/usr/bin/python3 /usr/local/lib/carrel/guest-report.py\n"},
             {"path": "/etc/systemd/system/carrel-guest-report.timer", "content": "[Unit]\nDescription=Carrel boot and application status\n[Timer]\nOnBootSec=1s\nOnUnitActiveSec=15s\n[Install]\nWantedBy=timers.target\n"},
@@ -1971,8 +2711,8 @@ def network_file(m):
     network_name = f"carrel-{m['vmid']}-network.json"
     primary = {
         "match": {"macaddress": m["mac"]}, "addresses": [m["ip"] + "/24"],
-        "routes": [{"to": "0.0.0.0/0", "via": f"10.200.{m['tenant_n']}.1"}],
-        "nameservers": {"addresses": ["10.200.0.2"]}, "mtu": guest_mtu(m),
+        "routes": [{"to": "0.0.0.0/0", "via": f"{tenant_base()}.{m['tenant_n']}.1"}],
+        "nameservers": {"addresses": [nameserver(m["tenant_n"])]}, "mtu": guest_mtu(m),
     }
     v6 = site_ipv6()
     address6 = machine_ipv6(m, v6)
@@ -2360,7 +3100,7 @@ def import_network(req):
         raise ValueError("machine is not on this node")
     n = m["tenant_n"]
     cfg = owned(m)
-    gateway = f"10.200.{n}.1"
+    gateway = f"{tenant_base()}.{n}.1"
     # The new cloud-init drive would apply the old config's sshkeys and
     # cipassword on first boot: keys that are not the owner's leave the
     # cloud-init configuration (PLAN 10.6). ciuser stays, so cloud-init does
@@ -2375,7 +3115,7 @@ def import_network(req):
         cpu = [] if m.get("nested_virt") else ["--cpu", "x86-64-v3"]
         vendor = ["--cicustom", vendor_data(m)] if cfg.get("cicustom") else []
         run("qm", "set", vmid, "--net0", f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
-            "--ipconfig0", f"ip={m['ip']}/24,gw={gateway}", "--nameserver", "10.200.0.2",
+            "--ipconfig0", f"ip={m['ip']}/24,gw={gateway}", "--nameserver", nameserver(n),
             "--ciupgrade", "0", *cpu, *vendor,
             *cloud_init_drive(cfg), *drop)
     else:
@@ -2384,7 +3124,7 @@ def import_network(req):
         name = found.group(1) if found else "eth0"
         run("pct", "set", vmid, "--net0",
             f"name={name},bridge=t{n:03d},firewall=1,hwaddr={m['mac']},mtu={guest_mtu(m)},ip={m['ip']}/24,gw={gateway},type=veth",
-            "--nameserver", "10.200.0.2", *drop)
+            "--nameserver", nameserver(n), *drop)
     first_firewall(m)
     return {"state": "done"}
 
@@ -2677,6 +3417,7 @@ def create_from_iso(m, exists, manifest, saved, marker):
     cloud-init. The disk boots first, so a finished install never loops back
     into the installer."""
     vmid = machine(m)
+    ensure_pool()
     integer(m["cpu"], 1, 64)
     integer(m["memory_mb"], 512, 131072)
     integer(m["disk_gb"], 10, 1000)
@@ -2685,7 +3426,7 @@ def create_from_iso(m, exists, manifest, saved, marker):
     storage = storage_id()
     if not exists:
         args = ["qm", "create", vmid, "--name", m["name"], "--description", marker, "--tags", f"carrel;tenant-{n}",
-                "--cores", m["cpu"], "--memory", m["memory_mb"], "--cpu", "x86-64-v3",
+                "--pool", TENANT_POOL, "--cores", m["cpu"], "--memory", m["memory_mb"], "--cpu", "x86-64-v3",
                 "--net0", f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
                 "--scsihw", "virtio-scsi-single", "--scsi0", f"{storage}:{m['disk_gb']},iothread=1,discard=on,ssd=1",
                 "--ide2", f"{iso},media=cdrom", "--boot", "order=scsi0;ide2", "--ostype", "l26",
@@ -2799,6 +3540,50 @@ def console(m, mode, ticket):
     os.execvp(command[0], command)
 
 
+def branch_copy(m):
+    """Copy a database branch's parent disk into the branch's VMID (#1260).
+
+    carrel calls this with its writer released and before create: a full copy
+    of a large disk takes minutes, and only this VM's lock is held meanwhile,
+    so other machines and the node's other work go on. create then finds the
+    copy, as a retry would, and configures it. The copy is done only when
+    the manifest says so: a copy cut off midway is refused, and the branch is
+    deleted and made again.
+    """
+    vmid = machine(m)
+    marker = provision_marker(m)
+    if m.get("kind") != "vm" or not m.get("branch_of"):
+        raise ValueError("branch_copy is for a database branch")
+    conf = Path(f"/etc/pve/qemu-server/{vmid}.conf")
+    if conf.exists():
+        cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+        if str(cfg.get("description", "")).strip() != marker:
+            raise ValueError("the VMID holds another guest")
+        if cfg.get("lock"):
+            raise ValueError(f"the copy is still locked in Proxmox ({cfg['lock']})")
+        manifest = STATE / f"create-{vmid}.json"
+        saved = json.loads(manifest.read_text()) if manifest.exists() else {}
+        if saved.get("marker") != marker or not saved.get("copied"):
+            raise ValueError("the copy did not finish; delete the branch and make it again")
+        return {"state": "copied", "vmid": vmid}
+    if any(path for kind in ("qemu-server", "lxc") for path in PVE_NODES.glob(f"*/{kind}/{vmid}.conf")):
+        raise ValueError("VMID exists on another node")
+    ensure_pool()
+    source = branch_source(m)
+    # create reads this as the record of its own half-made guest.
+    saved = {"marker": marker, "complete": False, "template": vm_template(m["image"])}
+    write(STATE / f"create-{vmid}.json", json.dumps(saved), 0o600)
+    # Proxmox mirrors the running parent's disk and holds the parent's lock
+    # meanwhile, so it cannot be resized, moved or deleted during the copy.
+    run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
+        "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
+    # The copy carries the parent's tags and onboot. Until create configures
+    # it, it is not the tenant's machine to start, and a node boot skips it.
+    run("qm", "set", vmid, "--onboot", "0", "--delete", "tags")
+    write(STATE / f"create-{vmid}.json", json.dumps({**saved, "copied": True}), 0o600)
+    return {"state": "copied", "vmid": vmid}
+
+
 def create(m):
     vmid = machine(m)
     manifest = STATE / f"create-{vmid}.json"
@@ -2807,23 +3592,31 @@ def create(m):
     # /etc/pve/qemu-server is this node only; VMIDs are unique across the cluster.
     if not exists and any(path for kind in ("qemu-server", "lxc") for path in PVE_NODES.glob(f"*/{kind}/{vmid}.conf")):
         raise ValueError("VMID exists on another node")
+    ensure_pool()
     saved = json.loads(manifest.read_text()) if manifest.exists() else {}
     if exists:
         try:
             owned(m)
         except ValueError:
             cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
-            if saved.get("marker") != marker or cfg.get("description") != marker:
+            # Proxmox may hand the description back with a newline.
+            if saved.get("marker") != marker or str(cfg.get("description", "")).strip() != marker:
                 raise
         if saved.get("complete") and saved.get("marker") == marker:
             return {"state": "exists", "vmid": vmid, **cloud_init_files(m)}
         if saved.get("marker") != marker:
             # Older, already handed-over guests are never reconfigured by retry.
             return {"state": "exists", "vmid": vmid, **cloud_init_files(m)}
+        # A half-made guest from an older retry still ends in the pool.
+        pool_add(vmid)
     else:
         saved = {"marker": marker, "complete": False}
         if m["kind"] == "vm" and not m.get("iso_volume") and not m.get("import_volume"):
             saved["template"] = vm_template(m["image"])
+        if m.get("branch_of"):
+            # Checked before anything is made: the parent must still be the
+            # tenant's machine on this node.
+            branch_source(m)
         write(manifest, json.dumps(saved), 0o600)
     if m.get("iso_volume"):
         return create_from_iso(m, exists, manifest, saved, marker)
@@ -2840,18 +3633,37 @@ def create(m):
         # A tenant's cloud image (PLAN 7.8): checked against its checksum,
         # then imported as the boot disk; the rest is an ordinary VM.
         volume = import_volume(m, m["import_volume"], m.get("import_sha256"))
-        run("qm", "create", vmid, "--name", m["name"], "--description", marker, "--scsihw", "virtio-scsi-single",
-            "--scsi0", f"{storage_id()}:0,import-from={volume},iothread=1,discard=on,ssd=1",
+        run("qm", "create", vmid, "--name", m["name"], "--description", marker, "--pool", TENANT_POOL,
+            "--scsihw", "virtio-scsi-single", "--scsi0", f"{storage_id()}:0,import-from={volume},iothread=1,discard=on,ssd=1",
             "--ide2", f"{storage_id()}:cloudinit", "--boot", "order=scsi0", "--serial0", "socket", "--agent", "1",
             "--ostype", "l26", timeout=3600)
         exists = True
     if m["kind"] == "vm":
         template = saved.get("template", {"prepared": False})
-        if not exists:
+        if not exists and m.get("branch_of"):
+            # A database branch (#644): a full copy of the parent's disk as it
+            # is now. Proxmox mirrors a running VM's disk and holds the
+            # parent's lock meanwhile, so it cannot be resized, moved or
+            # deleted during the copy. Postgres recovers the copy from its WAL
+            # like after a power cut; first boot gives it its own identity.
+            source = branch_source(m)
+            run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
+        elif not exists:
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
-            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker, timeout=600)
+            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, timeout=600)
+        if m.get("branch_of"):
+            # Only the boot disk and the cloud-init drive come along; a retry
+            # after the copy prunes too.
+            # A detached disk becomes unusedN; the second pass destroys it.
+            for _ in range(2):
+                cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+                for key in sorted(cfg):
+                    if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
+                        run("qm", "set", vmid, "--delete", key)
         run(
             "qm",
             "set",
@@ -2867,9 +3679,9 @@ def create(m):
             "--net0",
             f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
             "--ipconfig0",
-            f"ip={m['ip']}/24,gw=10.200.{n}.1",
+            f"ip={m['ip']}/24,gw={tenant_base()}.{n}.1",
             "--nameserver",
-            "10.200.0.2",
+            nameserver(n),
             "--cicustom",
             cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development")),
             *([] if m.get("service_ports") else ["--ciuser", "user", "--sshkeys", keyfile]),
@@ -2893,6 +3705,8 @@ def create(m):
                 ct_template(m["image"]),
                 "--hostname",
                 m["name"],
+                "--pool",
+                TENANT_POOL,
                 "--unprivileged",
                 "1",
                 "--features",
@@ -2906,9 +3720,9 @@ def create(m):
                 "--rootfs",
                 f"{storage_id()}:{m['disk_gb']}",
                 "--net0",
-                net + f",name=eth0,ip={m['ip']}/24,gw=10.200.{n}.1,type=veth" + ct_ipv6(m),
+                net + f",name=eth0,ip={m['ip']}/24,gw={tenant_base()}.{n}.1,type=veth" + ct_ipv6(m),
                 "--nameserver",
-                "10.200.0.2",
+                nameserver(n),
                 "--ssh-public-keys",
                 keyfile,
                 "--tags",
@@ -3301,6 +4115,19 @@ def power_action(m, cfg, op):
 
 
 def action(req):
+    if req["action"] != "delete":
+        return action_locked(req)
+    # A branch copy or a migration holds the VM's lock without node.lock: a
+    # delete must not find the VMID empty while a copy is about to fill it.
+    with (STATE / f"vm-{machine(req['machine'])}.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("the machine is busy (copying or migrating); retry later") from None
+        return action_locked(req)
+
+
+def action_locked(req):
     m = req["machine"]
     if req["action"] == "delete" and not any(Path(f"/etc/pve/{kind}/{machine(m)}.conf").exists() for kind in ("qemu-server", "lxc")):
         # Absent here is not absent: a move may have left it on another node.
@@ -3404,6 +4231,10 @@ def action(req):
         run(cmd, op, vmid, name, timeout=600)
         if op == "rollback":
             return {"state": "running" if "running" in run(cmd, "status", vmid) else "stopped"}
+    elif op == "firewall":
+        # After a plugin brought the guest back to an earlier state: a
+        # restore may have written the firewall file it had then (#572).
+        first_firewall(m)
     elif op == "media":
         return set_media(m, cfg, req)
     elif op in ["nic_attach", "nic_detach"]:
@@ -3440,10 +4271,10 @@ def main():
     # ca_backfill is not long: it mounts a stopped disk, so a start (node.lock)
     # must wait for it, and it picks a free nbd device another backfill must not take.
     # It also tries the VM's lock itself, so a migration excludes it.
-    long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify")
+    long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify", "branch_copy")
     lock_path = STATE / (f"vm-{integer(req['vmid'], 10000, 99999999) if op == 'import_finish' else machine(req['machine'])}.lock" if long else "node.lock")
     with lock_path.open("w") as lock:
-        if op not in ("inventory", "guest_memory", "status", "metrics", "node_files", "cloud_init_read", "disk_volume", "fetch_status", "fetch_store", "vmids_present"):
+        if op not in ("inventory", "guest_memory", "status", "metrics", "node_files", "cloud_init_read", "disk_volume", "fetch_status", "fetch_store", "vmids_present", "probe_ssh"):
             fcntl.flock(lock, fcntl.LOCK_EX)
         journal = None
         if req.get("request_id") and op in ("create", "action"):
@@ -3458,6 +4289,8 @@ def main():
             if revision is not None and not re.fullmatch(r"[a-f0-9]{64}", str(revision)):
                 raise ValueError("invalid revision")
             out = reconcile(req["state"], first=req.get("first", True), revision=revision)
+        elif op == "branch_copy":
+            out = branch_copy(req["machine"])
         elif op == "create":
             out = create(req["machine"])
             try:
@@ -3472,26 +4305,40 @@ def main():
             # Guest maxdisk omits secondary disks. Count all volumes, including
             # templates and unused disks, for conservative admission.
             storage = storage_id()
+            definition = storage_definition(storage)
             observed = inventory_read(storage)
             volumes = observed.pop("volumes")
             out = {
                 "node": NODE,
                 "tenant_route": tenant_route(),
                 "storage_id": storage,
+                "storage_type": definition["type"],
                 **observed,
                 "disk_committed_bytes": sum(v["size"] for v in volumes if v.get("content") in ("images", "rootdir")),
-                "snapshot_bytes": snapshot_bytes(storage_definition(storage)["pool"]),
                 "programs": programs_info(),
                 "desired": desired_info(),
             }
+            # Only ZFS says what snapshots alone hold; on a thin pool the
+            # control plane counts each at the size of its disk.
+            if definition["type"] == "zfspool":
+                out["snapshot_bytes"] = snapshot_bytes(definition["pool"])
+            else:
+                out["thin_metadata_fraction"], out["thin_metadata_readable"] = thin_metadata_fraction(definition)
+                out["thin_snapshots"] = thin_snapshots(definition)
         elif op == "vmids_present":
             out = vmids_present(req["vmids"])
+        elif op == "probe_ssh":
+            out = probe_ssh(req["machine"])
         elif op == "guest_memory":
             out = guest_memory()
         elif op == "storage_usage":
             for m in req["machines"]:
                 machine(m)
-            out = zfs_usage(req["machines"], storage_definition(storage_id())["pool"])
+            definition = storage_definition(storage_id())
+            if definition["type"] == "zfspool":
+                out = zfs_usage(req["machines"], definition["pool"])
+            else:
+                out = unmeasured_usage(req["machines"])
         elif op == "status":
             m = req["machine"]
             owned(m)
@@ -3588,7 +4435,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["public-ips"]:
         # At boot, after carrel-ports: the addresses the last reconcile held.
-        public_addresses(json.loads(PUBLIC_IPS.read_text()) if PUBLIC_IPS.exists() else {})
+        # A private entry (#1252) has no public interface to hold them on.
+        if public_ingress():
+            public_addresses(json.loads(PUBLIC_IPS.read_text()) if PUBLIC_IPS.exists() else {})
         sys.exit(0)
     try:
         main()

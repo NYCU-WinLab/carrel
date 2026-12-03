@@ -138,10 +138,10 @@ func (e *Execution) PublicService(f D) D {
 
 // serviceHost picks the host a new service runs on. Version 1 has one.
 func (p *Platform) serviceHost() ServiceHostConfig {
-	if len(p.Config.ServiceHosts) == 0 {
+	if len(p.home().ServiceHosts) == 0 {
 		fail("capacity_exhausted", "No service host is configured")
 	}
-	return p.Config.ServiceHosts[0]
+	return p.home().ServiceHosts[0]
 }
 
 // bumpServices tells the hosts' agents their desired state changed.
@@ -317,7 +317,7 @@ func (e *Execution) ServiceTool(tool string, a, t D) D {
 			}
 			after = nil
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t, after), "removed": removed}
+		return D{"dry_run": dry, "quota_after": e.Quota(t, "", after), "removed": removed}
 	}
 	fail("invalid", "Unknown tool")
 	return nil
@@ -328,7 +328,7 @@ func (e *Execution) ServiceTool(tool string, a, t D) D {
 // from GitHub, the commit (sha, ref, run_url).
 func (e *Execution) startServiceVersion(t, f, spec, delta, env D, dry bool, also ...func(*Execution)) D {
 	n := integer(t["n"])
-	quota := e.Quota(t, delta)
+	quota := e.Quota(t, "", delta)
 	reserve := buildReserve(integer(spec["memory_mb"]))
 	if limit := num(obj(t["quota"])["service_gb"]) * GiB; e.serviceBytes(n)+reserve > limit {
 		fail("quota_exceeded", "Kept and building service versions would exceed service_gb; a build holds 2 GiB plus its memory until its size is known. Remove a service or wait for builds", D{"dimension": "service_gb"})
@@ -425,7 +425,7 @@ func (e *Execution) serviceDomains(f D, ready bool) []string {
 // service wakes on any request, unlike a machine that suspension stopped.
 func (e *Execution) serviceRoutes() []D {
 	routers := map[string]string{}
-	for _, h := range e.P.Config.ServiceHosts {
+	for _, h := range e.P.home().ServiceHosts {
 		routers[h.Name] = h.Router
 	}
 	out := []D{}
@@ -449,7 +449,7 @@ func (p *Platform) serviceHostOf(token, source string) ServiceHostConfig {
 		fail("forbidden", "Invalid service host token")
 	}
 	h := digest(token)
-	for _, host := range p.Config.ServiceHosts {
+	for _, host := range p.home().ServiceHosts {
 		if secureEqual(host.TokenSHA256, h) {
 			router, err := netip.ParseAddrPort(host.Router)
 			if from, perr := netip.ParseAddr(source); err != nil || perr != nil || from.Unmap() != router.Addr() {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 )
@@ -13,7 +14,7 @@ func (p *Platform) Execute(ctx context.Context, tool string, a, w D) (result D) 
 	defer func() {
 		if r := recover(); r != nil {
 			logPanic("execute", r, "tool", tool)
-			result = failureResult(r)
+			result = p.failureResult(r)
 			_ = attempt(func() { e.S.Log(str(w["sub"]), nil, tool, a, str(obj(result["error"])["code"])) })
 		}
 	}()
@@ -30,7 +31,7 @@ func (p *Platform) Execute(ctx context.Context, tool string, a, w D) (result D) 
 		var t D
 		if named("admin_tools", tool) {
 			if !boolean(w["admin"]) {
-				fail("forbidden", "winlab-admin membership required")
+				fail("forbidden", "admin membership required")
 			}
 			t = find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["tenant"] })
 			if t == nil && (tool == "tenant_suspend" || tool == "machine_migrate") {
@@ -89,13 +90,16 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	dry := boolean(a["dry_run"])
 	e.awaitFreezePlugin(tool)
 	if !named("admin_tools", tool) {
-		e.P.requireFeature(tool)
+		e.P.requireFeature(tool, e.namedSite(tool, a)...)
 	}
 	switch tool {
 	case "catalog_get":
-		return D{"service": merge(D{"name": "carrel"}, Build()), "images": Contract["images"], "vm_environment": e.P.Config.VMEnvironment, "sizes": Contract["sizes"], "units": Units, "capabilities": e.capabilities(), "sites": e.P.sites(), "machine_kinds": D{"vm": "Supports packages, runcmd, health_checks and nested virtualization; use for Docker, Mininet and databases.", "ct": "Lightweight container; packages, runcmd, health_checks and nested virtualization are unsupported. Configure applications over SSH after creation."}}, nil
+		return D{"service": merge(D{"name": "carrel"}, Build()), "images": Contract["images"], "vm_environment": e.P.Config.VMEnvironment, "sizes": Contract["sizes"], "units": Units, "capabilities": e.capabilities(), "sites": e.P.sites(), "control_plane": e.P.controlPlane(), "machine_kinds": D{"vm": "Supports packages, runcmd, health_checks and nested virtualization; use for Docker, Mininet and databases.", "ct": "Lightweight container; packages, runcmd, health_checks and nested virtualization are unsupported. Configure applications over SSH after creation."}}, nil
 	case "capacity_get":
-		return D{"capacity": e.Capacity(nil, true)}, nil
+		if str(a["site"]) != "" {
+			return D{"capacity": e.Capacity(nil, true, e.siteFor(nil, a))}, nil
+		}
+		return D{"capacity": e.Capacity(nil, true, e.P.home())}, nil
 	case "skills_list":
 		return e.skillsList(), nil
 	case "skill_get":
@@ -103,10 +107,10 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	}
 	if named("admin_tools", tool) {
 		if !boolean(w["admin"]) {
-			fail("forbidden", "winlab-admin membership required")
+			fail("forbidden", "admin membership required")
 		}
 		// After the admin check: a member learns nothing more here.
-		e.P.requireFeature(tool)
+		e.P.requireFeature(tool, e.namedSite(tool, a)...)
 		t := find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["tenant"] })
 		if tool == "request_approve" || tool == "request_reject" {
 			r := e.S.Get("requests", str(a["id"]))
@@ -117,7 +121,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 		var before D
 		var n any
 		if t != nil {
-			before = e.Quota(t)
+			before = e.Quota(t, "")
 			n = t["n"]
 		}
 		r := e.Admin(tool, a, w)
@@ -157,7 +161,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 				if strings.HasPrefix(s[0], "user:") {
 					kind = "personal"
 				}
-				ts = append(ts, D{"slug": t["slug"], "kind": kind, "status": t["status"], "quota": e.Quota(t)})
+				ts = append(ts, D{"slug": t["slug"], "kind": kind, "status": t["status"], "quota": e.Quota(t, "")})
 			}
 		}
 		return D{"service": merge(D{"name": "carrel"}, Build()), "username": w["username"], "admin": w["admin"], "default_tenant": obj(e.S.Tenant("user:" + str(w["sub"])))["slug"], "onboarding": onboarding, "tenants": ts, "capabilities": e.capabilities()}, nil
@@ -166,7 +170,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	if (named("mutations", tool) || tool == "deployment_plan") && t["status"] != "active" {
 		fail("forbidden", "Tenant is suspended")
 	}
-	before := e.Quota(t)
+	before := e.Quota(t, "")
 	r := e.Member(tool, a, w, t)
 	if named("mutations", tool) {
 		r = mutationResult(before, r, dry)
@@ -215,7 +219,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 	case "quota_get":
 		// Images and ISOs count in bytes against images_gb, outside Quota's
 		// admission dimensions, so they are listed here on their own (PLAN 7.8).
-		return e.quotaStorage(t, D{"quota": e.Quota(t), "images_gb": e.imageQuota(t)})
+		return e.quotaStorage(t, e.quotaSites(t, D{"quota": e.Quota(t, ""), "images_gb": e.imageQuota(t)}))
 	case "audit_log":
 		return D{"entries": e.S.Rows("SELECT * FROM audit WHERE tenant=? OR (tenant IS NULL AND actor=?) ORDER BY id DESC LIMIT 100", n, w["sub"])}
 	case "ssh_key_list":
@@ -230,13 +234,13 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			e.Put("keys", fmt.Sprintf("%d-%s", n, id), n, D{"id": id, "key": a["key"], "by": w["username"]})
 			e.syncJumpNow()
 		}
-		return e.withJump(D{"id": id, "dry_run": dry, "quota_after": e.Quota(t)})
+		return e.withJump(D{"id": id, "dry_run": dry, "quota_after": e.Quota(t, "")})
 	case "ssh_key_remove":
 		if !dry {
 			e.S.Remove("keys", fmt.Sprintf("%d-%s", n, str(a["id"])))
 			e.syncJumpNow()
 		}
-		return e.withJump(D{"dry_run": dry, "quota_after": e.Quota(t)})
+		return e.withJump(D{"dry_run": dry, "quota_after": e.Quota(t, "")})
 	case "machine_list", "machine_get":
 		ms := e.S.Objects("machines", n)
 		if tool == "machine_get" {
@@ -254,7 +258,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			if tool == "machine_get" {
 				status := obj(e.Call(D{"op": "status", "machine": m}))
 				observePower(pub, status)
-				e.ObserveSSH(pub)
+				e.observeSSH(pub, m)
 			}
 			out = append(out, pub)
 		}
@@ -275,21 +279,52 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 	case "machine_create":
 		// A resumed creation finds the allocation its operation already made.
 		if m := find(e.S.Objects("machines", n), func(m D) bool { return m["name"] == a["name"] && e.Op != nil && m["operation_id"] == e.Op["id"] }); m != nil {
-			e.Provision(m, false)
-			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t)}
+			// A branch still to copy is provisioned by PerformBranchCopy.
+			if m["branch_copy"] == nil {
+				e.Provision(m, false)
+			}
+			return D{"machine": e.PublicMachine(m, e.ports(n)), "quota_after": e.Quota(t, "")}
 		}
 		m := e.MachineSpec(t, a, dry)
-		after := e.Quota(t, machineDelta(m))
-		node, admission := e.Place(num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]))
+		var at site
+		var others []string
+		if branch := obj(m["branch_of"]); len(branch) == 0 {
+			at = e.siteFor(t, a)
+		} else {
+			// A branch is copied on its parent's node, in its parent's site.
+			at = e.P.siteOfNode(str(branch["node"]))
+			if a["site"] != nil && str(a["site"]) != at.Name {
+				fail("invalid", "A branch is made in its parent's site", D{"recovery": "revise_request", "site": at.Name})
+			}
+			if !slices.ContainsFunc(e.usableSites(t), func(s site) bool { return s.Name == at.Name }) {
+				fail("forbidden", "The parent's site no longer takes new machines from this tenant", D{"recovery": "resolve_prerequisite", "site": at.Name})
+			}
+			for _, r := range at.refs() {
+				if r.Name != str(branch["node"]) {
+					others = append(others, r.Name)
+				}
+			}
+		}
+		after := e.Quota(t, at.Name, machineDelta(m))
+		node, admission := e.Place(at, num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), others...)
 		m = node.record(m)
 		if dry {
 			planned := plannedMachine(m)
-			return D{"machine": planned, "quota_after": after, "admission": admission, "requirements": planned["requirements"], "units": Units, "connection": D{"available_after": "create", "public_ssh": m["public_ssh"] != false}}
+			return D{"site": at.Name, "machine": planned, "quota_after": after, "admission": admission, "requirements": planned["requirements"], "units": Units, "connection": D{"available_after": "create", "public_ssh": m["public_ssh"] != false}}
 		}
 		var grant portGrant
+		branch := len(obj(m["branch_of"])) > 0 && e.Op != nil
+		if branch {
+			// The disk copy runs in PerformBranchCopy, with the writer
+			// released (#1260): the record and its quota are taken now.
+			m["branch_copy"] = "pending"
+		}
 		e.Transaction(func(tx *Execution) {
 			m, grant = tx.AllocateMachine(t, m)
 			if e.Op != nil {
+				if branch {
+					e.Op["branch_parent"] = obj(m["branch_of"])["vmid"]
+				}
 				e.Op["reserved"] = true
 				e.Op["resource_changes"] = true
 				e.Op["phase"] = "provisioning"
@@ -297,8 +332,11 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 			}
 		})
 		e.P.invalidateInventory()
+		if branch {
+			return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
+		}
 		e.Provision(m, false)
-		return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t)}
+		return D{"machine": e.PublicMachine(m, []portGrant{grant}), "quota_after": e.Quota(t, "")}
 	case "machine_power", "machine_delete", "machine_resize", "machine_metrics":
 		return e.MachineAction(tool, a, t)
 	case "machine_freeze":
@@ -311,6 +349,8 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		return e.RenameMachine(a, t)
 	case "machine_access":
 		return e.MachineAccess(a, w, t)
+	case "database_access":
+		return e.DatabaseAccess(a, w, t)
 	case "machine_reset_access":
 		return e.ResetAccess(a, w, t)
 	case "machine_console_url":
@@ -351,6 +391,8 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		return e.RunnerTool(tool, a, t)
 	case "env_list", "env_upload", "env_access", "env_trust", "env_remove":
 		return e.EnvTool(tool, a, w, t)
+	case "site_pair", "site_pair_cancel":
+		return e.SitePair(tool, a, w, t)
 	case "webhook_add", "webhook_list", "webhook_remove", "webhook_rotate", "webhook_test":
 		return e.WebhookTool(tool, a, t)
 	}
@@ -407,10 +449,13 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			}
 		}
 		delta = D{"vcpu": num(spec["cpu"]) - num(m["cpu"]), "memory_mb": num(spec["memory_mb"]) - num(m["memory_mb"]), "disk_gb": num(spec["disk_gb"]) - num(m["disk_gb"])}
-		e.Quota(t, delta)
+		if num(delta["disk_gb"]) > 0 {
+			e.refusePluginHeld(n, m["vmid"], "resize", "a larger disk")
+		}
+		e.Quota(t, e.P.siteOf(m).Name, delta)
 		for _, v := range delta {
 			if num(v) > 0 {
-				e.Admission(e.P.nodeOf(m), 0, 0, 0, merge(m, spec), false)
+				e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, 0, merge(m, spec), false)
 				break
 			}
 		}
@@ -425,7 +470,13 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			}
 			e.Put("machines", m["vmid"], n, m)
 		}
-		e.Call(request)
+		// A machine kept on a revoked private site has no node to call: carrel
+		// drops its record and returns the quota, and the guest stays on the
+		// owner's host (#1201).
+		_, keptOnRevoked := e.P.revokedSiteOf(m)
+		if !(tool == "machine_delete" && keptOnRevoked) {
+			e.Call(request)
+		}
 		e.P.invalidateInventory()
 		switch tool {
 		case "machine_delete":
@@ -474,16 +525,20 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			e.Put("machines", m["vmid"], n, m)
 		}
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, e.P.siteOf(m).Name, delta)
 	}
 	r := D{"dry_run": dry, "quota_after": q}
 	if !dry {
 		if tool == "machine_delete" {
 			r["deleted"] = D{"name": m["name"], "state": "deleted"}
+			if s, ok := e.P.revokedSiteOf(m); ok {
+				r["deleted"] = D{"name": m["name"], "state": "deleted", "site": s.Name, "site_state": s.State, "guest_kept": true}
+				r["warnings"] = []D{{"code": "guest_kept", "message": "The private site is revoked, so carrel removed its record and returned the quota without calling the node. The guest stays on the owner's host, which carrel no longer manages."}}
+			}
 			if reconcileFailed {
-				r["warnings"] = []D{{"code": "reconcile_failed", "message": "the machine is deleted, but the follow-up reconcile failed; the next reconcile pass will catch up"}}
+				r["warnings"] = append(dicts(r["warnings"]), D{"code": "reconcile_failed", "message": "the machine is deleted, but the follow-up reconcile failed; the next reconcile pass will catch up"})
 			}
 		} else if tool == "machine_resize" {
 			r["machine"] = e.PublicMachine(m, e.ports(n))
@@ -510,14 +565,14 @@ func parseExpiry(v string) time.Time {
 // imports need the fetch container (PLAN 7.8).
 func (e *Execution) capabilities() D {
 	c := clone(obj(Contract["capabilities"]))
-	c["custom_image_import"] = e.P.Config.Fetch
+	c["custom_image_import"] = e.P.home().Fetch
 	// Freezing needs a node that runs the freeze plugin (#190, #720).
-	c["machine_freeze"] = e.P.freezeProblem() == ""
+	c["machine_freeze"] = e.P.freezeProblem(e.P.home()) == ""
 	// Public addresses per machine (issue #91): how many the pool has free.
 	c["public_ips"] = D{"offered": len(e.publicPool()) > 0, "free": len(e.freePublicIPs())}
 	// Routed IPv6 per machine (issue #142): machine_create ipv6=true. Shown
 	// only where the site has it, so other sites answer as before.
-	if e.P.Config.IPv6Prefix != "" {
+	if e.P.home().IPv6Prefix != "" {
 		c["ipv6"] = true
 	}
 	return c

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,45 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 			return nil, e
 		}
 	}
+	// Files a restore cannot make again (#571): the private site CA (a new
+	// one refuses every paired node) and the telemetry token the operator
+	// was given, and the portal keys token. Each goes under files/<absolute path>, read through a link,
+	// as a small regular file; another kind is left out with a warning so
+	// the rest of the backup still lands.
+	// The database CA too (#644): a new one breaks every database's
+	// client certificates until each guest asks again.
+	for _, path := range []string{p.Config.PrivateSiteCACertFile, p.Config.PrivateSiteCAKeyFile, p.Config.DatabaseCACertFile, p.Config.DatabaseCAKeyFile, p.Config.TelemetryTokenFile, p.Config.PortalKeysTokenFile} {
+		if path == "" {
+			continue
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		info, err := os.Stat(absolute)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+			slog.Warn("backup_file_skipped", "path", absolute, "reason", "not a regular file of at most 64 KiB")
+			continue
+		}
+		data, err := os.ReadFile(absolute)
+		if err != nil {
+			return nil, err
+		}
+		header := &tar.Header{Name: "files" + filepath.ToSlash(absolute), Mode: int64(info.Mode().Perm()), Size: int64(len(data)),
+			ModTime: info.ModTime(), Typeflag: tar.TypeReg, Uname: "carrel", Gname: "carrel"}
+		if e = archive.WriteHeader(header); e != nil {
+			return nil, e
+		}
+		if _, e = archive.Write(data); e != nil {
+			return nil, e
+		}
+	}
 	certificates := p.execution(ctx).CertificateDir()
 	if _, e = os.Stat(certificates); e == nil {
 		if e = add(certificates, "certificates"); e != nil {
@@ -126,6 +166,8 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 	}
 	// Node files a reconcile cannot derive (PLAN 15.15 gap 8). A node that
 	// does not answer is reported; the backup of everything else still lands.
+	// Lab nodes only: a private site's reply is untrusted and its owner keeps
+	// its own data (#1121).
 	missing := []any{}
 	for _, n := range p.Nodes() {
 		// A hung node costs at most a minute of the nightly backup.

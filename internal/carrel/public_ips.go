@@ -43,7 +43,12 @@ const publicPoolLimit = 256
 // publicPool is the addresses NetBox assigns to carrel as last read, in order.
 func (e *Execution) publicPool() []string {
 	out := []string{}
-	shared := e.P.Config.PublicAddress
+	shared := e.P.home().PublicAddress
+	if shared == "" {
+		// No public address, no pool (#1284): a saved NetBox range is
+		// neither offered nor allocated there.
+		return out
+	}
 	for _, r := range dicts(obj(e.S.SiteGet("public_pool", "netbox"))["ranges"]) {
 		start, err1 := netip.ParsePrefix(str(r["start"]))
 		end, err2 := netip.ParsePrefix(str(r["end"]))
@@ -110,6 +115,9 @@ func (e *Execution) approvePublicIP(tool string, a, w, r, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	var b publicIP
 	if tool == "request_approve" {
+		// No address to hand out on a site without one (#1252); a
+		// rejection stays open.
+		e.P.requireNamed("public_entry")
 		free := e.freePublicIPs()
 		if len(free) == 0 {
 			detail := D{"recovery": "resolve_prerequisite"}
@@ -208,6 +216,7 @@ func (e *Execution) PublicIPAction(tool string, a, t D) D {
 		return D{"public_ip": out, "dry_run": dry}
 	}
 	m := e.Machine(t, a["machine"])
+	e.refusePrivateEntry(m)
 	if m["state"] == "deleting" {
 		fail("conflict", "The machine is being deleted", D{"recovery": "revise_request"})
 	}
@@ -258,10 +267,10 @@ func (e *Execution) machinePublicIP(m D) D {
 }
 
 // desiredPublicIPs is the bindings the exit node applies.
-func desiredPublicIPs(s *Store) []any {
+func desiredPublicIPs(s *Store, tenant ...int) []any {
 	out := []any{}
 	for _, b := range rowsOf[publicIP](s, "public_ips") {
-		if b.VMID != 0 && b.State != "deleting" {
+		if b.VMID != 0 && b.State != "deleting" && (len(tenant) == 0 || b.TenantN == tenant[0]) {
 			out = append(out, D{"address": b.Address, "tenant_n": b.TenantN, "vmid": b.VMID, "ports": b.Ports})
 		}
 	}

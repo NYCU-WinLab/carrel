@@ -44,11 +44,29 @@ def ct_template_file(name, digest, site):
     return f"{storage}:vztmpl/{name}"
 
 
+PVE = Path("/etc/pve")
+
+
+def template_vmid(name):
+    """The VMID for a prepared template when --vmid-base is not given (#1253).
+
+    The template this node already has under the name, so a rerun repairs;
+    else the first VMID from 9010 that no node uses.
+    """
+    # VMs and containers share one VMID space.
+    used = {int(conf.stem) for kind in ("qemu-server", "lxc") for conf in (PVE / "nodes").glob(f"*/{kind}/*.conf")}
+    for conf in sorted((PVE / "qemu-server").glob("*.conf"), key=lambda c: int(c.stem)):
+        text = conf.read_text()
+        if f"name: carrel-template-{name}\n" in text and "template: 1" in text:
+            return int(conf.stem)
+    return next(vmid for vmid in range(9010, 10000) if vmid not in used)
+
+
 def build(vmid, name, path, storage):
     # VMIDs are unique across the cluster, and a linked clone works only on the
     # node that holds its template: look at every node, build only on this one.
-    confs = [c for c in Path("/etc/pve/nodes").glob(f"*/qemu-server/{vmid}.conf")]
-    local = Path(f"/etc/pve/qemu-server/{vmid}.conf")
+    confs = [c for c in (PVE / "nodes").glob(f"*/qemu-server/{vmid}.conf")]
+    local = PVE / "qemu-server" / f"{vmid}.conf"
     if confs and not local.exists():
         raise RuntimeError("Refusing a template VMID used on another node")
     if local.exists():
@@ -91,8 +109,9 @@ def build(vmid, name, path, storage):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared-dir", type=Path)
-    parser.add_argument("--vmid-base", type=int, default=9010,
-                        help="First template VMID; use this node's block of 20 from PLAN 6.1")
+    parser.add_argument("--vmid-base", type=int,
+                        help="First template VMID, such as this node's block of 20 from PLAN 6.1; "
+                        "without it, each image reuses its template or takes the first free VMID from 9010")
     parser.add_argument("--storage", help="Guest storage id; defaults to node.json")
     parser.add_argument("--image", action="append", choices=["debian-13-minimal", "debian-13", "ubuntu-24.04"],
                         help="Prepared image to import; repeat for several. Defaults to both development images.")
@@ -102,7 +121,9 @@ def main():
         parser.error("invalid storage id")
     if args.prepared_dir:
         images = args.image or ["debian-13", "ubuntu-24.04"]
-        if len(set(images)) != len(images) or not 9010 <= args.vmid_base <= 10000 - len(images):
+        if len(set(images)) != len(images) or (
+            args.vmid_base is not None and not 9010 <= args.vmid_base <= 10000 - len(images)
+        ):
             parser.error("use unique images and fresh template IDs from 9010 through 9999")
         candidates = {}
         for offset, image in enumerate(images):
@@ -115,8 +136,9 @@ def main():
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["sha256"]:
                     raise RuntimeError("prepared image digest mismatch")
-            vmid = args.vmid_base + offset
-            build(vmid, image + "-" + manifest["sha256"][:12], path, storage)
+            name = image + "-" + manifest["sha256"][:12]
+            vmid = template_vmid(name) if args.vmid_base is None else args.vmid_base + offset
+            build(vmid, name, path, storage)
             candidates[image] = {"vmid": vmid, "prepared": True, **manifest}
         # Activation is separate so administrators can retain the previous generation.
         (args.prepared_dir / "templates.json").write_text(json.dumps(candidates, indent=2) + "\n")

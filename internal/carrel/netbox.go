@@ -1,19 +1,16 @@
 package carrel
 
 import (
-	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"log/slog"
-	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/NYCU-WinLab/carrel/internal/netbox"
 )
 
 // NetBox inventory sync (issue #141, PLAN 9.4). carrel pushes its machines,
@@ -34,42 +31,6 @@ const (
 	nbSettle       = 2 * time.Second
 )
 
-type nbConfig struct {
-	URL       string
-	Token     string
-	TokenFile string
-	Cluster   string
-	VRF       string
-	VMIDField string
-	// DeviceField names the custom field of a NetBox device that holds the
-	// Proxmox node name; empty matches the device name.
-	DeviceField string
-	Public      string
-	// PublicTenant and PublicRole name the NetBox tenant and role of the IP
-	// ranges that make up the public address pool (PLAN 6.12).
-	PublicTenant string
-	PublicRole   string
-	// TunnelGroup names the NetBox tunnel group that holds the client VPN
-	// tunnels (issue #184, phase 2); empty leaves WireGuard out of NetBox.
-	TunnelGroup string
-	// TenantGroup names the NetBox tenant group carrel's tenants join; empty
-	// leaves them out of a group. A token scoped by the group's owner needs it.
-	TenantGroup string
-	// SubjectField names a text custom field of a NetBox tenant that holds
-	// the tenant's Keycloak subject (`user:<sub>`, `winlab-projects/<name>`),
-	// so NetBox permissions can match a signed-in member to their tenants.
-	// Empty leaves it unset.
-	SubjectField string
-	Marker       nbMarker
-}
-
-// nbMarker is the ownership mark every created object carries: the `owner`
-// field of NetBox 4.5+. Operators scope the token's permissions with it.
-type nbMarker struct {
-	Value string
-	owner int
-}
-
 // netboxConfig reads the "netbox" section. Sync is off unless it is enabled
 // and complete; the second result says why an enabled section is unusable.
 func (p *Platform) netboxConfig() (nbConfig, bool, error) {
@@ -85,7 +46,7 @@ func (p *Platform) netboxConfig() (nbConfig, bool, error) {
 		VRF:          textAt(section, "vrf", "Carrel"),
 		VMIDField:    textAt(section, "vmid_field", "vmid"),
 		DeviceField:  str(section["device_field"]),
-		Public:       p.Config.PublicAddress,
+		Public:       p.home().PublicAddress,
 		PublicTenant: textAt(section, "public_tenant", "Carrel"),
 		PublicRole:   textAt(section, "public_role", "User"),
 		TunnelGroup:  str(section["tunnel_group"]),
@@ -106,205 +67,18 @@ func (p *Platform) netboxConfig() (nbConfig, bool, error) {
 	return c, true, nil
 }
 
-// authorization is read for every pass so a rotated token needs no restart. The
-// token reaches no log and no error text.
-func (c nbConfig) authorization() string {
-	token := c.Token
-	if c.TokenFile != "" {
-		data, err := os.ReadFile(c.TokenFile)
-		if err != nil {
-			panic(nbError{Msg: "NetBox token file is unreadable"})
-		}
-		token = strings.TrimSpace(string(data))
-	}
-	switch {
-	case strings.Contains(token, " "):
-		return token
-	case strings.HasPrefix(token, "nbt_"):
-		return "Bearer " + token
-	}
-	return "Token " + token
-}
+// The NetBox client, its configuration and its comparison live in
+// internal/netbox; these names keep the sync below readable.
+type (
+	nbConfig = netbox.Config
+	nbMarker = netbox.Marker
+	nbError  = netbox.Error
+	nbClient = netbox.Client
+)
 
-type nbError struct {
-	Status int
-	Msg    string
-}
-
-func (e nbError) Error() string { return e.Msg }
-
-func describe(err any) string {
-	if e, ok := err.(error); ok {
-		return e.Error()
-	}
-	return fmt.Sprint(err)
-}
-
-type nbClient struct {
-	base, auth string
-	http       *http.Client
-	ctx        context.Context
-	marker     nbMarker
-	writes     int
-}
-
-func (c *nbClient) do(method, path string, query url.Values, body any) D {
-	var data io.Reader
-	if body != nil {
-		data = bytes.NewReader(encoded(body))
-	}
-	target := c.base + "/api/" + path
-	if len(query) > 0 {
-		target += "?" + query.Encode()
-	}
-	req, err := http.NewRequestWithContext(c.ctx, method, target, data)
-	must(err)
-	req.Header.Set("Authorization", c.auth)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", "application/json")
-	if method != "GET" {
-		c.writes++
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		panic(nbError{Msg: "NetBox request could not complete"})
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if method == "DELETE" && resp.StatusCode == 404 {
-		return D{}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		detail := strings.TrimSpace(string(raw))
-		if len(detail) > 300 {
-			detail = detail[:300]
-		}
-		panic(nbError{Status: resp.StatusCode, Msg: fmt.Sprintf("NetBox %s %s returned %d: %s", method, path, resp.StatusCode, detail)})
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return D{}
-	}
-	var out D
-	if json := decodeBytes(raw); json != nil {
-		out = json
-	} else {
-		panic(nbError{Msg: "NetBox returned an invalid response"})
-	}
-	return out
-}
-
-func decodeBytes(raw []byte) (d D) {
-	defer func() {
-		if recover() != nil {
-			d = nil
-		}
-	}()
-	return decode(string(raw))
-}
-
-// list reads every page of a collection.
-func (c *nbClient) list(path string, query url.Values) []D {
-	out := []D{}
-	for offset := 0; ; {
-		q := url.Values{"limit": {"500"}, "offset": {strconv.Itoa(offset)}}
-		for k, v := range query {
-			q[k] = v
-		}
-		page := c.do("GET", path, q, nil)
-		results := dicts(page["results"])
-		out = append(out, results...)
-		offset += len(results)
-		if page["next"] == nil || len(results) == 0 {
-			return out
-		}
-	}
-}
-
-func (c *nbClient) create(path string, want D) D {
-	return c.do("POST", path, nil, merge(want, c.marker.fields()))
-}
-
-// ensure makes have match want, creating the object when there is none. have
-// always comes from the marked inventory.
-func (c *nbClient) ensure(path string, have, want D) D {
-	want = clone(want)
-	if have == nil {
-		return c.create(path, want)
-	}
-	if !nbSame(want, have) {
-		return c.do("PATCH", fmt.Sprintf("%s%d/", path, integer(have["id"])), nil, want)
-	}
-	return have
-}
-
-func (m nbMarker) fields() D { return D{"owner": D{"name": m.Value}} }
-
-// marked reports whether carrel created the object. A listing is filtered
-// server side as well; this check keeps a foreign object out even when the
-// server ignores a filter.
-func (c *nbClient) marked(o D) bool {
-	return c.marker.owner != 0 && integer(obj(o["owner"])["id"]) == c.marker.owner
-}
-
-func (c *nbClient) markedList(path string, extra url.Values) []D {
-	q := url.Values{"owner_id": {strconv.Itoa(c.marker.owner)}}
-	for k, v := range extra {
-		q[k] = v
-	}
-	return filter(c.list(path, q), c.marked)
-}
-
-// prepare resolves the owner. The NetBox operator creates it, since an owner
-// needs a group. The name is compared here too: a server that ignored the
-// filter must not hand carrel someone else's owner to prune.
-func (c *nbClient) prepare() {
-	found := find(c.list("users/owners/", url.Values{"name": {c.marker.Value}}), func(o D) bool { return o["name"] == c.marker.Value })
-	if found == nil {
-		panic(nbError{Msg: "NetBox owner " + c.marker.Value + " does not exist; the NetBox operator creates it"})
-	}
-	c.marker.owner = integer(found["id"])
-}
-
-// nbSame reports whether have already holds every field of want. Nested
-// objects compare by id, choices by value.
-func nbSame(want, have any) bool {
-	switch w := want.(type) {
-	case map[string]any:
-		h, _ := have.(map[string]any)
-		for k, v := range w {
-			if !nbSame(v, h[k]) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		h, _ := have.([]any)
-		a, b := nbSet(w), nbSet(h)
-		return strings.Join(a, "\x00") == strings.Join(b, "\x00")
-	case float64:
-		return w == num(nbScalar(have))
-	}
-	return fmt.Sprint(want) == fmt.Sprint(nbScalar(have))
-}
-
-func nbScalar(v any) any {
-	if m, ok := v.(map[string]any); ok {
-		if id, ok := m["id"]; ok {
-			return id
-		}
-		return m["value"]
-	}
-	return v
-}
-
-func nbSet(xs []any) []string {
-	out := make([]string, 0, len(xs))
-	for _, x := range xs {
-		out = append(out, fmt.Sprint(x))
-	}
-	sort.Strings(out)
-	return out
-}
+func describe(err any) string    { return netbox.Describe(err) }
+func nbSame(want, have any) bool { return netbox.Same(want, have) }
+func nbScalar(v any) any         { return netbox.Scalar(v) }
 
 // The wanted state, derived from the platform database.
 
@@ -532,7 +306,7 @@ func netboxServices(c *nbClient, s *nbState, services []nbService, parentType st
 		have := one(s.services, func(o D) bool {
 			return o["name"] == sv.name && o["parent_object_type"] == parentType && integer(o["parent_object_id"]) == parentID
 		})
-		svc := c.ensure("ipam/services/", have, D{"parent_object_type": parentType, "parent_object_id": parentID, "name": sv.name, "port_mappings": []string{fmt.Sprintf("%s/%d", sv.protocol, sv.port)}, "description": sv.description})
+		svc := c.Ensure("ipam/services/", have, D{"parent_object_type": parentType, "parent_object_id": parentID, "name": sv.name, "port_mappings": []string{fmt.Sprintf("%s/%d", sv.protocol, sv.port)}, "description": sv.description})
 		s.kept("services", integer(svc["id"]))
 	}
 }
@@ -632,12 +406,12 @@ type nbResult struct {
 func (e *Execution) SyncNetBox(cfg nbConfig) (result nbResult) {
 	var c *nbClient
 	err := attempt(func() {
-		c = &nbClient{base: cfg.URL, auth: cfg.authorization(), http: e.P.HTTP, ctx: e.Ctx, marker: cfg.Marker}
-		c.prepare()
+		c = netbox.NewClient(e.Ctx, e.P.HTTP, cfg.URL, cfg.Authorization(), cfg.Marker)
+		c.Prepare()
 		result = e.netboxPass(c, cfg)
 	})
 	if c != nil {
-		result.Writes = c.writes
+		result.Writes = c.Writes()
 	}
 	if err != nil {
 		result.Errors = append(result.Errors, describe(err))
@@ -653,36 +427,36 @@ func (e *Execution) netboxPass(c *nbClient, cfg nbConfig) nbResult {
 		result.Errors = append(result.Errors, msg)
 		return msg
 	}
-	cluster := c.list("virtualization/clusters/", url.Values{"name": {cfg.Cluster}})
+	cluster := c.List("virtualization/clusters/", url.Values{"name": {cfg.Cluster}})
 	if len(cluster) == 0 {
 		panic(nbError{Msg: "NetBox cluster " + cfg.Cluster + " does not exist"})
 	}
 	clusterID := integer(cluster[0]["id"])
 	s := &nbState{keep: map[string]map[int]bool{}, devices: map[string]int{}, platformIDs: map[string]int{}}
-	s.vrfs = c.markedList("ipam/vrfs/", nil)
-	s.prefixes = c.markedList("ipam/prefixes/", nil)
-	s.ips = c.markedList("ipam/ip-addresses/", nil)
-	s.ifaces = c.markedList("virtualization/interfaces/", nil)
-	s.vms = c.markedList("virtualization/virtual-machines/", url.Values{"cluster_id": {strconv.Itoa(clusterID)}})
-	s.services = c.markedList("ipam/services/", nil)
-	s.groups = c.markedList("ipam/fhrp-groups/", nil)
-	s.assignments = c.list("ipam/fhrp-group-assignments/", nil)
-	s.platforms = c.markedList("dcim/platforms/", nil)
-	s.macs = c.markedList("dcim/mac-addresses/", nil)
-	s.disks = c.markedList("virtualization/virtual-disks/", nil)
+	s.vrfs = c.MarkedList("ipam/vrfs/", nil)
+	s.prefixes = c.MarkedList("ipam/prefixes/", nil)
+	s.ips = c.MarkedList("ipam/ip-addresses/", nil)
+	s.ifaces = c.MarkedList("virtualization/interfaces/", nil)
+	s.vms = c.MarkedList("virtualization/virtual-machines/", url.Values{"cluster_id": {strconv.Itoa(clusterID)}})
+	s.services = c.MarkedList("ipam/services/", nil)
+	s.groups = c.MarkedList("ipam/fhrp-groups/", nil)
+	s.assignments = c.List("ipam/fhrp-group-assignments/", nil)
+	s.platforms = c.MarkedList("dcim/platforms/", nil)
+	s.macs = c.MarkedList("dcim/mac-addresses/", nil)
+	s.disks = c.MarkedList("virtualization/virtual-disks/", nil)
 	// Tenants and VNIs need permissions the token may lack (#181): then the
 	// pass records the error and syncs everything else without a tenant.
 	if err := attempt(func() {
 		if cfg.TenantGroup != "" {
 			// The group is the operator's, like the tunnel group.
-			group := find(c.list("tenancy/tenant-groups/", url.Values{"name": {cfg.TenantGroup}}), func(o D) bool { return o["name"] == cfg.TenantGroup })
+			group := find(c.List("tenancy/tenant-groups/", url.Values{"name": {cfg.TenantGroup}}), func(o D) bool { return o["name"] == cfg.TenantGroup })
 			if group == nil {
 				panic(nbError{Msg: "NetBox tenant group " + cfg.TenantGroup + " does not exist; the NetBox operator creates it"})
 			}
 			s.tenantGroup = integer(group["id"])
 		}
-		s.tenants = c.markedList("tenancy/tenants/", nil)
-		s.l2vpns = c.markedList("vpn/l2vpns/", nil)
+		s.tenants = c.MarkedList("tenancy/tenants/", nil)
+		s.l2vpns = c.MarkedList("vpn/l2vpns/", nil)
 		s.tenancy = true
 	}); err != nil {
 		fail("tenants and VNIs", err)
@@ -690,9 +464,9 @@ func (e *Execution) netboxPass(c *nbClient, cfg nbConfig) nbResult {
 		s.protect("tenants", s.tenants, func(D) bool { return true })
 	}
 	if cfg.TunnelGroup != "" {
-		s.tunnels = c.markedList("vpn/tunnels/", nil)
-		s.terminations = c.list("vpn/tunnel-terminations/", nil)
-		s.deviceIfaces = c.markedList("dcim/interfaces/", nil)
+		s.tunnels = c.MarkedList("vpn/tunnels/", nil)
+		s.terminations = c.List("vpn/tunnel-terminations/", nil)
+		s.deviceIfaces = c.MarkedList("dcim/interfaces/", nil)
 	}
 	if err := attempt(func() { e.netboxPool(c, cfg) }); err != nil {
 		// The last pool read stays; bound addresses are not touched.
@@ -700,7 +474,7 @@ func (e *Execution) netboxPass(c *nbClient, cfg nbConfig) nbResult {
 	}
 	// The cluster's devices are the hypervisor nodes. They belong to the NetBox
 	// operator: carrel only points a machine at the one it runs on.
-	for _, d := range c.list("dcim/devices/", url.Values{"cluster_id": {strconv.Itoa(clusterID)}}) {
+	for _, d := range c.List("dcim/devices/", url.Values{"cluster_id": {strconv.Itoa(clusterID)}}) {
 		node := str(d["name"])
 		if cfg.DeviceField != "" {
 			node = str(obj(d["custom_fields"])[cfg.DeviceField])
@@ -711,7 +485,7 @@ func (e *Execution) netboxPass(c *nbClient, cfg nbConfig) nbResult {
 	if cfg.TunnelGroup != "" {
 		// The group is the operator's: a missing one fails phase 2 and creates
 		// nothing, and what NetBox holds stays until the group is back.
-		group := find(c.list("vpn/tunnel-groups/", url.Values{"name": {cfg.TunnelGroup}}), func(o D) bool { return o["name"] == cfg.TunnelGroup })
+		group := find(c.List("vpn/tunnel-groups/", url.Values{"name": {cfg.TunnelGroup}}), func(o D) bool { return o["name"] == cfg.TunnelGroup })
 		if group == nil {
 			fail("VPN tunnels", "NetBox tunnel group "+cfg.TunnelGroup+" does not exist; the NetBox operator creates it")
 			s.protect("tunnels", s.tunnels, func(D) bool { return true })
@@ -828,7 +602,7 @@ func (e *Execution) netboxTenant(c *nbClient, s *nbState, t *nbTenant, clusterID
 	vrfIDs := map[string]int{}
 	for _, name := range t.vrfs {
 		vrf := nbFindVRF(s.vrfs, name, t.oldVRF[name])
-		if vrf == nil && len(c.list("ipam/vrfs/", url.Values{"name": {name}})) > 0 {
+		if vrf == nil && len(c.List("ipam/vrfs/", url.Values{"name": {name}})) > 0 {
 			panic(nbError{Msg: "NetBox VRF " + name + " exists but carrel did not create it"})
 		}
 		created := vrf == nil
@@ -838,7 +612,7 @@ func (e *Execution) netboxTenant(c *nbClient, s *nbState, t *nbTenant, clusterID
 			// network's VRF belongs to one tenant.
 			want = s.tenanted(want)
 		}
-		vrf = c.ensure("ipam/vrfs/", vrf, want)
+		vrf = c.Ensure("ipam/vrfs/", vrf, want)
 		if created {
 			s.vrfs = append(s.vrfs, vrf)
 		}
@@ -848,7 +622,7 @@ func (e *Execution) netboxTenant(c *nbClient, s *nbState, t *nbTenant, clusterID
 	for _, p := range t.prefixes {
 		vrfID := vrfIDs[p.vrf]
 		have := one(s.prefixes, func(o D) bool { return o["prefix"] == p.prefix && refID(o["vrf"]) == vrfID })
-		got := c.ensure("ipam/prefixes/", have, s.tenanted(D{"prefix": p.prefix, "vrf": vrfID, "status": "active", "description": p.description}))
+		got := c.Ensure("ipam/prefixes/", have, s.tenanted(D{"prefix": p.prefix, "vrf": vrfID, "status": "active", "description": p.description}))
 		s.kept("prefixes", integer(got["id"]))
 	}
 	// A VNI that fails keeps what NetBox holds and fails alone.
@@ -865,7 +639,7 @@ func (e *Execution) netboxTenant(c *nbClient, s *nbState, t *nbTenant, clusterID
 		if err := attempt(func() {
 			vrfID := vrfIDs[a.vrf]
 			haveIP := one(s.ips, func(o D) bool { return o["address"] == a.address && refID(o["vrf"]) == vrfID })
-			ip := c.ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": a.address, "vrf": vrfID, "status": "active", "description": a.description}))
+			ip := c.Ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": a.address, "vrf": vrfID, "status": "active", "description": a.description}))
 			s.kept("ips", integer(ip["id"]))
 		}); err != nil {
 			fail("VPN client "+a.address, err)
@@ -905,23 +679,23 @@ func netboxTunnel(c *nbClient, s *nbState, t nbTunnel) {
 	// By name alone: a changed tunnel_group moves the tunnel (PATCH) instead
 	// of making a new one, which would drop the operator's spokes (#201).
 	haveTunnel := one(s.tunnels, func(o D) bool { return o["name"] == t.name })
-	tunnel := c.ensure("vpn/tunnels/", haveTunnel, D{"name": t.name, "group": s.tunnelGroup, "status": "active", "encapsulation": "wireguard", "description": t.description})
+	tunnel := c.Ensure("vpn/tunnels/", haveTunnel, D{"name": t.name, "group": s.tunnelGroup, "status": "active", "encapsulation": "wireguard", "description": t.description})
 	tunnelID := integer(tunnel["id"])
 	s.kept("tunnels", tunnelID)
 	if s.exitDevice == 0 {
 		panic(nbError{Msg: "NetBox has no device for the exit node " + s.exitNode})
 	}
 	haveIface := one(s.deviceIfaces, func(o D) bool { return o["name"] == t.name && refID(o["device"]) == s.exitDevice })
-	iface := c.ensure("dcim/interfaces/", haveIface, D{"device": s.exitDevice, "name": t.name, "type": "virtual", "description": "Carrel client VPN"})
+	iface := c.Ensure("dcim/interfaces/", haveIface, D{"device": s.exitDevice, "name": t.name, "type": "virtual", "description": "Carrel client VPN"})
 	ifaceID := integer(iface["id"])
 	s.kept("deviceIfaces", ifaceID)
 	end := D{"tunnel": tunnelID, "role": "hub", "termination_type": nbDeviceIfaceType, "termination_id": ifaceID}
 	haveEnd := one(s.terminations, func(o D) bool { return refID(o["tunnel"]) == tunnelID && s.ourEnd(o) })
 	switch {
 	case haveEnd == nil:
-		haveEnd = c.do("POST", "vpn/tunnel-terminations/", nil, end)
+		haveEnd = c.Do("POST", "vpn/tunnel-terminations/", nil, end)
 	case !nbSame(clone(end), haveEnd):
-		haveEnd = c.do("PATCH", fmt.Sprintf("vpn/tunnel-terminations/%d/", integer(haveEnd["id"])), nil, end)
+		haveEnd = c.Do("PATCH", fmt.Sprintf("vpn/tunnel-terminations/%d/", integer(haveEnd["id"])), nil, end)
 	}
 	s.kept("terminations", integer(haveEnd["id"]))
 }
@@ -948,7 +722,7 @@ func netboxProtectTunnel(s *nbState, t *nbTunnel) {
 func (e *Execution) netboxTenancy(c *nbClient, s *nbState, t *nbTenant) int {
 	slug := "carrel-" + t.slug
 	have := one(s.tenants, func(o D) bool { return o["slug"] == slug })
-	if have == nil && len(c.list("tenancy/tenants/", url.Values{"slug": {slug}})) > 0 {
+	if have == nil && len(c.List("tenancy/tenants/", url.Values{"slug": {slug}})) > 0 {
 		panic(nbError{Msg: "NetBox tenant " + slug + " exists but carrel did not create it"})
 	}
 	want := D{"name": "Carrel: " + nbTitle(t.slug), "slug": slug, "description": fmt.Sprintf("Carrel tenant %s, segment 10.200.%d.0/24", t.slug, t.n)}
@@ -958,7 +732,7 @@ func (e *Execution) netboxTenancy(c *nbClient, s *nbState, t *nbTenant) int {
 	if t.field != "" {
 		want["custom_fields"] = D{t.field: t.subject}
 	}
-	got := c.ensure("tenancy/tenants/", have, want)
+	got := c.Ensure("tenancy/tenants/", have, want)
 	id := integer(got["id"])
 	s.kept("tenants", id)
 	return id
@@ -967,10 +741,10 @@ func (e *Execution) netboxTenancy(c *nbClient, s *nbState, t *nbTenant) int {
 // netboxVNI records one VXLAN segment as an L2VPN with the VNI as its identifier (#181).
 func netboxVNI(c *nbClient, s *nbState, v nbVNI) {
 	have := one(s.l2vpns, func(o D) bool { return o["slug"] == v.slug })
-	if have == nil && len(c.list("vpn/l2vpns/", url.Values{"slug": {v.slug}})) > 0 {
+	if have == nil && len(c.List("vpn/l2vpns/", url.Values{"slug": {v.slug}})) > 0 {
 		panic(nbError{Msg: "NetBox L2VPN " + v.slug + " exists but carrel did not create it"})
 	}
-	got := c.ensure("vpn/l2vpns/", have, s.tenanted(D{"name": v.name, "slug": v.slug, "type": v.kind, "identifier": v.vni, "description": v.description}))
+	got := c.Ensure("vpn/l2vpns/", have, s.tenanted(D{"name": v.name, "slug": v.slug, "type": v.kind, "identifier": v.vni, "description": v.description}))
 	s.kept("l2vpns", integer(got["id"]))
 }
 
@@ -981,7 +755,7 @@ func (e *Execution) netboxMachine(c *nbClient, s *nbState, m nbMachine, vrfIDs m
 	if have == nil {
 		have = one(s.vms, func(o D) bool { return o["name"] == m.name })
 	}
-	if have == nil && len(c.list("virtualization/virtual-machines/", url.Values{"name": {m.name}, "cluster_id": {strconv.Itoa(clusterID)}})) > 0 {
+	if have == nil && len(c.List("virtualization/virtual-machines/", url.Values{"name": {m.name}, "cluster_id": {strconv.Itoa(clusterID)}})) > 0 {
 		panic(nbError{Msg: "a NetBox virtual machine named " + m.name + " exists but carrel did not create it"})
 	}
 	// A machine without a platform or device in NetBox is recorded without one.
@@ -994,7 +768,7 @@ func (e *Execution) netboxMachine(c *nbClient, s *nbState, m nbMachine, vrfIDs m
 	}
 	// The disk size comes from the virtual disk below; NetBox sums it into the machine.
 	want := s.tenanted(D{"name": m.name, "cluster": clusterID, "status": m.status, "vcpus": m.cpu, "memory": m.memoryMB, "start_on_boot": m.onBoot, "platform": platform, "device": device, "description": m.comment, "custom_fields": D{cfg.VMIDField: m.vmid}})
-	vm := c.ensure("virtualization/virtual-machines/", have, want)
+	vm := c.Ensure("virtualization/virtual-machines/", have, want)
 	vmID := integer(vm["id"])
 	s.kept("vms", vmID)
 	vmNB[m.vmid] = vmID
@@ -1010,7 +784,7 @@ func (e *Execution) netboxMachine(c *nbClient, s *nbState, m nbMachine, vrfIDs m
 			}
 		}
 		haveDisk := one(s.disks, func(o D) bool { return refID(o["virtual_machine"]) == vmID })
-		disk := c.ensure("virtualization/virtual-disks/", haveDisk, D{"virtual_machine": vmID, "name": name, "size": m.diskMB, "description": "Carrel root disk"})
+		disk := c.Ensure("virtualization/virtual-disks/", haveDisk, D{"virtual_machine": vmID, "name": name, "size": m.diskMB, "description": "Carrel root disk"})
 		s.kept("disks", integer(disk["id"]))
 	}
 	var primaryID int
@@ -1020,7 +794,7 @@ func (e *Execution) netboxMachine(c *nbClient, s *nbState, m nbMachine, vrfIDs m
 		if f.vrf != "" {
 			ifaceVRF = vrfIDs[f.vrf]
 		}
-		iface := c.ensure("virtualization/interfaces/", haveIface, D{"virtual_machine": vmID, "name": f.name, "enabled": true, "vrf": ifaceVRF, "description": f.description})
+		iface := c.Ensure("virtualization/interfaces/", haveIface, D{"virtual_machine": vmID, "name": f.name, "enabled": true, "vrf": ifaceVRF, "description": f.description})
 		ifaceID := integer(iface["id"])
 		s.kept("ifaces", ifaceID)
 		ifaceNB[fmt.Sprintf("%d/%s", m.vmid, f.name)] = ifaceID
@@ -1029,14 +803,14 @@ func (e *Execution) netboxMachine(c *nbClient, s *nbState, m nbMachine, vrfIDs m
 			haveMAC := one(s.macs, func(o D) bool {
 				return strings.EqualFold(str(o["mac_address"]), mac) && o["assigned_object_type"] == nbIfaceType && integer(o["assigned_object_id"]) == ifaceID
 			})
-			got := c.ensure("dcim/mac-addresses/", haveMAC, D{"mac_address": mac, "assigned_object_type": nbIfaceType, "assigned_object_id": ifaceID})
+			got := c.Ensure("dcim/mac-addresses/", haveMAC, D{"mac_address": mac, "assigned_object_type": nbIfaceType, "assigned_object_id": ifaceID})
 			s.kept("macs", integer(got["id"]))
-			c.ensure("virtualization/interfaces/", iface, D{"primary_mac_address": integer(got["id"])})
+			c.Ensure("virtualization/interfaces/", iface, D{"primary_mac_address": integer(got["id"])})
 		}
 		for _, a := range f.addresses {
 			vrfID := vrfIDs[a.vrf]
 			haveIP := one(s.ips, func(o D) bool { return o["address"] == a.address && refID(o["vrf"]) == vrfID })
-			ip := c.ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": a.address, "vrf": vrfID, "status": "active", "assigned_object_type": nbIfaceType, "assigned_object_id": ifaceID, "description": a.description, "dns_name": a.dns}))
+			ip := c.Ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": a.address, "vrf": vrfID, "status": "active", "assigned_object_type": nbIfaceType, "assigned_object_id": ifaceID, "description": a.description, "dns_name": a.dns}))
 			s.kept("ips", integer(ip["id"]))
 			if a.address == m.primary.address {
 				primaryID = integer(ip["id"])
@@ -1044,13 +818,13 @@ func (e *Execution) netboxMachine(c *nbClient, s *nbState, m nbMachine, vrfIDs m
 		}
 	}
 	if primaryID != 0 {
-		c.ensure("virtualization/virtual-machines/", vm, D{"primary_ip4": primaryID})
+		c.Ensure("virtualization/virtual-machines/", vm, D{"primary_ip4": primaryID})
 	}
 	if m.publicIP != "" && primaryID != 0 {
 		// A bound public address is the outside of its machine's primary
 		// address, 1:1 NAT as the exit node does it (issue #91).
 		haveIP := one(s.ips, func(o D) bool { return o["address"] == m.publicIP && o["vrf"] == nil })
-		ip := c.ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": m.publicIP, "status": "active", "nat_inside": primaryID, "description": "Carrel public address of " + m.name}))
+		ip := c.Ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": m.publicIP, "status": "active", "nat_inside": primaryID, "description": "Carrel public address of " + m.name}))
 		s.kept("ips", integer(ip["id"]))
 	}
 	netboxServices(c, s, m.services, nbVMType, vmID)
@@ -1092,7 +866,7 @@ func (e *Execution) netboxPlatform(c *nbClient, s *nbState, tenant, image string
 	if have == nil {
 		have = one(s.platforms, func(o D) bool { return o["slug"] == old })
 	}
-	if have == nil && len(c.list("dcim/platforms/", url.Values{"slug": {slug}})) > 0 {
+	if have == nil && len(c.List("dcim/platforms/", url.Values{"slug": {slug}})) > 0 {
 		panic(nbError{Msg: "a NetBox platform with slug " + slug + " exists but carrel did not create it"})
 	}
 	created := have == nil
@@ -1100,7 +874,7 @@ func (e *Execution) netboxPlatform(c *nbClient, s *nbState, tenant, image string
 	if ref.scope == "tenant" {
 		description += " of tenant " + tenant
 	}
-	got := c.ensure("dcim/platforms/", have, D{"name": name, "slug": slug, "description": description})
+	got := c.Ensure("dcim/platforms/", have, D{"name": name, "slug": slug, "description": description})
 	if created {
 		s.platforms = append(s.platforms, got)
 	}
@@ -1112,11 +886,11 @@ func (e *Execution) netboxPlatform(c *nbClient, s *nbState, tenant, image string
 
 func (e *Execution) netboxVIP(c *nbClient, s *nbState, v nbVIP, vrfID int, ifaceNB map[string]int) {
 	haveGroup := one(s.groups, func(o D) bool { return o["name"] == v.name })
-	group := c.ensure("ipam/fhrp-groups/", haveGroup, D{"name": v.name, "protocol": "other", "group_id": v.groupID, "description": "Carrel virtual address of tenant " + v.tenant})
+	group := c.Ensure("ipam/fhrp-groups/", haveGroup, D{"name": v.name, "protocol": "other", "group_id": v.groupID, "description": "Carrel virtual address of tenant " + v.tenant})
 	groupID := integer(group["id"])
 	s.kept("groups", groupID)
 	haveIP := one(s.ips, func(o D) bool { return o["address"] == v.address && refID(o["vrf"]) == vrfID })
-	ip := c.ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": v.address, "vrf": vrfID, "status": "active", "role": "vip", "assigned_object_type": nbGroupType, "assigned_object_id": groupID, "description": "Carrel virtual address " + v.name}))
+	ip := c.Ensure("ipam/ip-addresses/", haveIP, s.tenanted(D{"address": v.address, "vrf": vrfID, "status": "active", "role": "vip", "assigned_object_type": nbGroupType, "assigned_object_id": groupID, "description": "Carrel virtual address " + v.name}))
 	s.kept("ips", integer(ip["id"]))
 	for _, vmid := range v.vmids {
 		ifaceID := ifaceNB[fmt.Sprintf("%d/eth0", vmid)]
@@ -1127,7 +901,7 @@ func (e *Execution) netboxVIP(c *nbClient, s *nbState, v nbVIP, vrfID int, iface
 			return refID(o["group"]) == groupID && integer(o["interface_id"]) == ifaceID && o["interface_type"] == nbIfaceType
 		})
 		if member == nil {
-			member = c.do("POST", "ipam/fhrp-group-assignments/", nil, D{"group": groupID, "interface_type": nbIfaceType, "interface_id": ifaceID, "priority": 100})
+			member = c.Do("POST", "ipam/fhrp-group-assignments/", nil, D{"group": groupID, "interface_type": nbIfaceType, "interface_id": ifaceID, "priority": 100})
 			s.assignments = append(s.assignments, member)
 		}
 		s.kept("assignments", integer(member["id"]))
@@ -1141,7 +915,7 @@ func (e *Execution) netboxVIP(c *nbClient, s *nbState, v nbVIP, vrfID int, iface
 // of the public tenant and role.
 func (e *Execution) netboxPool(c *nbClient, cfg nbConfig) {
 	ranges := []any{}
-	for _, r := range c.list("ipam/ip-ranges/", nil) {
+	for _, r := range c.List("ipam/ip-ranges/", nil) {
 		if str(obj(r["tenant"])["name"]) == cfg.PublicTenant && str(obj(r["role"])["name"]) == cfg.PublicRole && str(obj(r["status"])["value"]) == "active" && r["vrf"] == nil {
 			ranges = append(ranges, D{"start": r["start_address"], "end": r["end_address"]})
 		}
@@ -1155,9 +929,9 @@ func (e *Execution) netboxPool(c *nbClient, cfg nbConfig) {
 		if err != nil {
 			continue
 		}
-		for _, o := range c.list("ipam/ip-addresses/", url.Values{"parent": {start.Masked().String()}}) {
+		for _, o := range c.List("ipam/ip-addresses/", url.Values{"parent": {start.Masked().String()}}) {
 			a, _, found := strings.Cut(str(o["address"]), "/")
-			if found && !c.marked(o) && !contains(taken, a) {
+			if found && !c.Marked(o) && !contains(taken, a) {
 				taken = append(taken, a)
 			}
 		}
@@ -1245,7 +1019,7 @@ func (e *Execution) netboxPrune(c *nbClient, s *nbState, fail func(string, any) 
 			continue
 		}
 		if str(nbScalar(tunnel["status"])) != "decommissioning" {
-			if err := attempt(func() { c.do("PATCH", fmt.Sprintf("vpn/tunnels/%d/", id), nil, D{"status": "decommissioning"}) }); err != nil {
+			if err := attempt(func() { c.Do("PATCH", fmt.Sprintf("vpn/tunnels/%d/", id), nil, D{"status": "decommissioning"}) }); err != nil {
 				fail("tunnel "+str(tunnel["name"]), err)
 			}
 		}
@@ -1280,7 +1054,7 @@ func (e *Execution) netboxPrune(c *nbClient, s *nbState, fail func(string, any) 
 			if s.keep[step.kind][id] {
 				continue
 			}
-			if err := attempt(func() { c.do("DELETE", fmt.Sprintf("%s%d/", step.path, id), nil, nil) }); err != nil {
+			if err := attempt(func() { c.Do("DELETE", fmt.Sprintf("%s%d/", step.path, id), nil, nil) }); err != nil {
 				fail("delete "+step.kind+" "+strconv.Itoa(id), err)
 			}
 		}

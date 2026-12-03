@@ -20,9 +20,9 @@
   ],
   "packages": {
     ".": {
-      "exclude-paths": ["plugins/snapshot", "plugins/freeze", "plugins/tag"],
+      "exclude-paths": ["plugins/snapshot", "plugins/freeze", "plugins/backup", "plugins/tag"],
       "extra-files": [
-        { "type": "generic", "path": "internal/carrel/value.go" }
+        { "type": "generic", "path": "internal/carrel/version.go" }
       ]
     },
     "plugins/snapshot": {
@@ -33,6 +33,12 @@
     },
     "plugins/freeze": {
       "component": "freeze",
+      "include-component-in-tag": true,
+      "initial-version": "0.1.0",
+      "changelog-path": "CHANGELOG.md"
+    },
+    "plugins/backup": {
+      "component": "backup",
       "include-component-in-tag": true,
       "initial-version": "0.1.0",
       "changelog-path": "CHANGELOG.md"

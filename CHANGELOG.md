@@ -1,5 +1,207 @@
 # Changelog
 
+## [0.31.0](https://github.com/NYCU-WinLab/carrel/compare/v0.30.0...v0.31.0) (2026-12-03)
+
+
+### Features
+
+* say in catalog_get which handbook row turns each feature on ([#1254](https://github.com/NYCU-WinLab/carrel/issues/1254)) ([#1279](https://github.com/NYCU-WinLab/carrel/issues/1279)) ([7dca9fd](https://github.com/NYCU-WinLab/carrel/commit/7dca9fde2ebd2052bdac7482791b12c6ca54f83c))
+
+
+### Bug fixes
+
+* serve a new origin certificate without waiting for 2 maintenance passes ([#1253](https://github.com/NYCU-WinLab/carrel/issues/1253)) ([#1281](https://github.com/NYCU-WinLab/carrel/issues/1281)) ([505446e](https://github.com/NYCU-WinLab/carrel/commit/505446ed5e1a3fa429742348736ea452836f7908))
+
+## [0.30.0](https://github.com/NYCU-WinLab/carrel/compare/v0.29.0...v0.30.0) (2026-12-03)
+
+
+### Features
+
+* a minimal site config with no WinLab defaults ([#1267](https://github.com/NYCU-WinLab/carrel/issues/1267)) ([23fcc6c](https://github.com/NYCU-WinLab/carrel/commit/23fcc6cbb75e0d5d506f7fd48477c3eb37d7b40b))
+* install a release on the first exit node with install.sh --release ([#1272](https://github.com/NYCU-WinLab/carrel/issues/1272)) ([458ad0b](https://github.com/NYCU-WinLab/carrel/commit/458ad0b6552bafb2d915cff089faa43d8515dc2a))
+* **install:** ship the default image with each release ([#1276](https://github.com/NYCU-WinLab/carrel/issues/1276)) ([14c361c](https://github.com/NYCU-WinLab/carrel/commit/14c361c15a3faa6965007bfd0161d2b8d15bef04))
+
+## [0.29.0](https://github.com/NYCU-WinLab/carrel/compare/v0.28.0...v0.29.0) (2026-12-02)
+
+
+### Features
+
+* **database:** copy a branch's disk outside the writer ([#1264](https://github.com/NYCU-WinLab/carrel/issues/1264)) ([926303e](https://github.com/NYCU-WinLab/carrel/commit/926303eaba15e32eba22f61cb36c29697cec8b44))
+
+## [0.28.0](https://github.com/NYCU-WinLab/carrel/compare/v0.27.0...v0.28.0) (2026-12-02)
+
+
+### Features
+
+* **backup:** daily backups of running machines, as a plugin ([#1248](https://github.com/NYCU-WinLab/carrel/issues/1248)) ([2015cfc](https://github.com/NYCU-WinLab/carrel/commit/2015cfc773c8c10c742009fb0e5c8382a7d9f67c))
+* **database:** branch a database machine with machine_create database.branch_of ([#1259](https://github.com/NYCU-WinLab/carrel/issues/1259)) ([998abf0](https://github.com/NYCU-WinLab/carrel/commit/998abf063a1c04c27b15488b5890ab5d9b230111))
+* **database:** client certificates for databases, from a carrel CA ([#1257](https://github.com/NYCU-WinLab/carrel/issues/1257)) ([ae57cd1](https://github.com/NYCU-WinLab/carrel/commit/ae57cd1f63c8af469668baefa43f039f73db4e48))
+* **database:** machine_create makes a PostgreSQL VM with database ([#1250](https://github.com/NYCU-WinLab/carrel/issues/1250)) ([b96f766](https://github.com/NYCU-WinLab/carrel/commit/b96f766fdb24d3478265fd3104a4d7bacd2f2c07))
+* **freeze:** keep thawing from a backup storage the site moved away from ([#1262](https://github.com/NYCU-WinLab/carrel/issues/1262)) ([0d9ba83](https://github.com/NYCU-WinLab/carrel/commit/0d9ba83eb91b6abf6b509f1ff558ff3a66a6d8a6))
+
+
+### Bug fixes
+
+* **restore:** hold private sites until an admin reapplies revocations ([#1245](https://github.com/NYCU-WinLab/carrel/issues/1245)) ([f979437](https://github.com/NYCU-WinLab/carrel/commit/f979437a818b7db2c02785508ec110a50f0301af))
+
+## [0.27.0](https://github.com/NYCU-WinLab/carrel/compare/v0.26.0...v0.27.0) (2026-12-02)
+
+
+### Features
+
+* **alumni:** suspend a tenant after its grace, and check project tenants ([#1228](https://github.com/NYCU-WinLab/carrel/issues/1228)) ([f318bd4](https://github.com/NYCU-WinLab/carrel/commit/f318bd42f9d33f26e3ffdae7586f7f21cdb1bce6))
+* **import:** grant the guest's names and ports in the same machine_import ([#1225](https://github.com/NYCU-WinLab/carrel/issues/1225)) ([62d57f2](https://github.com/NYCU-WinLab/carrel/commit/62d57f2f20ecf591ae4cf5799291aff111b7ffe3))
+* **infra:** let the control plane reach import sources on private addresses ([#1226](https://github.com/NYCU-WinLab/carrel/issues/1226)) ([afc017e](https://github.com/NYCU-WinLab/carrel/commit/afc017eb27156b773b91470c00f58f8f0334c7ef))
+* **origin:** serve a placed origin pair on a site with no DNS provider ([#1230](https://github.com/NYCU-WinLab/carrel/issues/1230)) ([526589a](https://github.com/NYCU-WinLab/carrel/commit/526589abe882385c3610b92b6c87f503a48d232f))
+
+
+### Bug fixes
+
+* **access:** name the tenant, machine, actor and key count in the reset notice ([#1223](https://github.com/NYCU-WinLab/carrel/issues/1223)) ([db7ebb8](https://github.com/NYCU-WinLab/carrel/commit/db7ebb88119cc1263b54d017ed6da37be6985e04)), closes [#821](https://github.com/NYCU-WinLab/carrel/issues/821)
+* **backup:** keep the private site CA and telemetry token, and write the restore steps ([#1235](https://github.com/NYCU-WinLab/carrel/issues/1235)) ([56799d5](https://github.com/NYCU-WinLab/carrel/commit/56799d53cd02875f420ce6922d71a534558f983e))
+* **backup:** name the backup host in the site file ([#1234](https://github.com/NYCU-WinLab/carrel/issues/1234)) ([67f1333](https://github.com/NYCU-WinLab/carrel/commit/67f13337b57899f7e2a9b228d9c654667e29d0a3))
+* **netbox:** keep an echoed token out of NetBox error text ([#1241](https://github.com/NYCU-WinLab/carrel/issues/1241)) ([f13f78f](https://github.com/NYCU-WinLab/carrel/commit/f13f78f661c41c1424f1766861563229177fe29e))
+* **sites:** check numeric strings only under the keys num reads ([#1221](https://github.com/NYCU-WinLab/carrel/issues/1221)) ([4642631](https://github.com/NYCU-WinLab/carrel/commit/4642631dcc85ba2edb45009bdb3623bf31844661))
+
+## [0.26.0](https://github.com/NYCU-WinLab/carrel/compare/v0.25.0...v0.26.0) (2026-12-01)
+
+
+### Features
+
+* **agent:** relay a private site's guest reports to the control plane ([#1179](https://github.com/NYCU-WinLab/carrel/issues/1179)) ([144e484](https://github.com/NYCU-WinLab/carrel/commit/144e484ea1d5365cc056b2fab0c89156ed732146)), closes [#1099](https://github.com/NYCU-WinLab/carrel/issues/1099)
+* **entry:** give a private site's machine an approved lab name ([#1209](https://github.com/NYCU-WinLab/carrel/issues/1209)) ([e7a8ee7](https://github.com/NYCU-WinLab/carrel/commit/e7a8ee7c0a364c6126f5e0ec7d030c40ac74bc50))
+* **entry:** give a private site's machine an approved lab port ([#1208](https://github.com/NYCU-WinLab/carrel/issues/1208)) ([c895505](https://github.com/NYCU-WinLab/carrel/commit/c895505a2b9bf959049e43d4a8880cac4d93d404))
+* **entry:** record a private machine's port on the owner's own address ([#1210](https://github.com/NYCU-WinLab/carrel/issues/1210)) ([2955228](https://github.com/NYCU-WinLab/carrel/commit/295522852b567b8a6100fedf020563374fe7751c))
+* **install:** install a private site's agent from the release archive ([#1189](https://github.com/NYCU-WinLab/carrel/issues/1189)) ([aeed758](https://github.com/NYCU-WinLab/carrel/commit/aeed758fb41a8e07a85c4316c9e401ed0863473e)), closes [#1116](https://github.com/NYCU-WinLab/carrel/issues/1116)
+* **install:** run the tenant resolver on a private site's nodes ([#1188](https://github.com/NYCU-WinLab/carrel/issues/1188)) ([000ec2b](https://github.com/NYCU-WinLab/carrel/commit/000ec2b168cb9107e6bcd6b7d08d3cccad7c7466)), closes [#1115](https://github.com/NYCU-WinLab/carrel/issues/1115)
+* **jump:** reach a private site's machines through the jump host ([#1192](https://github.com/NYCU-WinLab/carrel/issues/1192)) ([2bed69d](https://github.com/NYCU-WinLab/carrel/commit/2bed69d904ccf2773b4043b8e8ea0398de6cd723))
+* **network:** a private site's egress and SDN stay on its own nodes ([#1184](https://github.com/NYCU-WinLab/carrel/issues/1184)) ([21bc178](https://github.com/NYCU-WinLab/carrel/commit/21bc1785515987b27a74102d4f4c638bc72369fe)), closes [#1113](https://github.com/NYCU-WinLab/carrel/issues/1113) [#1114](https://github.com/NYCU-WinLab/carrel/issues/1114)
+* **network:** apply the private-site star on the exit node ([#1181](https://github.com/NYCU-WinLab/carrel/issues/1181)) ([e0c5627](https://github.com/NYCU-WinLab/carrel/commit/e0c5627545027e831b57c8a263887d18fc8432a6)), closes [#1111](https://github.com/NYCU-WinLab/carrel/issues/1111)
+* **network:** send private-site WireGuard peers to the exit node ([#1180](https://github.com/NYCU-WinLab/carrel/issues/1180)) ([5dc4f30](https://github.com/NYCU-WinLab/carrel/commit/5dc4f304ccdd49fd07fc9d7918e3169c9b37c73c)), closes [#1108](https://github.com/NYCU-WinLab/carrel/issues/1108)
+* **network:** the private site's end of the tunnel to the lab ([#1183](https://github.com/NYCU-WinLab/carrel/issues/1183)) ([d5036dc](https://github.com/NYCU-WinLab/carrel/commit/d5036dcf186ae0a99716c7d49172de2db9bc51e4)), closes [#1182](https://github.com/NYCU-WinLab/carrel/issues/1182)
+* **reconcile:** send a private site only its owner's rows ([#1166](https://github.com/NYCU-WinLab/carrel/issues/1166)) ([51201dd](https://github.com/NYCU-WinLab/carrel/commit/51201dd2ff0d759aad6891a373812f21089ea848)), closes [#1119](https://github.com/NYCU-WinLab/carrel/issues/1119) [#1120](https://github.com/NYCU-WinLab/carrel/issues/1120)
+* **reconcile:** send each active private site its owner's state ([#1170](https://github.com/NYCU-WinLab/carrel/issues/1170)) ([882e945](https://github.com/NYCU-WinLab/carrel/commit/882e945943cf3c32bc0d666a3a9b7a41fd0a8e52)), closes [#1123](https://github.com/NYCU-WinLab/carrel/issues/1123)
+* **sites:** find a private machine on its own node and site ([#1173](https://github.com/NYCU-WinLab/carrel/issues/1173)) ([658213c](https://github.com/NYCU-WinLab/carrel/commit/658213c50127f72fe46bce6c88fec37eaf8196fc))
+* **sites:** give a private machine its site's address and no lab port ([#1174](https://github.com/NYCU-WinLab/carrel/issues/1174)) ([a11d05a](https://github.com/NYCU-WinLab/carrel/commit/a11d05a1bf9c50ccf8805bbd09d5b32b5033d715))
+* **sites:** let a member place machines on their own private site ([#1175](https://github.com/NYCU-WinLab/carrel/issues/1175)) ([2da3552](https://github.com/NYCU-WinLab/carrel/commit/2da3552cccee9e6c404b926cac7b61b96a30d942)), closes [#1098](https://github.com/NYCU-WinLab/carrel/issues/1098)
+* **sites:** readiness for private machines through the site's node ([#1178](https://github.com/NYCU-WinLab/carrel/issues/1178)) ([bc31b4e](https://github.com/NYCU-WinLab/carrel/commit/bc31b4ebdcc4f28587e7f258b583f81d7cbf9da7))
+* **sites:** scale the memory reserve to a private site's host ([#1205](https://github.com/NYCU-WinLab/carrel/issues/1205)) ([94388c2](https://github.com/NYCU-WinLab/carrel/commit/94388c2be4dce3ec4710da725370acbdf54816b9))
+* **sites:** site_revoke ends a member's private site ([#1194](https://github.com/NYCU-WinLab/carrel/issues/1194)) ([ead4c6b](https://github.com/NYCU-WinLab/carrel/commit/ead4c6bfdfbc35b65f996fe1fe3ae72e978a9ed2)), closes [#1103](https://github.com/NYCU-WinLab/carrel/issues/1103)
+* **sites:** treat every private site report as untrusted ([#1177](https://github.com/NYCU-WinLab/carrel/issues/1177)) ([846bf7e](https://github.com/NYCU-WinLab/carrel/commit/846bf7eae0027ffb75edfa53b674804bde877659)), closes [#1097](https://github.com/NYCU-WinLab/carrel/issues/1097)
+
+
+### Bug fixes
+
+* **agent:** bound how long a private site's agent can hold a call ([#1169](https://github.com/NYCU-WinLab/carrel/issues/1169)) ([140a460](https://github.com/NYCU-WinLab/carrel/commit/140a460658544437833dff69fe9dfb8749f77715)), closes [#1096](https://github.com/NYCU-WinLab/carrel/issues/1096)
+* **deploy:** fail the deploy when the node firewall is behind the release ([#1203](https://github.com/NYCU-WinLab/carrel/issues/1203)) ([2ef16ae](https://github.com/NYCU-WinLab/carrel/commit/2ef16aec39dcfd935c2e3b33baadb0c0679273a3))
+* **entry:** bound own-address records and refuse the public pool ([#1217](https://github.com/NYCU-WinLab/carrel/issues/1217)) ([25138b6](https://github.com/NYCU-WinLab/carrel/commit/25138b6a632214a7a0bda2fdc90b66acc7b0b351))
+* **entry:** release a name approval when its private machine is deleted ([#1219](https://github.com/NYCU-WinLab/carrel/issues/1219)) ([89a6a58](https://github.com/NYCU-WinLab/carrel/commit/89a6a58a474b3e6bbb5162e63967db7e6de058a3))
+* **network:** open and reserve the private sites' tunnel port ([#1190](https://github.com/NYCU-WinLab/carrel/issues/1190)) ([5d97362](https://github.com/NYCU-WinLab/carrel/commit/5d97362c55596e8547844873bde4cbc1d8769a04))
+* **network:** send the jump host's SSH replies to a private site through main ([#1216](https://github.com/NYCU-WinLab/carrel/issues/1216)) ([eb1afe5](https://github.com/NYCU-WinLab/carrel/commit/eb1afe5af09e4e84a9d28a1ddb99f5b048b8561a))
+* **node:** a private node's whole reconcile and replay run ([#1193](https://github.com/NYCU-WinLab/carrel/issues/1193)) ([52bb3bb](https://github.com/NYCU-WinLab/carrel/commit/52bb3bb1371cc8f92a393a6335edfcde16ae341f))
+* **node:** node-agent places machines in a private site's own range ([#1187](https://github.com/NYCU-WinLab/carrel/issues/1187)) ([709135c](https://github.com/NYCU-WinLab/carrel/commit/709135c9aa75b14ba2a7d55f5c3d3863a7535de9)), closes [#1185](https://github.com/NYCU-WinLab/carrel/issues/1185)
+* **reconcile:** skip a private site whose agent is not polling ([#1171](https://github.com/NYCU-WinLab/carrel/issues/1171)) ([18806fb](https://github.com/NYCU-WinLab/carrel/commit/18806fba55abd906afed09ebaa0f00c7b1c63fb2))
+* **sites:** cap cloud_init kept from a private site's reply ([#1218](https://github.com/NYCU-WinLab/carrel/issues/1218)) ([adbe610](https://github.com/NYCU-WinLab/carrel/commit/adbe610c815d588869a5c8261cc00f28f9c7dd76))
+* **sites:** close the [#568](https://github.com/NYCU-WinLab/carrel/issues/568) step 4 review findings ([#1215](https://github.com/NYCU-WinLab/carrel/issues/1215)) ([96d8c51](https://github.com/NYCU-WinLab/carrel/commit/96d8c513961fa617073e860a868525a84b9c9f32))
+* **sites:** keep a private site's pool clear of its owner's networks ([#1172](https://github.com/NYCU-WinLab/carrel/issues/1172)) ([c869b25](https://github.com/NYCU-WinLab/carrel/commit/c869b25f9c362d2ec7b78bda68de74732636d0f2))
+* **sites:** keep a private site's tunnel and subnet through a new pairing ([#1206](https://github.com/NYCU-WinLab/carrel/issues/1206)) ([7d85c10](https://github.com/NYCU-WinLab/carrel/commit/7d85c106a19f4738fefdd84b6ff29ccd8921b618))
+* **sites:** keep private nodes off lab-wide work, plugins and freeze ([#1167](https://github.com/NYCU-WinLab/carrel/issues/1167)) ([6865e5d](https://github.com/NYCU-WinLab/carrel/commit/6865e5d6b910d93dfbad67d454652f86393c7179))
+* **sites:** let an owner remove a machine kept on a revoked site ([#1207](https://github.com/NYCU-WinLab/carrel/issues/1207)) ([ab0374c](https://github.com/NYCU-WinLab/carrel/commit/ab0374c9239f615a22434cf951169204e2edeebf))
+* **sites:** let lab machines reach their owner's private sites ([#1197](https://github.com/NYCU-WinLab/carrel/issues/1197)) ([6cfaa7c](https://github.com/NYCU-WinLab/carrel/commit/6cfaa7cf99f89d66848f46b7bd9787436cf10d84))
+* **sites:** make a private create work and keep its rows off the lab ([#1176](https://github.com/NYCU-WinLab/carrel/issues/1176)) ([5707e3f](https://github.com/NYCU-WinLab/carrel/commit/5707e3fd90747c038fb34addf3f0b7660e273fae))
+* **sites:** name the private site in a failure on its machine ([#1204](https://github.com/NYCU-WinLab/carrel/issues/1204)) ([bc6d46e](https://github.com/NYCU-WinLab/carrel/commit/bc6d46ef6925eea8fe5c953dee01f0bc78d29640))
+* **sites:** what a live private site needed on staging ([#1196](https://github.com/NYCU-WinLab/carrel/issues/1196)) ([03ceb4f](https://github.com/NYCU-WinLab/carrel/commit/03ceb4f071efeb611785a21776f084b940687d52))
+
+## [0.25.0](https://github.com/NYCU-WinLab/carrel/compare/v0.24.0...v0.25.0) (2026-12-01)
+
+
+### Features
+
+* **agent:** carrel-agent -pair pairs a private site with a pinned CA ([#1158](https://github.com/NYCU-WinLab/carrel/issues/1158)) ([2fb7619](https://github.com/NYCU-WinLab/carrel/commit/2fb76195e004bdf8d4d4411a8cae1d6d5da6d8cb)), closes [#1149](https://github.com/NYCU-WinLab/carrel/issues/1149)
+* **deploy:** turn on the pairing listener from the site file ([#1165](https://github.com/NYCU-WinLab/carrel/issues/1165)) ([7c9b0cc](https://github.com/NYCU-WinLab/carrel/commit/7c9b0cce9743bdd40a4a70c25734267787920cc0))
+* **pairing:** the private site agent fetches its certificate and signs in ([#1156](https://github.com/NYCU-WinLab/carrel/issues/1156)) ([e880696](https://github.com/NYCU-WinLab/carrel/commit/e880696e8e5a0c5d9b221715b4571373ae5d2072))
+
+
+### Bug fixes
+
+* **pairing:** close the step 3 review findings ([#1161](https://github.com/NYCU-WinLab/carrel/issues/1161)) ([a64e327](https://github.com/NYCU-WinLab/carrel/commit/a64e32779f49d5b96df835e86299b18d5a25e7a2))
+
+## [0.24.0](https://github.com/NYCU-WinLab/carrel/compare/v0.23.0...v0.24.0) (2026-11-30)
+
+
+### Features
+
+* **agent:** public pairing listener and redeem route ([#1148](https://github.com/NYCU-WinLab/carrel/issues/1148)) ([4c5cd2e](https://github.com/NYCU-WinLab/carrel/commit/4c5cd2e763cb87a04ea7fa00abc3ba495b1c75fb))
+* **install:** add a private mode to the site file and skip CT 100 and CT 101 ([#1131](https://github.com/NYCU-WinLab/carrel/issues/1131)) ([57b0a79](https://github.com/NYCU-WinLab/carrel/commit/57b0a799b02119eb1aec62f7e61a660ba7f8998a))
+* **network:** render nft rules for the private-site star ([#1129](https://github.com/NYCU-WinLab/carrel/issues/1129)) ([0a4055b](https://github.com/NYCU-WinLab/carrel/commit/0a4055be45fdb39a8d20c2c799ad1b0c50f221df))
+* **network:** render WireGuard peers for private sites ([#1128](https://github.com/NYCU-WinLab/carrel/issues/1128)) ([d524956](https://github.com/NYCU-WinLab/carrel/commit/d52495628db0a69e227992232cc0c10e17ea36ff))
+* **pairing:** admin approval issues the private site's id, octet and name ([#1154](https://github.com/NYCU-WinLab/carrel/issues/1154)) ([4783492](https://github.com/NYCU-WinLab/carrel/commit/47834925824adec1797e53beea1e05cf3cfefeab))
+* **pairing:** mint a single-use pairing token (site_pair, site_pair_cancel) ([#1134](https://github.com/NYCU-WinLab/carrel/issues/1134)) ([5cf5e34](https://github.com/NYCU-WinLab/carrel/commit/5cf5e340d9eb5c80a026c013e6dc3622331495df))
+* **pairing:** mint a single-use pairing token (site_pair, site_pair_cancel) ([#1135](https://github.com/NYCU-WinLab/carrel/issues/1135)) ([104544b](https://github.com/NYCU-WinLab/carrel/commit/104544b274e1d4384e1b17861f13f37bb6178693))
+* **sites:** keep paired sites in the store beside config sites ([#1125](https://github.com/NYCU-WinLab/carrel/issues/1125)) ([d430e3d](https://github.com/NYCU-WinLab/carrel/commit/d430e3d923aa9af1c1da854c313615591be992fa))
+
+
+### Bug fixes
+
+* **agent:** route agent calls by the sites as they are now ([#1151](https://github.com/NYCU-WinLab/carrel/issues/1151)) ([3c16828](https://github.com/NYCU-WinLab/carrel/commit/3c168281a01cbbe8ee7ba6c8a4653865892eec29))
+* **capabilities:** gate a tool by the target site's features ([#1106](https://github.com/NYCU-WinLab/carrel/issues/1106)) ([a796f29](https://github.com/NYCU-WinLab/carrel/commit/a796f29a391a6ba8d90a6c7027349f77f8eebca9))
+* **sites:** keep private sites out of Sites ([#1127](https://github.com/NYCU-WinLab/carrel/issues/1127)) ([03ca116](https://github.com/NYCU-WinLab/carrel/commit/03ca116b1e46fe5b55bd8ddc858814b6c7e7579c))
+
+## [0.23.0](https://github.com/NYCU-WinLab/carrel/compare/v0.22.0...v0.23.0) (2026-11-29)
+
+
+### Features
+
+* **carrel:** add a freeze capacity reservation record ([#971](https://github.com/NYCU-WinLab/carrel/issues/971)) ([4ff5127](https://github.com/NYCU-WinLab/carrel/commit/4ff5127ed1d5d49d9772111a785732fd5bf5792c))
+* **config:** accept a sites list and name the site in every result ([#1060](https://github.com/NYCU-WinLab/carrel/issues/1060)) ([e7a4d47](https://github.com/NYCU-WinLab/carrel/commit/e7a4d4732f23e68bfd2d940491034e04f7b8e94c))
+* **config:** fold a one-entry sites list at load and check sites ([#1067](https://github.com/NYCU-WinLab/carrel/issues/1067)) ([709d367](https://github.com/NYCU-WinLab/carrel/commit/709d36719af00b9f7fe1b6f8a2cb1678f7ed6d57))
+* **freeze:** freeze to a backup storage that is no Proxmox Backup Server ([#1009](https://github.com/NYCU-WinLab/carrel/issues/1009)) ([9eaae5c](https://github.com/NYCU-WinLab/carrel/commit/9eaae5c94a067b0406e1863993d6926ec87f6f8d))
+* **freeze:** restore thawed machines into the pool ([#997](https://github.com/NYCU-WinLab/carrel/issues/997)) ([f7b2c15](https://github.com/NYCU-WinLab/carrel/commit/f7b2c15addfb8abebb6c2d5af9d1b54ff355af76))
+* keep guests on an LVM thin pool as well as on ZFS ([#1024](https://github.com/NYCU-WinLab/carrel/issues/1024)) ([dba300f](https://github.com/NYCU-WinLab/carrel/commit/dba300fe346896b5b186907ef08dccfac42622fc))
+* keep storage samples per tenant and site ([#1066](https://github.com/NYCU-WinLab/carrel/issues/1066)) ([711af7e](https://github.com/NYCU-WinLab/carrel/commit/711af7e5ab9da890c7f263388f51a32773e58075))
+* **ledger:** record the site on plugin objects and storage samples ([#1061](https://github.com/NYCU-WinLab/carrel/issues/1061)) ([80efa37](https://github.com/NYCU-WinLab/carrel/commit/80efa37212f1b74a32ad96009dd13473f38eff94))
+* let a site run the tenant resolver with no HTTPS gateway ([#1003](https://github.com/NYCU-WinLab/carrel/issues/1003)) ([7e06a3b](https://github.com/NYCU-WinLab/carrel/commit/7e06a3bc6bf3528986791249865728ef9bf558a7))
+* make placement, admission and capacity take a site ([#1062](https://github.com/NYCU-WinLab/carrel/issues/1062)) ([bb8723e](https://github.com/NYCU-WinLab/carrel/commit/bb8723e314f511f0d226edc573954824dfd13473))
+* **node-agent:** add PVE tenant pool helpers ([#987](https://github.com/NYCU-WinLab/carrel/issues/987)) ([3c0d731](https://github.com/NYCU-WinLab/carrel/commit/3c0d73174f9f77fe3b228e9f59b75c3f1beee108))
+* **node-agent:** create tenant machines inside the pool ([#998](https://github.com/NYCU-WinLab/carrel/issues/998)) ([d352bd9](https://github.com/NYCU-WinLab/carrel/commit/d352bd9d48606c22a9417c3820f2d579311a85d0))
+* **node-agent:** move existing tenant machines into the pool ([#996](https://github.com/NYCU-WinLab/carrel/issues/996)) ([2867203](https://github.com/NYCU-WinLab/carrel/commit/28672039e11b2d593e9f1ea8f7bf46ab0ed411d8))
+* **placement:** place, admit and migrate within one site ([#1064](https://github.com/NYCU-WinLab/carrel/issues/1064)) ([67504b8](https://github.com/NYCU-WinLab/carrel/commit/67504b8fbb812b97b03c85fbaa307584ddf4ca3c))
+* **plugins:** show the plugin registry per site ([#1065](https://github.com/NYCU-WinLab/carrel/issues/1065)) ([9c677d4](https://github.com/NYCU-WinLab/carrel/commit/9c677d4a517c458703842195ca86eeda3b25bbcb))
+* **quota:** accept a site in quota_set and quota_request ([#1086](https://github.com/NYCU-WinLab/carrel/issues/1086)) ([b3307b4](https://github.com/NYCU-WinLab/carrel/commit/b3307b43ea82127a8fdf601caaf1d8015cffb8e7))
+* **quota:** count quota usage and admission per site ([#1079](https://github.com/NYCU-WinLab/carrel/issues/1079)) ([f0a668d](https://github.com/NYCU-WinLab/carrel/commit/f0a668dd55935f3cd2e70feade14b093c1ac1ec5))
+* **quota:** report quota usage per site in quota_get ([#1085](https://github.com/NYCU-WinLab/carrel/issues/1085)) ([b0acc53](https://github.com/NYCU-WinLab/carrel/commit/b0acc53d24f2268c8ac8090ea1f72b4cc47e61b2))
+* **quota:** store per-site quota overrides and read site limits ([#1071](https://github.com/NYCU-WinLab/carrel/issues/1071)) ([3b6afe7](https://github.com/NYCU-WinLab/carrel/commit/3b6afe7873322a791fa7905099eef046e0167fc8))
+* record the site on migrated snapshot records ([#1070](https://github.com/NYCU-WinLab/carrel/issues/1070)) ([2ad1b7a](https://github.com/NYCU-WinLab/carrel/commit/2ad1b7a693d76c5f4c73a13a63ae7540c3d50bd5))
+* run the control plane without a DNS provider ([#995](https://github.com/NYCU-WinLab/carrel/issues/995)) ([9971a27](https://github.com/NYCU-WinLab/carrel/commit/9971a274d6182fe512605b8b5ef4c0af4de1c23d))
+* **sites:** name the site in every error result ([#1063](https://github.com/NYCU-WinLab/carrel/issues/1063)) ([06d472d](https://github.com/NYCU-WinLab/carrel/commit/06d472d8240d7bda9c1439632c7f3e1be516785c))
+
+
+### Bug fixes
+
+* **carrel:** deleting a frozen machine whose thaw restored it points to machine_delete ([#969](https://github.com/NYCU-WinLab/carrel/issues/969)) ([ca17173](https://github.com/NYCU-WinLab/carrel/commit/ca17173b6182e907fcb805d69e8deefb0aca14e7))
+* **carrel:** release a leftover freeze reservation when FinishFreeze resumes or finds the record committed ([#989](https://github.com/NYCU-WinLab/carrel/issues/989)) ([a40f4e9](https://github.com/NYCU-WinLab/carrel/commit/a40f4e9209d001e5ec243d5aa884fc26e733160d))
+* **carrel:** reserve frozen capacity in FreezeMachine under the writer lock ([#981](https://github.com/NYCU-WinLab/carrel/issues/981)) ([1458a35](https://github.com/NYCU-WinLab/carrel/commit/1458a35ae1e3d93405bf26f86f7999a9a7f56e56))
+* **carrel:** reserve the thaw quota across retries of a thaw ([#976](https://github.com/NYCU-WinLab/carrel/issues/976)) ([6bfa8ea](https://github.com/NYCU-WinLab/carrel/commit/6bfa8eaaea37ccd45bcc711f2345027aa739f73e))
+* close the rough edges of a site with no DNS provider ([#1004](https://github.com/NYCU-WinLab/carrel/issues/1004)) ([4d89716](https://github.com/NYCU-WinLab/carrel/commit/4d89716c2bdb243dca5f6d2b1ccc294dc20a47ad))
+* close the thaw placement test that a merge left unfinished ([#1020](https://github.com/NYCU-WinLab/carrel/issues/1020)) ([78400ca](https://github.com/NYCU-WinLab/carrel/commit/78400ca7f5b6a236cd95f29c13621a2ff653c2d1))
+* **config:** refuse a site with no nodes ([#1080](https://github.com/NYCU-WinLab/carrel/issues/1080)) ([9b3cfe5](https://github.com/NYCU-WinLab/carrel/commit/9b3cfe56882a7eeecb0526ba33a3ff231c96d957))
+* count thin snapshot LVs that Carrel did not record ([#1029](https://github.com/NYCU-WinLab/carrel/issues/1029)) ([0f23fe5](https://github.com/NYCU-WinLab/carrel/commit/0f23fe5f4d78cf97de8956914495a499a8a17916))
+* **freeze:** accept storage IDs with an upper-case first letter ([#1019](https://github.com/NYCU-WinLab/carrel/issues/1019)) ([9e1feef](https://github.com/NYCU-WinLab/carrel/commit/9e1feef6e6fa38614b1f882f42d2fa3a1271e95e))
+* **freeze:** follow a backup's removal task and count a failed one as kept ([#1010](https://github.com/NYCU-WinLab/carrel/issues/1010)) ([0069776](https://github.com/NYCU-WinLab/carrel/commit/0069776a9ac4c15ed1194d5496ea8d9d10c39a52))
+* **freeze:** keep sweeping the other sites when one site's backup sweep fails ([#1083](https://github.com/NYCU-WinLab/carrel/issues/1083)) ([d860042](https://github.com/NYCU-WinLab/carrel/commit/d860042a9da8e4dea3215e838472c33a7f071c43))
+* **freeze:** place a thaw start the plugin refuses on another node ([#1018](https://github.com/NYCU-WinLab/carrel/issues/1018)) ([686f2e4](https://github.com/NYCU-WinLab/carrel/commit/686f2e4c684f442f5a0d6169c5bcca9b9c1a3393))
+* **freeze:** refuse a row whose node is no longer configured ([#1082](https://github.com/NYCU-WinLab/carrel/issues/1082)) ([43cb96d](https://github.com/NYCU-WinLab/carrel/commit/43cb96d1d6a994f40dd6050ef8e5fdbe95cb1cea))
+* **gateway:** serve the other names when one certificate has expired ([#1002](https://github.com/NYCU-WinLab/carrel/issues/1002)) ([67d3dc2](https://github.com/NYCU-WinLab/carrel/commit/67d3dc279196019ad1e5149ea34615e7d3852617))
+* guard configure-freeze-plugin.py against concurrent runs ([#972](https://github.com/NYCU-WinLab/carrel/issues/972)) ([92668f2](https://github.com/NYCU-WinLab/carrel/commit/92668f2b445591be1a1c0b2643a87d0795f9b6df))
+* **import:** place machine_import on the site of the target node ([#1081](https://github.com/NYCU-WinLab/carrel/issues/1081)) ([4b4fe51](https://github.com/NYCU-WinLab/carrel/commit/4b4fe5100b074529752963d808488ec69be676c2))
+* keep the run key when a freeze result names no backup ([#979](https://github.com/NYCU-WinLab/carrel/issues/979)) ([a99182f](https://github.com/NYCU-WinLab/carrel/commit/a99182f794da467d1f2c3f0376434c43a73f21eb))
+* leave nothing stale when a site converts between gateway and no gateway ([#1007](https://github.com/NYCU-WinLab/carrel/issues/1007)) ([be55c1b](https://github.com/NYCU-WinLab/carrel/commit/be55c1b28f4e0b9ea7166c6dc1c2679318a94330))
+* name the configured site in DNS owner tags ([#1021](https://github.com/NYCU-WinLab/carrel/issues/1021)) ([261b208](https://github.com/NYCU-WinLab/carrel/commit/261b2080c66576b13e4d8cbfa1ec4b9247aec87d))
+* place a thaw only on a node that reports the freeze plugin ([#977](https://github.com/NYCU-WinLab/carrel/issues/977)) ([a74cf73](https://github.com/NYCU-WinLab/carrel/commit/a74cf73ecb9877107df5771e9ae196a56518c4f4)), closes [#952](https://github.com/NYCU-WinLab/carrel/issues/952)
+* take the machine_import target storage from the node ([#1032](https://github.com/NYCU-WinLab/carrel/issues/1032)) ([040b7d0](https://github.com/NYCU-WinLab/carrel/commit/040b7d0db5e25b2a9e135ce64a4c02fd4d02c89b)), closes [#1023](https://github.com/NYCU-WinLab/carrel/issues/1023)
+* tell an unreadable thin metadata reading from a full pool ([#1030](https://github.com/NYCU-WinLab/carrel/issues/1030)) ([bedf796](https://github.com/NYCU-WinLab/carrel/commit/bedf7966585dab884ca790f1bb4fdaeedb0723a8))
+* treat a foreign wildcard record over an exact grant as existing ([#1025](https://github.com/NYCU-WinLab/carrel/issues/1025)) ([250caba](https://github.com/NYCU-WinLab/carrel/commit/250caba2f062d102ed2e42c24dbca5c81a736f55))
+
 ## [0.22.0](https://github.com/NYCU-WinLab/carrel/compare/v0.21.0...v0.22.0) (2026-11-29)
 
 

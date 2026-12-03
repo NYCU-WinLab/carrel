@@ -335,7 +335,9 @@ func (t *Telemetry) post(path string, body D) {
 // reportCapacity hands each node's admission view to telemetry: what the
 // Proxmox metric server does not export. An alert rule on
 // carrel.node.storage.utilization is how an admin hears about a watermark,
-// and carrel.node.reachable about a node the control plane cannot read.
+// carrel.node.storage.metadata_unreadable about a thin pool whose metadata
+// reading failed, and carrel.node.reachable about a node the control plane
+// cannot read.
 func (p *Platform) reportCapacity() {
 	t := p.Telemetry
 	e := p.execution(p.ctx)
@@ -348,7 +350,7 @@ func (p *Platform) reportCapacity() {
 		}
 		t.Gauge("carrel.node.reachable", "1", 1, "node", n.Name)
 		reservations, snapshots := e.nodeLoad(n, nil)
-		c := summarize(obj(inventories[i]), reservations, snapshots, times[i])
+		c := summarize(obj(inventories[i]), reservations, snapshots, times[i], n.Private)
 		allocatable, disk, memory := obj(c["allocatable"]), obj(obj(c["physical"])["disk"]), obj(obj(c["physical"])["memory"])
 		for _, dim := range []struct {
 			key, name, unit string
@@ -359,7 +361,17 @@ func (p *Platform) reportCapacity() {
 			t.Gauge("carrel.node."+dim.name+".limit", dim.unit, num(a["limit"])*dim.scale, "node", n.Name)
 		}
 		if total := num(disk["total"]); total > 0 {
-			t.Gauge("carrel.node.storage.utilization", "1", num(disk["used"])/total, "node", n.Name)
+			// A thin pool is as full as the fuller of its data and metadata (#993).
+			t.Gauge("carrel.node.storage.utilization", "1", max(num(disk["used"])/total, num(disk["thin_metadata_used"])), "node", n.Name)
+		}
+		// A failed metadata reading blocks growth but is not a full pool (#1028):
+		// it gets its own signal so the alert names the cause.
+		if r, ok := disk["thin_metadata_readable"].(bool); ok {
+			unreadable := 0.0
+			if !r {
+				unreadable = 1
+			}
+			t.Gauge("carrel.node.storage.metadata_unreadable", "1", unreadable, "node", n.Name)
 		}
 		t.Gauge("carrel.node.snapshot.counted", "By", num(disk["snapshot_gib"])*GiB, "node", n.Name)
 		t.Gauge("carrel.node.snapshot.declared", "By", num(disk["snapshot_declared_gib"])*GiB, "node", n.Name)

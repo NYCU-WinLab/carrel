@@ -35,6 +35,9 @@ def gateway(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "HOSTS", tmp_path / "hosts")
     monkeypatch.setattr(module, "CADDY", tmp_path / "Caddyfile")
     monkeypatch.setattr(module, "STATE", tmp_path / "state")
+    # A gateway: Caddy is installed (issue #991).
+    monkeypatch.setattr(module, "CADDY_BIN", tmp_path / "caddy")
+    (tmp_path / "caddy").write_text("")
     calls = []
     monkeypatch.setattr(module, "run", lambda *args: calls.append(args))
     return module, calls
@@ -82,7 +85,7 @@ def test_gateway_validates_before_replacing_working_routes(gateway, monkeypatch)
     module.apply(state)
 
     def fail(*args):
-        if args[0] == "/usr/local/bin/caddy":
+        if args[0] == str(module.CADDY_BIN):
             raise RuntimeError("invalid route")
 
     monkeypatch.setattr(module, "run", fail)
@@ -215,6 +218,7 @@ def test_no_machine_is_created_with_the_balloon_device_off():
 
 def test_topology_observes_missing_subnets(tmp_path, monkeypatch):
     module = script("node-agent.py")
+    monkeypatch.setattr(module, "pool_adopt", list)
 
     def local(path):
         path = Path(path)
@@ -443,6 +447,7 @@ def test_reconcile_stores_its_revision_and_a_boot_replay_restores_only_this_node
     """Issue #603: the state is kept with its revision, and the boot unit puts
     back only what lives in /run, never the cluster-wide SDN or firewalls."""
     module = script("node-agent.py")
+    monkeypatch.setattr(module, "pool_adopt", list)
 
     def local(path):
         path = Path(path)
@@ -518,5 +523,7 @@ def test_a_replay_drops_expired_vpn_clients_and_fails_loudly(tmp_path, monkeypat
     monkeypatch.setattr(module, "private_dhcp", lambda s, serve=True: None)
     monkeypatch.setattr(module, "first_exit_node", lambda: True)
     monkeypatch.setattr(module, "vpn", lambda s: {"error": "CommandFailure: wg"})
+    monkeypatch.setattr(module, "sites", lambda s: {})
+    monkeypatch.setattr(module, "site_link", lambda s: {})
     with pytest.raises(RuntimeError, match="VPN replay failed"):
         module.replay()

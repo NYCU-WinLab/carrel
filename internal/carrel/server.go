@@ -322,6 +322,8 @@ func (a *App) span(tool string, args, who D, start time.Time, result D) {
 	t.Span(tool, tenant, start, outcome, extra...)
 }
 func (p *Platform) Start() {
+	// Before anything that can reach a private site (#1237).
+	p.loadRestoreHold()
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
@@ -363,12 +365,18 @@ func (p *Platform) Start() {
 			err := attempt(func() {
 				e := p.execution(p.ctx)
 				if e.maintenanceReconciles() {
-					e.ExpireGrants()
-					e.checkAlumniNow()
-					e.ExpireVPNClients()
-					e.ReapPreviews()
+					// Before the alumni pass: a suspension it makes reconciles,
+					// and its jump push must wait for the writer's release too.
 					e.deferJump = true
 					pushJump = true
+					e.ExpireGrants()
+					e.checkAlumniNow()
+					// Daily backups go to the queue as operations (#572).
+					if problem := attemptLogged("backup_schedule", func() { e.ScheduleBackups(time.Now()) }); problem != nil {
+						slog.Error("backup_schedule_failed", "type", "maintenance", "error", describe(problem))
+					}
+					e.ExpireVPNClients()
+					e.ReapPreviews()
 					// A failed gateway send is retried here: Reconcile queues the
 					// current config again below (#800).
 					if st := p.gateway.Status(); st.Err != nil {
@@ -437,6 +445,18 @@ func (e *Execution) MaintainDomains() {
 	defer e.P.domainRun.Unlock()
 	for _, t := range e.S.Tenants() {
 		n := integer(t["n"])
+		// Names kept from a provider that is gone: nobody renews their
+		// certificates, and the gateway refuses a configuration with an
+		// expired one. The operator hears of it on every pass.
+		paused := 0
+		for _, d := range e.domains(n) {
+			if e.siteNamePaused(d) {
+				paused++
+			}
+		}
+		if paused > 0 {
+			slog.Warn("site_names_paused", "type", "maintenance", "tenant", n, "domains", paused)
+		}
 		err := attempt(func() {
 			for _, original := range e.domains(n) {
 				if (original.State != "queued" && original.State != "configuring") || original.ReadyAt > now() {
@@ -447,7 +467,7 @@ func (e *Execution) MaintainDomains() {
 						return (original.OperationID != "" && o["id"] == original.OperationID) || (o["tool"] == "domain_add" && len(arr(o["domain_target"])) > 0 && arr(o["domain_target"])[0] == original.ID)
 					}) != nil
 				}
-				if active() || t["status"] != "active" {
+				if active() || t["status"] != "active" || e.siteNamePaused(original) {
 					continue
 				}
 				var cert D
@@ -472,6 +492,10 @@ func (e *Execution) MaintainDomains() {
 					e.Put("domains", d.ID, n, d)
 					e.DomainAction("domain_add", d.again(), t)
 				}()
+			}
+			// The tenant's wildcard certificate and record are site names.
+			if e.P.Config.dnsOff() {
+				return
 			}
 			e.RenewCertificate(t)
 			func() {

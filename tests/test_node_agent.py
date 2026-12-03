@@ -1,8 +1,10 @@
 """node-agent and its helpers, without a live node: PVE reads and commands are replaced."""
 
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -205,6 +207,7 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     )
     calls = []
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    monkeypatch.setattr(module, "ensure_pool", lambda: calls.append(("ensure_pool",)))
     real_write = module.write
     monkeypatch.setattr(
         module,
@@ -218,6 +221,8 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
         assert module.create(machine)["state"] == "running"
         clone = next(c for c in calls if c[:2] == ("qm", "clone"))
         assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "0"
+        assert clone[clone.index("--pool") + 1] == "carrel-tenants"
+        assert calls.index(("ensure_pool",)) < calls.index(clone)
         # qm clone dropped the reconcile's firewall file: it is back before the first start.
         firewall = calls.index(("write", "/etc/pve/firewall/10100.fw"))
         assert calls.index(clone) < firewall < calls.index(("qm", "start", 10100))
@@ -226,7 +231,7 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     else:
         with pytest.raises(ValueError, match="immutable"):
             module.create(machine)
-        assert not [c for c in calls if c[0] != "write"]
+        assert not [c for c in calls if c[0] not in ("write", "ensure_pool")]
 
 
 @pytest.mark.parametrize("disk", ["local-zfs:base-9010-disk-0", "local-lvm:base-9010-disk-0"])
@@ -246,6 +251,7 @@ def test_linked_clone_template_must_live_on_the_configured_storage(monkeypatch, 
     calls = []
     monkeypatch.setattr(module, "first_firewall", lambda m: None)
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
     if disk.startswith("local-zfs:"):
         assert module.create(machine)["state"] == "running"
         assert any(c[:2] == ("qm", "clone") for c in calls)
@@ -495,6 +501,34 @@ def test_migrate_reports_a_cleanup_failure_after_cutover_as_a_warning(monkeypatc
         module.migrate({"machine": vm, "target": "carrel02"})
 
 
+def test_migrate_sends_a_thin_linked_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
+    # A thin pool clone has no base- prefix (issue #1027): no NFS hop, and
+    # qm migrate copies the full disk with --with-local-disks.
+    module = load("node-agent.py")
+    vm = dict(MACHINE, vmid=10101, kind="vm")
+    nodes = tmp_path / "nodes"
+    for n in ("carrel01", "carrel02"):
+        (nodes / n / "qemu-server").mkdir(parents=True)
+    conf = nodes / "carrel01" / "qemu-server" / "10101.conf"
+    conf.write_text("x")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    monkeypatch.setattr(module, "NODE", "carrel01")
+    monkeypatch.setattr(module, "storage_id", lambda: "thin")
+    monkeypatch.setattr(module, "owned", lambda m, node=None, **k: {"scsi0": "thin:vm-10101-disk-0,size=10G"})
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("qm", "migrate"):
+            conf.rename(nodes / "carrel02" / "qemu-server" / "10101.conf")
+        return "status: running" if args[1] == "status" else ""
+
+    monkeypatch.setattr(module, "run", run)
+    assert module.migrate({"machine": vm, "target": "carrel02", "bwlimit": 51200}) == {"state": "moved"}
+    assert [c[:2] for c in calls] == [("qm", "status"), ("qm", "migrate")]
+    assert "--with-local-disks" in calls[1]
+
+
 def test_migrate_unlinks_a_linked_clone_through_shared_storage_and_is_idempotent(monkeypatch, tmp_path):
     module = load("node-agent.py")
     vm = dict(MACHINE, vmid=10100, kind="vm")
@@ -587,6 +621,7 @@ def test_migrate_unlinks_a_linked_clone_through_shared_storage_and_is_idempotent
 
 def test_delete_refuses_a_machine_that_moved_to_another_node(monkeypatch, tmp_path):
     module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
     nodes = tmp_path / "nodes"
     (nodes / "carrel02" / "qemu-server").mkdir(parents=True)
     (nodes / "carrel02" / "qemu-server" / "10100.conf").write_text("x")
@@ -598,8 +633,9 @@ def test_delete_refuses_a_machine_that_moved_to_another_node(monkeypatch, tmp_pa
     assert module.action({"machine": vm, "action": "delete", "confirm": "linked"}) == {"state": "absent"}
 
 
-def test_delete_removes_the_vendor_data_of_an_imported_vm(monkeypatch):
+def test_delete_removes_the_vendor_data_of_an_imported_vm(monkeypatch, tmp_path):
     module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
     vm = dict(MACHINE, vmid=10100, kind="vm", name="linked")
     monkeypatch.setattr(module, "owned", lambda m, **kw: {})
     monkeypatch.setattr(module, "run", lambda *a, **k: "status: stopped")
@@ -645,6 +681,53 @@ def test_the_jump_host_reaches_port_22_of_every_machine(monkeypatch, tmp_path):
     assert "tcp dport 22 dnat to 10.200.0.4" in module.ports_nft({"ports": []}, "140.113.60.184")
     (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["x"]}))
     assert "10.200.0.4" not in module.ports_nft({"ports": []}, "140.113.60.184")
+
+
+def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
+    # #1252: the first exit node's underlay address takes HTTPS and the jump
+    # host on 2222; the node's own SSH keeps 22, and no port grant applies.
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    monkeypatch.setattr(module, "NODE", "n1")
+    nodes = [{"name": "n1", "address": "10.9.0.1"}, {"name": "n2", "address": "10.9.0.2"}]
+    (tmp_path / "site.json").write_text(
+        json.dumps({"ssh_jump": True, "pairing_listener": True, "exit_nodes": ["n1"], "nodes": nodes})
+    )
+    assert module.public_ingress() is None
+    assert module.private_entry() == "10.9.0.1"
+    rules = module.ports_nft(
+        {"ports": []}, "10.9.0.1", jump_port=module.PRIVATE_JUMP_PORT, entry_iface="vmbr0"
+    )
+    prerouting, output = rules.split("chain output")
+    # Only from the underlay (#1284); the node's own output has no interface.
+    assert 'iifname "vmbr0" ip daddr 10.9.0.1 tcp dport { 80, 443 } dnat to 10.200.0.2' in prerouting
+    assert 'iifname "vmbr0" ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22' in prerouting
+    assert "iifname" not in output.split("chain postrouting")[0]
+    with pytest.raises(ValueError):
+        module.ports_nft({"ports": []}, "10.9.0.1", jump_port=2222, entry_iface='vmbr0" accept')
+    assert "dport 22 " not in rules
+    assert str(module.PAIRING_PORT) not in rules
+    assert "10.200.0.4" not in output.split("chain postrouting")[0]
+    monkeypatch.setattr(module, "NODE", "n2")
+    assert module.private_entry() is None
+    monkeypatch.setattr(module, "NODE", "n1")
+    (tmp_path / "site.json").write_text(
+        json.dumps({"exit_nodes": ["n1"], "nodes": nodes, "public": {"address": "203.0.113.5/24"}})
+    )
+    assert module.private_entry() is None
+    assert module.public_ingress() == "203.0.113.5"
+    (tmp_path / "site.json").write_text(json.dumps({"private": True, "nodes": nodes}))
+    assert module.private_entry() is None
+    # A site that dropped its public address keeps no bound address: the
+    # interface went with it, so only the connections are flushed.
+    (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["n1"], "nodes": nodes}))
+    monkeypatch.setattr(module, "PUBLIC_IPS", tmp_path / "public-ips.json")
+    (tmp_path / "public-ips.json").write_text(json.dumps({"203.0.113.9": "10.200.1.10"}))
+    flushed = []
+    monkeypatch.setattr(module, "conntrack_flush", flushed.append)
+    module.public_addresses_release()
+    assert flushed == ["203.0.113.9"]
+    assert json.loads((tmp_path / "public-ips.json").read_text()) == {}
 
 
 def test_a_machine_without_ssh_admits_its_declared_ports_only(monkeypatch):
@@ -1038,6 +1121,7 @@ def test_an_iso_machine_is_created_empty_with_its_tenants_iso(monkeypatch, tmp_p
     monkeypatch.setattr(module, "first_firewall", lambda m: None)
     calls = []
     monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "status: stopped")
+    monkeypatch.setattr(module, "ensure_pool", lambda: calls.append(("ensure_pool",)))
     vol = "shared:iso/carrel-t001-netinst-abababababab.iso"
     vm = dict(
         MACHINE,
@@ -1054,6 +1138,8 @@ def test_an_iso_machine_is_created_empty_with_its_tenants_iso(monkeypatch, tmp_p
     create = next(c for c in calls if c[:2] == ("qm", "create"))
     assert f"{vol},media=cdrom" in create and "order=scsi0;ide2" in create and "ovmf" in create
     assert any(str(a).startswith("local-zfs:1,version=v2.0") for a in create)
+    assert create[create.index("--pool") + 1] == "carrel-tenants"
+    assert calls.index(("ensure_pool",)) < calls.index(create)
     for bad in [
         "shared:iso/carrel-t002-netinst-abababababab.iso",
         "other:iso/carrel-t001-netinst-abababababab.iso",
@@ -2067,6 +2153,8 @@ def _replay_module(monkeypatch, tmp_path, first):
     (tmp_path / "desired.json").write_text("{}")
     monkeypatch.setattr(module, "first_exit_node", lambda: first)
     monkeypatch.setattr(module, "site_ipv6", lambda: {"prefix": "2001:db8::/48"})
+    monkeypatch.setattr(module, "sites", lambda state: {})
+    monkeypatch.setattr(module, "site_link", lambda state: {})
     return module
 
 
@@ -2080,6 +2168,10 @@ def test_replay_brings_back_the_site_ipv6_tunnel_and_reports_its_error(monkeypat
     assert seen == [{"prefix": "2001:db8::/48"}]
     monkeypatch.setattr(module, "ipv6", lambda state, v6: {"error": "RuntimeError: nft"})
     with pytest.raises(RuntimeError, match="IPv6 replay failed"):
+        module.replay()
+    monkeypatch.setattr(module, "ipv6", lambda state, v6: {})
+    monkeypatch.setattr(module, "sites", lambda state: {"error": "CommandFailure: nft"})
+    with pytest.raises(RuntimeError, match="private site replay failed"):
         module.replay()
 
 
@@ -2106,6 +2198,7 @@ def test_a_failed_reconcile_keeps_the_pending_marker_and_a_good_one_clears_it(mo
     monkeypatch.setattr(module, "site_ipv6", lambda: None)
     monkeypatch.setattr(module, "V6_OWNED", tmp_path / "ipv6-prefixes.json")
     monkeypatch.setattr(module, "run", lambda *a, **k: "")
+    monkeypatch.setattr(module, "pool_adopt", list)
 
     def boom(*a, **k):
         raise RuntimeError("mid-way")
@@ -2147,6 +2240,7 @@ def _stub_reconcile(module, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "site_ipv6", lambda: None)
     monkeypatch.setattr(module, "V6_OWNED", tmp_path / "ipv6-prefixes.json")
     monkeypatch.setattr(module, "run", lambda *a, **k: "")
+    monkeypatch.setattr(module, "pool_adopt", list)
     for name in ("vpn", "ipv6", "guest_sets_prune"):
         monkeypatch.setattr(module, name, lambda *a, **k: {})
     monkeypatch.setattr(module, "private_dhcp", lambda *a, **k: None)
@@ -2393,6 +2487,8 @@ def test_a_retried_create_keeps_the_user_file_a_reset_wrote(monkeypatch, tmp_pat
     monkeypatch.setattr(module, "owned", lambda m, **kw: {})
     monkeypatch.setattr(module, "write", lambda path, data, mode: Path(path).write_text(data))
     monkeypatch.setattr(module, "run", lambda *a, **k: pytest.fail("a retry must not reconfigure the VM"))
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
     real_exists = Path.exists
     monkeypatch.setattr(
         module.Path,
@@ -2736,3 +2832,531 @@ def test_import_network_refuses_a_guest_on_another_node(monkeypatch):
     monkeypatch.setattr(module, "run", lambda *a, **k: pytest.fail("must not set anything"))
     with pytest.raises(ValueError):
         module.import_network({"machine": MACHINE})
+
+
+def pool_agent(monkeypatch, pools, members):
+    module = load("node-agent.py")
+    commands = []
+
+    def run(*args, **kw):
+        commands.append([str(a) for a in args])
+        if args[:3] == ("pvesh", "get", "/pools"):
+            return json.dumps(pools)
+        if args[:2] == ("pvesh", "get"):
+            return json.dumps({"members": members})
+        return ""
+
+    monkeypatch.setattr(module, "run", run)
+    return module, commands
+
+
+def test_ensure_pool_creates_once(monkeypatch):
+    module, commands = pool_agent(monkeypatch, [], [])
+    assert module.ensure_pool() is True
+    assert ["pvesh", "create", "/pools", "--poolid", "carrel-tenants"] in commands
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], [])
+    assert module.ensure_pool() is False
+    assert not [c for c in commands if c[1] == "create"]
+
+
+def test_pool_add_accepts_tenant_vmid_once(monkeypatch):
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], [])
+    assert module.pool_add(10100) is True
+    assert ["pvesh", "set", "/pools/carrel-tenants", "--vms", "10100"] in commands
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], [{"vmid": 10100}])
+    assert module.pool_add(10100) is False
+    assert not [c for c in commands if c[1] == "set"]
+
+
+@pytest.mark.parametrize("vmid", [100, 101, 10099, 35500])
+def test_pool_add_refuses_non_tenant_vmid(monkeypatch, vmid):
+    module, commands = pool_agent(monkeypatch, [], [])
+    with pytest.raises(ValueError):
+        module.pool_add(vmid)
+    assert commands == []
+
+
+def adopt_agent(monkeypatch, guests, members):
+    module, commands = pool_agent(monkeypatch, [{"poolid": "carrel-tenants"}], members)
+    monkeypatch.setattr(module, "pve_get", lambda resource, **p: guests[resource.rsplit("/", 1)[1]])
+    return module, commands
+
+
+ADOPT_GUESTS = {
+    "qemu": [
+        {"vmid": 10100, "tags": "carrel;tenant-1"},
+        {"vmid": 10101, "tags": "carrel;tenant-1"},
+        {"vmid": 10102, "tags": "other"},
+        {"vmid": 10103},
+        {"vmid": 10104, "tags": "carrel"},
+    ],
+    "lxc": [
+        {"vmid": 100, "tags": "carrel;tenant-1"},
+        {"vmid": 101},
+        {"vmid": 10200, "tags": "tenant-2;carrel"},
+    ],
+}
+
+
+def test_pool_adopt_adds_only_tagged_unpooled_tenant_guests(monkeypatch):
+    module, commands = adopt_agent(monkeypatch, ADOPT_GUESTS, [{"vmid": 10101}])
+    assert module.pool_adopt() == [10100, 10200]
+    sets = [c for c in commands if c[:2] == ["pvesh", "set"]]
+    assert sets == [
+        ["pvesh", "set", "/pools/carrel-tenants", "--vms", "10100"],
+        ["pvesh", "set", "/pools/carrel-tenants", "--vms", "10200"],
+    ]
+    assert not any(c[0] == "pvesh" and c[1] in ("delete", "create") for c in commands)
+
+
+def test_pool_adopt_second_run_changes_nothing(monkeypatch):
+    module, commands = adopt_agent(
+        monkeypatch, ADOPT_GUESTS, [{"vmid": 10100}, {"vmid": 10101}, {"vmid": 10200}]
+    )
+    assert module.pool_adopt() == []
+    assert not [c for c in commands if c[:2] == ["pvesh", "set"]]
+
+
+def test_a_retried_create_of_a_half_made_guest_ends_in_the_pool(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    added = []
+    monkeypatch.setattr(module, "pool_add", added.append)
+    marker = module.provision_marker(MACHINE)
+    (tmp_path / "create-10100.json").write_text(json.dumps({"marker": marker, "complete": False}))
+    monkeypatch.setattr(module, "cloud_init_files", lambda m: {})
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kw: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    monkeypatch.setattr(module, "run", lambda *a, **k: "status: running")
+    real_exists = module.Path.exists
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: True if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
+    )
+    assert module.create(dict(MACHINE))["state"] == "running"
+    assert added == [10100]
+
+
+def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "PVE_NODES", tmp_path / "nodes")
+    monkeypatch.setattr(module, "ct_template", lambda image: "local:vztmpl/t")
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    calls = []
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "status: running")
+    with contextlib.suppress(Exception):
+        module.create(dict(MACHINE, kind="ct"))
+    create = next(c for c in calls if c[:2] == ("pct", "create"))
+    assert create[create.index("--pool") + 1] == "carrel-tenants"
+
+
+THIN_CONFIG = """zfspool: tank
+\tpool tank
+\tcontent images,rootdir
+
+lvmthin: local-lvm
+\tthinpool data
+\tvgname pve
+\tcontent rootdir,images
+
+dir: local
+\tpath /var/lib/vz
+\tcontent iso,vztmpl,backup
+"""
+
+
+def test_guest_storage_is_a_zfs_pool_or_a_thin_pool():
+    module = load("node-agent.py")
+    assert module.storage_definition("tank", THIN_CONFIG)["pool"] == "tank"
+    thin = module.storage_definition("local-lvm", THIN_CONFIG)
+    assert (thin["type"], thin["vgname"], thin["thinpool"]) == ("lvmthin", "pve", "data")
+    for storage in ("local", "missing"):
+        with pytest.raises(ValueError, match="ZFS pool or an LVM thin pool"):
+            module.storage_definition(storage, THIN_CONFIG)
+
+
+def test_thin_pool_metadata_comes_from_lvs(monkeypatch):
+    module = load("node-agent.py")
+    calls = []
+
+    def run(*args, **kw):
+        calls.append(list(args))
+        return json.dumps({"report": [{"lv": [{"metadata_percent": "12.50"}]}]})
+
+    monkeypatch.setattr(module, "run", run)
+    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == (0.125, True)
+    assert calls == [["lvs", "--reportformat", "json", "-o", "metadata_percent", "pve/data"]]
+
+
+@pytest.mark.parametrize("percent", ["", "nan", "120", None])
+def test_an_unreadable_thin_metadata_reading_counts_as_full_but_unreadable(monkeypatch, percent):
+    module = load("node-agent.py")
+    lv = {} if percent is None else {"metadata_percent": percent}
+    monkeypatch.setattr(module, "run", lambda *a, **kw: json.dumps({"report": [{"lv": [lv]}]}))
+    assert module.thin_metadata_fraction({"vgname": "pve", "thinpool": "data"}) == (1.0, False)
+
+
+def test_storage_usage_on_a_thin_pool_is_unmeasured(monkeypatch, tmp_path, capsys):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-lvm")
+    monkeypatch.setattr(
+        module,
+        "storage_entry",
+        lambda storage, text=None: {"type": "lvmthin", "vgname": "pve", "thinpool": "data"},
+    )
+    monkeypatch.setattr(module, "machine", lambda m: str(m["vmid"]))
+    monkeypatch.setattr(module, "zfs_usage", lambda *a: pytest.fail("ran zfs on a thin pool"))
+    machines = [dict(MACHINE), dict(MACHINE, vmid=10101), dict(MACHINE, tenant_n=2, vmid=10200)]
+    monkeypatch.setattr(
+        module.sys,
+        "stdin",
+        io.TextIOWrapper(
+            io.BytesIO((json.dumps({"op": "storage_usage", "machines": machines}) + "\n").encode())
+        ),
+    )
+    module.main()
+    out = json.loads(capsys.readouterr().out)["result"]
+    assert [s["tenant_n"] for s in out] == [1, 2]
+    assert all(s["available"] is False and s["accounting"] == "lvmthin_unmeasured" for s in out)
+
+
+def test_thin_snapshots_come_from_lvs(monkeypatch):
+    module = load("node-agent.py")
+    calls = []
+    lvs = [
+        {"lv_name": "vm-100-disk-0", "lv_size": "1"},
+        {"lv_name": "snap_vm-10100-disk-0_by_hand", "lv_size": "107374182400"},
+        {"lv_name": "snap_vm-10100-disk-1_by_hand", "lv_size": "2147483648"},
+        {"lv_name": "snap_vm-10100-state-x", "lv_size": "5"},
+    ]
+
+    def run(*args, **kw):
+        calls.append(list(args))
+        return json.dumps({"report": [{"lv": lvs}]})
+
+    monkeypatch.setattr(module, "run", run)
+    found = module.thin_snapshots({"vgname": "pve", "thinpool": "data"})
+    assert found == [
+        {"vmid": 10100, "name": "by_hand", "bytes": 107374182400},
+        {"vmid": 10100, "name": "by_hand", "bytes": 2147483648},
+    ]
+    assert calls[0][-1] == "pve" and "pool_lv=data" in calls[0]
+
+
+SITE_STAR = [
+    {
+        "octet": 11,
+        "tenant_n": 3,
+        "network_access": "tenant",
+        "dnat": [{"ip": "10.200.3.20", "proto": "tcp", "port": 8080}],
+    },
+    {"octet": 12, "tenant_n": 4, "network_access": "restricted"},
+]
+
+
+def test_site_nft_golden():
+    module = load("node-agent.py")
+    golden = Path(__file__).parent / "golden" / "site-star.nft"
+    assert module.site_nft(SITE_STAR) == golden.read_text()
+
+
+def test_site_nft_restricted_has_no_owner_lab_rule():
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    assert "10.200.3.0/24 accept" in rules
+    assert "10.200.4.0/24" not in rules
+    # With no sites at all the site interface still drops everything.
+    empty = module.site_nft([])
+    assert 'iifname "wg-sites" counter drop' in empty and 'oifname "wg-sites" counter drop' in empty
+
+
+def test_site_nft_matches_the_single_site_interface():
+    # #1128 puts every site on SITE_DEV with one peer each: every rule names
+    # that interface and the site's own /24, never a per-site wg-sNN.
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    assert "table inet carrel_site" in rules
+    assert "wg-s1" not in rules and "wg-s*" not in rules
+    for line in rules.splitlines():
+        if line.strip().endswith("accept") and "hook" not in line:
+            assert f'"{module.SITE_DEV}"' in line
+            assert "10.11.3.0/24" in line or "10.12.4.0/24" in line
+    # Each chain ends in a drop for the site interface.
+    assert f'  iifname "{module.SITE_DEV}" counter drop\n }}\n chain forward' in rules
+    assert rules.endswith(f'  oifname "{module.SITE_DEV}" counter drop\n }}\n}}\n')
+    # The gateway drop comes before the site's lab accept.
+    assert rules.index("ip daddr 10.200.3.1 counter drop") < rules.index("ip daddr 10.200.3.0/24 accept")
+
+
+def test_site_nft_scopes_every_reply_to_its_flow():
+    # No blanket established or related accept: each reply rule names the
+    # flow's addresses and port, so a forged ICMP error or a reply to a flow
+    # that never crossed the site interface matches nothing, and a grant that
+    # goes away takes its replies with it.
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    dev = module.SITE_DEV
+    assert "related" not in rules and "ct state established" not in rules
+    for line in rules.splitlines():
+        if "ct direction reply" in line:
+            assert "ip saddr 10." in line and "ip daddr 10." in line and "sport" in line
+    # SSH from the jump host into a site, and its replies.
+    assert f'oifname "{dev}" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 tcp dport 22 accept' in rules
+    assert (
+        f'iifname "{dev}" ip saddr 10.11.3.0/24 tcp sport 22 ip daddr 10.200.0.4 ct direction reply accept'
+        in rules
+    )
+    # Never any other port from the jump host.
+    assert f'oifname "{dev}" ip saddr 10.200.0.4 ip daddr 10.11.3.0/24 accept' not in rules
+    # A DNAT grant that is withdrawn leaves no reply rule behind.
+    withdrawn = module.site_nft([dict(SITE_STAR[0], dnat=[]), SITE_STAR[1]])
+    assert "8080" not in withdrawn
+
+
+def test_site_nft_never_accepts_infra_management_or_control_plane():
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    for line in rules.splitlines():
+        if line.strip().endswith("accept"):
+            assert "10.200.0.0/24" not in line and "10.200.0.2" not in line and "10.200.0.3" not in line
+            assert "10.201." not in line and "10.251." not in line
+    for bad in (
+        {"dnat": [{"ip": "10.200.0.3", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.201.3.2", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.251.3.2", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.12.4.2", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "192.168.1.10", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.200.3.1", "proto": "tcp", "port": 80}]},
+        {"dnat": [{"ip": "10.200.255.10", "proto": "tcp", "port": 443}]},
+        {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
+        {"octet": 10},
+        {"octet": 100},
+        {"tenant_n": 0},
+    ):
+        with pytest.raises(ValueError):
+            module.site_nft([dict(SITE_STAR[0], **bad)])
+    with pytest.raises(ValueError):
+        module.site_nft([SITE_STAR[0], dict(SITE_STAR[1], octet=11)])
+
+
+SITE_KEY_A = "A" * 43 + "="
+SITE_KEY_B = "B" * 42 + "E="
+SITE_STATE = {
+    "site_peers": [
+        {"site": 12, "public_key": SITE_KEY_B, "prefix": "10.12.3.0/24"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24"},
+    ]
+}
+
+
+def test_site_wg_conf_matches_golden():
+    module = load("node-agent.py")
+    conf = module.site_wg_conf(SITE_STATE, "PRIVATE-KEY-PLACEHOLDER")
+    assert conf == (Path(__file__).parent / "golden" / "site-wg.conf").read_text()
+
+
+def test_site_wg_conf_without_sites_has_no_peer():
+    module = load("node-agent.py")
+    assert "[Peer]" not in module.site_wg_conf({}, "k")
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [
+        {"site": 5, "public_key": "short", "prefix": "10.5.1.0/24"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.0.0/16"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.6.1.0/24"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.1/32"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "fd00::/64"},
+        {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24", "dup": True},
+    ],
+)
+def test_site_peers_refuse_bad_entries(peer):
+    module = load("node-agent.py")
+    peers = [{k: v for k, v in peer.items() if k != "dup"}]
+    if peer.get("dup"):
+        peers.append({"site": 5, "public_key": SITE_KEY_B, "prefix": "10.5.1.0/24"})
+    with pytest.raises(ValueError):
+        module.site_peers({"site_peers": peers})
+
+
+def test_site_peers_refuse_overlapping_and_repeated_keys():
+    module = load("node-agent.py")
+    one = {"site": 5, "public_key": SITE_KEY_A, "prefix": "10.5.1.0/24"}
+    with pytest.raises(ValueError):
+        module.site_peers({"site_peers": [one, {**one, "site": 6, "prefix": "10.6.1.0/24"}]})
+
+
+def test_the_firewall_action_writes_the_current_firewall_file(monkeypatch):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    written = []
+    monkeypatch.setattr(module, "first_firewall", lambda m: written.append(m["vmid"]))
+    assert module.action({"machine": MACHINE, "action": "firewall"}) == {"state": "done"}
+    assert written == [MACHINE["vmid"]]
+
+
+@pytest.mark.parametrize("problem", [None, "marker", "tenant", "node"])
+def test_a_database_branch_is_a_full_copy_of_the_checked_parent(monkeypatch, tmp_path, problem):
+    machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
+    module = load("node-agent.py")
+    (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "node.json")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    nodes = tmp_path / "nodes"
+    (nodes / module.NODE / "qemu-server").mkdir(parents=True)
+    if problem != "node":
+        (nodes / module.NODE / "qemu-server" / "10101.conf").write_text("")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    parent = {
+        "tags": "carrel;tenant-" + ("2" if problem == "tenant" else str(machine["tenant_n"])),
+        "description": "carrel-provision-other" if problem == "marker" else "carrel-provision-parent",
+        "scsi0": "local-zfs:vm-10101-disk-0",
+    }
+    copy = {
+        "scsi0": "local-zfs:vm-10100-disk-0",
+        "ide2": "local-zfs:vm-10100-cloudinit",
+        "net1": "virtio=x",
+        "scsi1": "local-zfs:vm-10100-disk-1",
+    }
+    monkeypatch.setattr(module, "pve_get", lambda path, *a: parent if "/10101/" in path else copy)
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kwargs: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    if problem:
+        with pytest.raises(ValueError):
+            module.create(machine)
+        assert not calls
+        return
+    assert module.create(machine)["state"] == "running"
+    clone = next(c for c in calls if c[:2] == ("qm", "clone"))
+    assert clone[2] == 10101 and clone[clone.index("--full") + 1] == "1"
+    assert clone[clone.index("--storage") + 1] == "local-zfs"
+    deleted = [c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c]
+    assert sorted(set(deleted)) == ["net1", "scsi1"]
+    assert ("qm", "start", 10100) in calls
+
+
+def test_a_retried_branch_prunes_what_the_copy_brought(monkeypatch, tmp_path):
+    machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
+    module = load("node-agent.py")
+    (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "node.json")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    marker = module.provision_marker(machine)
+    (tmp_path / f"create-{machine['vmid']}.json").write_text(
+        json.dumps({"marker": marker, "complete": False, "template": {"vmid": 9010, "prepared": True}})
+    )
+    nodes = tmp_path / "nodes"
+    (nodes / module.NODE / "qemu-server").mkdir(parents=True)
+    conf = nodes / module.NODE / "qemu-server" / "10100.conf"
+    conf.write_text("")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    # The copy is there: /etc/pve/qemu-server is this node's directory.
+    real_path = module.Path
+    monkeypatch.setattr(
+        module,
+        "Path",
+        lambda p, *a: conf if str(p) == "/etc/pve/qemu-server/10100.conf" else real_path(p, *a),
+    )
+    copy = {
+        "description": marker,
+        "tags": "",
+        "scsi0": "local-zfs:vm-10100-disk-0",
+        "net1": "virtio=x",
+        "scsi1": "local-zfs:d",
+    }
+    monkeypatch.setattr(module, "pve_get", lambda path, *a: copy)
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kwargs: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    module.create(machine)
+    assert not [c for c in calls if c[:2] == ("qm", "clone")]
+    assert sorted({c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c}) == [
+        "net1",
+        "scsi1",
+    ]
+
+
+@pytest.mark.parametrize("state", ["fresh", "copied", "unfinished", "foreign", "locked"])
+def test_a_branch_copy_runs_alone_and_is_idempotent(monkeypatch, tmp_path, state):
+    machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
+    module = load("node-agent.py")
+    (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "node.json")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    nodes = tmp_path / "nodes"
+    (nodes / module.NODE / "qemu-server").mkdir(parents=True)
+    (nodes / module.NODE / "qemu-server" / "10101.conf").write_text("")
+    conf = nodes / module.NODE / "qemu-server" / "10100.conf"
+    if state != "fresh":
+        conf.write_text("")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    real_path = module.Path
+    monkeypatch.setattr(
+        module,
+        "Path",
+        lambda p, *a: conf if str(p) == "/etc/pve/qemu-server/10100.conf" else real_path(p, *a),
+    )
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    marker = module.provision_marker(machine)
+    parent = {
+        "tags": f"carrel;tenant-{machine['tenant_n']}",
+        "description": "carrel-provision-parent",
+        "scsi0": "local-zfs:vm-10101-disk-0",
+    }
+    copy = {"description": "carrel-provision-other" if state == "foreign" else marker + "\n"}
+    if state == "locked":
+        copy["lock"] = "clone"
+    if state != "fresh":
+        (tmp_path / "create-10100.json").write_text(
+            json.dumps({"marker": marker, "copied": state != "unfinished"})
+        )
+    monkeypatch.setattr(module, "pve_get", lambda path, *a: parent if "/10101/" in path else copy)
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    if state in ("unfinished", "foreign", "locked"):
+        with pytest.raises(ValueError):
+            module.branch_copy(machine)
+        assert not calls
+        return
+    assert module.branch_copy(machine)["state"] == "copied"
+    clones = [c for c in calls if c[:2] == ("qm", "clone")]
+    if state == "copied":
+        assert not clones
+        return
+    assert clones[0][2] == 10101 and clones[0][clones[0].index("--description") + 1] == marker
+    manifest = json.loads((tmp_path / "create-10100.json").read_text())
+    assert manifest["marker"] == marker and manifest["complete"] is False and manifest["copied"] is True
+    # Until create configures it, the copy neither boots with the node nor
+    # passes as the tenant's machine.
+    assert ("qm", "set", 10100, "--onboot", "0", "--delete", "tags") in calls
+
+
+def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
+    import fcntl
+
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    with (tmp_path / "vm-10100.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="busy"):
+            module.action({"machine": MACHINE, "action": "delete", "confirm": MACHINE["name"]})
+    assert not calls

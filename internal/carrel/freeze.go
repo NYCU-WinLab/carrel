@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Freeze and thaw (issue #190): a stopped machine is backed up to the PVE
-// storage that fronts the Proxmox Backup Server and removed from the cluster.
+// Freeze and thaw (issue #190): a stopped machine is backed up to the site's
+// backup storage and removed from the cluster.
 // Its row moves from "machines" into a frozen record (freeze_records.go), so
 // nothing that walks the live machines sees it, while its VMID, name and
 // internal address stay taken. Only the frozen quota and the address are
@@ -21,7 +21,7 @@ import (
 // require released first; the site's freeze_release list picks among them.
 var freezeReleasable = []string{"public_ips", "special_ports", "special_domains"}
 
-var backupVolume = regexp.MustCompile(`^[a-z][a-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
+var backupVolume = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
 
 // backupStore is the storage a backup volume is on, its prefix: a release
 // before #720 needs it to thaw the machine after a rollback.
@@ -32,7 +32,7 @@ func backupStore(volid any) string {
 
 // forgetMachine removes everything of a machine that hangs off its VMID.
 func (tx *Execution) forgetMachine(n int, m D) {
-	for _, kind := range []string{"ports", "domains", "snapshots", "guest_reports", "cloud_init", pluginObjectRows} {
+	for _, kind := range []string{"ports", ownEntryKind, "domains", "snapshots", "guest_reports", "cloud_init", pluginObjectRows} {
 		for _, o := range tx.S.Objects(kind, n) {
 			// A plugin object that holds the delete outlives its machine,
 			// as when the sweep drops a VM that vanished: its record stays.
@@ -48,6 +48,17 @@ func (tx *Execution) forgetMachine(n int, m D) {
 	for _, p := range tx.peers() {
 		if p.Target == m["ip"] || p.Source == str(m["ip"])+"/32" {
 			tx.S.Remove("peers", p.ID)
+		}
+	}
+	// An approval of a private site's target is for this machine only
+	// (#1102): a later machine with this VMID must ask again.
+	for _, g := range tx.specialPorts(n) {
+		if g.VMID != 0 && g.VMID == integer(m["vmid"]) {
+			tx.S.Remove("port_grants", g.ID)
+			if r := tx.S.Get("requests", g.RequestID); r != nil {
+				r["status"], r["released_at"] = "released", time.Now().Unix()
+				tx.S.Put("requests", g.RequestID, n, r)
+			}
 		}
 	}
 	// A public address stays the tenant's, unbound (issue #91): a
@@ -99,7 +110,7 @@ func (tx *Execution) reserveFrozen(op string, n int, m D) {
 	if tx.S.Get(freezeReservations, op) != nil {
 		return
 	}
-	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"])})
+	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"]), "site": tx.P.siteOf(m).Name})
 }
 
 // releaseFrozen drops the reservation of freeze operation op, if any.
@@ -113,11 +124,26 @@ func (tx *Execution) releaseFrozen(op string) {
 // pruned or whose machine was deleted has no owner left to release it, so it
 // holds nothing (PruneOperations removes the row).
 func (e *Execution) reservedDisks(excludeOp string, tenant ...int) float64 {
+	return e.reservedDisksAt(excludeOp, "", tenant...)
+}
+
+// reservedDisksAt is reservedDisks for one site; the empty site is all of
+// them. A reservation from before rows named a site reads as the site of
+// its machine.
+func (e *Execution) reservedDisksAt(excludeOp, site string, tenant ...int) float64 {
 	sum := 0.0
 	for _, r := range e.S.Objects(freezeReservations, tenant...) {
-		if str(r["op"]) != excludeOp && e.S.Get("operations", str(r["op"])) != nil && e.S.Get("machines", str(r["vmid"])) != nil {
-			sum += num(r["disk_gb"])
+		if str(r["op"]) == excludeOp {
+			continue
 		}
+		m := e.S.Get("machines", str(r["vmid"]))
+		if e.S.Get("operations", str(r["op"])) == nil || m == nil {
+			continue
+		}
+		if site != "" && or(str(r["site"]), e.P.siteOf(m).Name) != site {
+			continue
+		}
+		sum += num(r["disk_gb"])
 	}
 	return sum
 }
@@ -223,11 +249,11 @@ func (e *Execution) freezeCommitted(vmid any) bool {
 
 func (e *Execution) FreezeMachine(a, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
-	e.requireFreeze()
 	if f := e.frozenMachine(t, a["machine"]); f != nil && e.S.Get("machines", str(f["vmid"])) == nil {
 		fail("conflict", "The machine is already frozen", D{"recovery": "resolve_prerequisite"})
 	}
 	m := e.Machine(t, a["machine"])
+	e.requireFreeze(e.P.siteOf(m))
 	if a["confirm"] != m["name"] {
 		fail("invalid", "confirm must equal the machine name")
 	}
@@ -249,7 +275,7 @@ func (e *Execution) FreezeMachine(a, t D) D {
 	if checked {
 		delta = freezeDelta(m)
 	}
-	after := e.Quota(t, delta)
+	after := e.Quota(t, e.P.siteOf(m).Name, delta)
 	if dry {
 		return D{"machine": D{"name": m["name"], "state": "frozen_planned"}, "dry_run": true, "quota_after": after, "requirements": []string{"machine_stopped"}, "ready_to_apply": true}
 	}
@@ -268,7 +294,7 @@ func (e *Execution) FreezeMachine(a, t D) D {
 		e.Transaction(func(tx *Execution) {
 			if !pending {
 				tx.refuseFrozenTotal(m)
-				tx.Quota(t, delta)
+				tx.Quota(t, tx.P.siteOf(m).Name, delta)
 			}
 			tx.reserveFrozen(str(tx.Op["id"]), n, m)
 		})
@@ -320,14 +346,46 @@ const backupSweepAge = 7 * 24 * time.Hour
 // older than backupSweepAge (#192). Nothing can thaw such a backup: its
 // record is gone. Scheduled backups of the cluster are never touched.
 func (e *Execution) SweepBackups() D {
-	if e.freezeNode("") == "" {
+	sites := e.P.Sites()
+	if len(sites) == 1 {
+		return e.sweepSiteBackups(sites[0])
+	}
+	// An orphan is held on its own site: each site's sweep keeps only the
+	// records recorded on that site (#1037).
+	out := D{}
+	// A site that fails is reported under its name and does not stop the
+	// others (#1075).
+	for _, s := range sites {
+		var r D
+		if problem := attempt(func() { r = e.sweepSiteBackups(s) }); problem != nil {
+			r = D{"error": describe(problem)}
+		}
+		if r != nil {
+			out[s.Name] = r
+		}
+	}
+	if len(out) == 0 {
 		return nil
 	}
+	return D{"sites": out}
+}
+
+// sweepSiteBackups is the sweep of one site's backup storage.
+func (e *Execution) sweepSiteBackups(st site) D {
+	prefer := e.siteFreezeNode(st)
+	if e.freezeNode(prefer) == "" {
+		return nil
+	}
+	onSite := func(name string) bool { return e.P.recordSite(name) == st.Name }
 	// Both the notes and the volumes the records name: a note an operator
 	// edited on the backup server must not cost a frozen machine its copy.
 	keep, volids := []string{}, []string{}
 	keys := []string{}
-	for _, f := range frozenRows(e.S) {
+	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
+		if !isFrozenRecord(o) || !onSite(o.Site) {
+			continue
+		}
+		f := o.Machine
 		keep = append(keep, str(f["backup_note"]))
 		volids = append(volids, str(f["backup_volid"]))
 		// A freeze whose result named no backup: its run keys find it.
@@ -340,6 +398,9 @@ func (e *Execution) SweepBackups() D {
 		}
 	}
 	for _, m := range e.S.Objects("machines") {
+		if e.P.siteOf(m).Name != st.Name {
+			continue
+		}
 		for _, key := range []string{"thaw_backup", "freeze_backup"} {
 			if b := obj(m[key]); len(b) > 0 {
 				keep = append(keep, str(b["note"]))
@@ -356,7 +417,8 @@ func (e *Execution) SweepBackups() D {
 	// after this site's name; a freeze from before #720 wrote the
 	// operation's id there. Every freeze that did not succeed counts, ended
 	// or not: one that failed before carrel heard back may have left its
-	// backup as the machine's only copy, and its retry asks after it.
+	// backup as the machine's only copy, and its retry asks after it. An
+	// operation is kept by every site: its key carries the site in the note.
 	for _, r := range e.S.Rows("SELECT data FROM objects WHERE kind='operations' AND json_extract(data,'$.tool')='machine_freeze' AND json_extract(data,'$.state')!='succeeded'") {
 		op := decode(str(r["data"]))
 		if !contains(terminal, op["state"]) {
@@ -371,7 +433,7 @@ func (e *Execution) SweepBackups() D {
 			volids = append(volids, str(b["volid"]))
 		}
 	}
-	return e.freezeAdmin("", "backup-sweep", D{"keep": keep, "keep_keys": keys, "keep_volids": volids, "older_than": int(backupSweepAge.Seconds())})
+	return e.freezeAdmin(prefer, "backup-sweep", D{"keep": keep, "keep_keys": keys, "keep_volids": volids, "older_than": int(backupSweepAge.Seconds())})
 }
 
 // PerformFreeze runs the freeze plugin without the writer lock: it backs the
@@ -406,7 +468,7 @@ func (e *Execution) PerformFreeze() {
 			}
 			n := integer(e.Op["tenant_n"])
 			e.freezeChecks(n, row, false)
-			e.Quota(e.S.TenantN(n), freezeDelta(row))
+			e.Quota(e.S.TenantN(n), e.P.siteOf(row).Name, freezeDelta(row))
 		}()
 		sent = false
 	}
@@ -468,7 +530,11 @@ func (e *Execution) PerformFreeze() {
 	backup := obj(r["backup"])
 	// The plugin removed the machine: the record must be written whatever
 	// the result looks like, or the backup would be the only trace of it.
-	if !backupVolume.MatchString(str(backup["volid"])) || num(backup["size"]) <= 0 || backup["verification"] != "ok" || str(backup["note"]) == "" {
+	// The plugin writes "ok" for a backup its storage verified and "none" on
+	// a storage that verifies no backup (#992). Anything else is not a result
+	// of its own.
+	verified := backup["verification"] == "ok" || backup["verification"] == "none"
+	if !backupVolume.MatchString(str(backup["volid"])) || num(backup["size"]) <= 0 || !verified || str(backup["note"]) == "" {
 		slog.Error("freeze_result_unexpected", "vmid", m["vmid"], "result", r)
 		// The result names no backup the record could carry, so the record
 		// keeps the run key: the sweep keeps the backup by it, and an admin
@@ -494,7 +560,7 @@ func (e *Execution) FinishFreeze(t D) D {
 	if m == nil {
 		if committed {
 			e.Transaction(func(tx *Execution) { tx.releaseFrozen(str(e.Op["id"])) })
-			return D{"machine": e.PublicFrozen(frozenRow(e.S, plan["vmid"])), "dry_run": false, "quota_after": e.Quota(t)}
+			return D{"machine": e.PublicFrozen(frozenRow(e.S, plan["vmid"])), "dry_run": false, "quota_after": e.Quota(t, "")}
 		}
 		fail("not_found", "The machine was deleted while freezing")
 	}
@@ -503,7 +569,7 @@ func (e *Execution) FinishFreeze(t D) D {
 		// A backup an earlier run kept stays named in the record
 		// (freeze_backup): it may hold a disk the new backup lacks. The run
 		// keys go, as the record names this run's backup.
-		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"]})
+		frozen := merge(without(m, "state", "power_state", "ssh_ready", "onboot", "resize", "readiness", "freeze_runs"), D{"state": "frozen", "frozen_at": time.Now().Unix(), "backup_volid": backup["volid"], "backup_storage": backupStore(backup["volid"]), "backup_bytes": backup["size"], "backup_note": backup["note"], "frozen_by": e.Op["id"], "site": e.P.siteOf(m).Name})
 		if boolean(plan["unexpected"]) {
 			frozen["backup_unexpected"] = true
 			frozen["freeze_runs"] = m["freeze_runs"]
@@ -514,6 +580,11 @@ func (e *Execution) FinishFreeze(t D) D {
 			m["state"] = "deleting"
 			tx.Put("machines", m["vmid"], n, m)
 		})
+	}
+	if boolean(plan["resumed"]) || committed {
+		// Nothing above wrote the record, so drop a reservation an earlier
+		// attempt of this operation left.
+		e.Transaction(func(tx *Execution) { tx.releaseFrozen(str(e.Op["id"])) })
 	}
 	e.P.invalidateInventory()
 	// As for a delete: the VM is gone, so a reconcile that fails (a node or
@@ -537,7 +608,7 @@ func (e *Execution) FinishFreeze(t D) D {
 		}
 		fail("internal", "The machine was frozen, but the follow-up reconcile hit an internal error; the next reconcile pass will catch up", D{"recovery": "contact_administrator"})
 	}
-	return D{"machine": e.PublicFrozen(frozenRow(e.S, m["vmid"])), "dry_run": false, "quota_after": e.Quota(t)}
+	return D{"machine": e.PublicFrozen(frozenRow(e.S, m["vmid"])), "dry_run": false, "quota_after": e.Quota(t, "")}
 }
 
 // withFrozenDomains returns the desired domains plus those of frozen machines
@@ -573,19 +644,20 @@ func toDicts[T any](rows []T) []D {
 
 // thawRecord is the machine a frozen one becomes on the node.
 func thawRecord(f D, node nodeRef) D {
-	m := node.record(without(f, "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node", "thaw_reserved"))
+	m := node.record(without(f, "site", "state", "frozen_at", "frozen_by", "backup_volid", "backup_storage", "backup_bytes", "backup_note", "thaw_node", "thaw_reserved"))
 	m["state"], m["power_state"], m["ssh_ready"], m["onboot"] = "stopped", "stopped", false, false
 	return m
 }
 
-// nodesWithoutThaw are the nodes that do not report the freeze plugin's thaw
-// operation, which Place must skip: a thaw saved on one would never start.
-// When no node reports it (an agent has not yet connected), nothing is
-// skipped and the operation waits for a report as before.
-func (e *Execution) nodesWithoutThaw() []string {
+// nodesWithoutThaw are the nodes of site s that do not report the freeze
+// plugin's thaw operation, which Place must skip: a thaw saved on one would
+// never start. When no node of s reports it (an agent has not yet
+// connected), nothing is skipped and the operation waits for a report as
+// before.
+func (e *Execution) nodesWithoutThaw(s site) []string {
 	var without []string
 	capable := false
-	for _, n := range e.P.Nodes() {
+	for _, n := range s.Nodes {
 		if _, ok := e.P.pluginOperation(n.Name, frozenPlugin, "thaw"); ok {
 			capable = true
 		} else {
@@ -612,6 +684,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		fail("not_found", "No frozen machine of this name in this tenant")
 	}
+	e.P.requireAt("machine_freeze", e.P.frozenSite(f))
 	// A retry of a run whose fate is unknown checks the quota in PerformThaw,
 	// and only when the plugin has no record of the run: a run that restored
 	// the machine must be recorded whatever the quota says now.
@@ -620,7 +693,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 	if !pending {
 		delta = thawDelta(f)
 	}
-	after := e.Quota(t, delta)
+	after := e.Quota(t, e.P.frozenSite(f).Name, delta)
 	var node nodeRef
 	var admission D
 	if name := str(f["thaw_node"]); name != "" {
@@ -631,7 +704,8 @@ func (e *Execution) ThawMachine(a, t D) D {
 		}
 		node = ref
 	} else {
-		node, admission = e.Place(num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw()...)
+		at := e.P.frozenSite(f)
+		node, admission = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw(at)...)
 	}
 	if dry {
 		return D{"machine": D{"name": f["name"], "state": "thaw_planned"}, "dry_run": true, "quota_after": after, "admission": admission}
@@ -689,13 +763,12 @@ func (e *Execution) PerformThaw() {
 	if f == nil {
 		fail("not_found", "The frozen machine was deleted while thawing")
 	}
-	var key string
-	sent := pendingFreezeRun(e.Op, "thaw_run")
-	if sent && !e.freezeRunKnown(str(f["thaw_node"]), "thaw", str(obj(e.Op["thaw_run"])["key"])) {
-		// Its start never arrived, so nothing was restored by it: the node
-		// ThawMachine kept without placing must still take the machine, and
-		// the tenant's quota the checks ThawMachine skipped. A refusal keeps
-		// the key, so the next retry asks again.
+	// A retry whose start never arrived restored nothing: the node
+	// ThawMachine kept without placing must still take the machine, and the
+	// tenant's quota the checks ThawMachine skipped. A refusal keeps the key,
+	// so the next retry asks again (#949).
+	notArrived := false
+	if pendingFreezeRun(e.Op, "thaw_run") && !e.freezeRunKnown(str(f["thaw_node"]), "thaw", str(obj(e.Op["thaw_run"])["key"])) {
 		func() {
 			e.P.writer.Lock()
 			defer e.P.writer.Unlock()
@@ -705,37 +778,79 @@ func (e *Execution) PerformThaw() {
 			}
 			n := integer(e.Op["tenant_n"])
 			e.thawNodeAdmits(row)
-			e.Quota(e.S.TenantN(n), thawDelta(row))
+			e.Quota(e.S.TenantN(n), e.P.frozenSite(row).Name, thawDelta(row))
 			if !boolean(row["thaw_reserved"]) {
 				row["thaw_reserved"] = true
 				putFrozen(e.S, n, row)
 			}
 			f = row
 		}()
-		sent = false
+		notArrived = true
 	}
-	func() {
-		e.P.writer.Lock()
-		defer e.P.writer.Unlock()
-		e.Op["phase"] = "restoring_machine"
-		key = freezeKey(e.Op, "thaw_run")
-		e.P.Operations.Save(e.Op)
-	}()
-	ended := func(r D) {
-		if r == nil && sent {
-			return
+	// A start the plugin refuses before it ran restored nothing: the thaw may
+	// be placed again, skipping the nodes that refused it (#1015).
+	refusedBy := []string{}
+	var r D
+	for {
+		var key string
+		sent := pendingFreezeRun(e.Op, "thaw_run") && !notArrived
+		notArrived = false
+		func() {
+			e.P.writer.Lock()
+			defer e.P.writer.Unlock()
+			e.Op["phase"] = "restoring_machine"
+			key = freezeKey(e.Op, "thaw_run")
+			e.P.Operations.Save(e.Op)
+		}()
+		refused := false
+		ended := func(r D) {
+			if r == nil && sent {
+				return
+			}
+			refused = r == nil
+			e.P.writer.Lock()
+			defer e.P.writer.Unlock()
+			dropFreezeKey(e.Op, "thaw_run")
+			e.P.Operations.Save(e.Op)
 		}
-		e.P.writer.Lock()
-		defer e.P.writer.Unlock()
-		dropFreezeKey(e.Op, "thaw_run")
-		e.P.Operations.Save(e.Op)
+		node := str(f["thaw_node"])
+		err := attempt(func() {
+			r = e.freezeCall(node, "thaw", key, D{"machine": str(f["vmid"])}, thawFacts(f), frozenRecordID(f["vmid"]), ended)
+		})
+		if err == nil {
+			break
+		}
+		if !refused {
+			panic(err)
+		}
+		refusedBy = append(refusedBy, node)
+		if !e.placeThawAgain(f, refusedBy) {
+			panic(err)
+		}
 	}
-	r := e.freezeCall(str(f["thaw_node"]), "thaw", key, D{"machine": str(f["vmid"])}, thawFacts(f), frozenRecordID(f["vmid"]), ended)
 	e.P.writer.Lock()
 	defer e.P.writer.Unlock()
 	plan["result"] = r
 	e.Op["thaw"] = plan
 	e.P.Operations.Save(e.Op)
+}
+
+// placeThawAgain moves the begun thaw of f to a node that has not refused it
+// and reports whether there is one. A refused start restored nothing, so the
+// frozen row may name another node; when none is left it stays as it is.
+func (e *Execution) placeThawAgain(f D, refusedBy []string) bool {
+	e.P.writer.Lock()
+	defer e.P.writer.Unlock()
+	var node nodeRef
+	if attempt(func() {
+		at := e.P.frozenSite(f)
+		node, _ = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(at), refusedBy...)...)
+	}) != nil {
+		return false
+	}
+	f["thaw_node"] = node.Name
+	putFrozen(e.S, integer(e.Op["tenant_n"]), f)
+	return true
 }
 
 // FinishThaw records the restored machine. A backup the plugin could not
@@ -774,7 +889,7 @@ func (e *Execution) FinishThaw(t D) D {
 		e.Put("machines", m["vmid"], n, m)
 	}
 	e.Reconcile()
-	return D{"machine": e.PublicMachine(m, e.ports(n)), "dry_run": false, "quota_after": e.Quota(t)}
+	return D{"machine": e.PublicMachine(m, e.ports(n)), "dry_run": false, "quota_after": e.Quota(t, "")}
 }
 
 // DeleteFrozen removes a frozen machine and its backup.
@@ -791,7 +906,7 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		if !dry {
 			e.Transaction(func(tx *Execution) { removeFrozen(tx.S, f["vmid"]) })
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t), "thawed": D{"name": live["name"], "state": str(live["state"])},
+		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "thawed": D{"name": live["name"], "state": str(live["state"])},
 			"hint": "The machine is already thawed, so only its stale frozen record was removed. Use machine_delete to remove the machine."}
 	}
 	delta := D{"ips": -1, "frozen_gb": -num(f["disk_gb"]), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
@@ -808,9 +923,11 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 			e.heldCall().freezeCall(name, "frozen-delete", "frozen-delete-"+randomID(), params, nil, "", func(D) {})
 			e.P.invalidateInventory()
 		} else {
-			e.freezeAdmin("", "frozen-delete", params)
+			// The backup is on the storage of the site it froze on.
+			e.freezeAdmin(e.siteFreezeNode(e.P.frozenSite(f)), "frozen-delete", params)
 		}
 		e.removeApps(filter(e.S.Objects("apps", n), func(x D) bool { return integer(x["vmid"]) == integer(f["vmid"]) }))
+		e.releaseMachineNames(n, f)
 		e.Transaction(func(tx *Execution) {
 			tx.removeRunners(n, f["vmid"])
 			tx.forgetMachine(n, f)
@@ -818,9 +935,9 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		})
 		e.Reconcile()
 	}
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, e.P.frozenSite(f).Name, delta)
 	}
 	r := D{"dry_run": dry, "quota_after": q}
 	if !dry {

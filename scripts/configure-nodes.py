@@ -20,6 +20,8 @@ and bootstrap-platform.py and after the node programs are installed there. It:
    With "agent_identity" (#601) each agent also gets the lab root and a place
    for its step-ca certificate, and the nodes in its "certificate_nodes" sign
    in with that certificate only.
+7. with "pairing_listener" (#1147), gives CT 100 the public pairing listener:
+   its certificate from the agent CA, and the private site CA.
 
 `--agent-service` starts or stops the agent itself. install-control.py runs it
 only once the new control plane is healthy, so a failed upgrade never touches
@@ -28,6 +30,7 @@ a running agent, and an agent that stops can still hand in its last answers.
 It never prints a key or a secret, and keeps every config.json key it does not own.
 """
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -52,6 +55,55 @@ JUMP = {"name": "carrel-jump", "target": "carrel-jump", "host": "10.200.0.4", "i
 # The backup target is outside the cluster; its address stays in the hand-written
 # part of ssh_config, and only its key is managed here.
 BACKUP = {"target": "carrel-backup", "identity": SERVICE_KEY}
+
+
+def backup_target(site):
+    """The SSH target of the nightly backup (scripts/backup-target.py), from the
+    site file's backup_target: an IPv4 address, port (22 unless given) and the
+    host's ed25519 key. The key is pinned under the alias carrel-backup alone
+    (HostKeyAlias), so no other entry for that address is trusted for it.
+    Without backup_target, ssh_config names the alias only and a hand-written
+    entry must say where it goes."""
+    entry = site.get("backup_target")
+    if not entry:
+        return dict(BACKUP), None
+    try:
+        address = str(ipaddress.IPv4Address(entry["address"]))
+    except (KeyError, ValueError) as e:
+        raise SystemExit("backup_target: address is an IPv4 address") from e
+    port = entry.get("port", 22)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise SystemExit(f"backup_target: bad port {port!r}")
+    key = str(entry.get("host_key", "")).split()
+    try:
+        blob = base64.b64decode(key[1], validate=True) if len(key) >= 2 else b""
+    except ValueError:
+        blob = b""
+    if len(key) < 2 or key[0] != "ssh-ed25519" or blob[:15] != b"\x00\x00\x00\x0bssh-ed25519" or len(blob) != 51:
+        raise SystemExit("backup_target: host_key is the host's ssh-ed25519 public key")
+    return {**BACKUP, "host": address, "port": port, "pin": True}, (BACKUP["target"], " ".join(key[:2]))
+
+
+def drop_host(text, alias):
+    """text without alias's hand-written entries, which ssh would read before
+    or after the managed block. A Host line naming other patterns too keeps
+    them; Match starts a new section, as in ssh_config(5)."""
+    lines, skip = [], False
+    for line in text.splitlines():
+        header = re.match(r"\s*(host|match)(?:\s*=\s*|\s+)(.*)$", line, re.IGNORECASE)
+        if header and header.group(1).lower() == "match":
+            skip = False
+        elif header:
+            patterns = header.group(2).split()
+            rest = [x for x in patterns if x != alias]
+            skip = not rest
+            if rest != patterns and rest:
+                line = "Host " + " ".join(rest)
+        if not skip:
+            lines.append(line)
+    return lines
+
+
 JUMP_SYNC = "/usr/local/lib/carrel/jump-sync.py"
 JUMP_CERT = "/usr/local/lib/carrel/jump-cert.py"
 # Lab certificates on the jump host, for the user ca: jump-cert.py turns a certificate's
@@ -100,9 +152,6 @@ AGENT_TLS = "/etc/carrel/agent"
 # "certificate_nodes" sign in with it only, and their token is refused.
 AGENT_LAB_ROOT = Path("/etc/carrel/lab-root.pem")
 AGENT_IDENTITY = Path("/etc/carrel/agent-identity")
-# agent_identity.domain: the DNS suffix of agent certificate names. A site
-# file written before the field gets the first site's suffix.
-AGENT_DOMAIN = "agent.carrel.winlab.tw"
 LISTENER_LAB_ROOT = f"{AGENT_TLS}/lab-root.pem"
 # A CA for 10 years, the listener's certificate for 825 days, renewed by any
 # run with less than 90 days left. The agent pins the CA, so a renewal needs
@@ -131,6 +180,104 @@ if ! [ -s $d/server.pem ] || ! openssl x509 -in $d/server.pem -noout -checkend 7
   rm -f $d/server.csr $d/server.ext
 fi
 """
+# The public pairing listener (PLAN 8.4, #1147), with "pairing_listener": true
+# in the site file. It serves a certificate from the agent CA that names the
+# site's public address, and a member's private site pins that CA. node-agent.py
+# DNATs the same public port to it.
+PAIRING_PORT = 8444
+PAIRING_LISTEN = f"10.200.0.3:{PAIRING_PORT}"
+# The CA that signs the private sites' client certificates (#1153). The control
+# plane signs with it, so it is made in CT 100 and never leaves it, and a run
+# keeps the one there. It is neither the agent CA nor the lab root.
+PRIVATE_SITE_CA = "/etc/carrel/private-site-ca"
+PAIRING_KEYS = ("pairing_listen", "pairing_url", "pairing_cert_file", "pairing_key_file", "pairing_ca_file",
+                "private_site_ca_cert_file", "private_site_ca_key_file")
+PRIVATE_SITE_CA_CERTIFICATE = f"""set -e
+umask 077
+d={PRIVATE_SITE_CA}
+mkdir -p $d
+if ! [ -s $d/ca.key ] || ! [ -s $d/ca.pem ]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -subj "/CN=carrel private site CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout $d/ca.key.next -out $d/ca.pem.next
+  mv $d/ca.key.next $d/ca.key
+  mv $d/ca.pem.next $d/ca.pem
+fi
+chmod 644 $d/ca.pem
+"""
+
+
+# The CA that signs database server and client certificates (#644). Made in
+# CT 100 once and kept, like the private site CA, and apart from every other.
+DATABASE_CA = "/etc/carrel/database-ca"
+DATABASE_CA_CERTIFICATE = f"""set -e
+umask 077
+d={DATABASE_CA}
+mkdir -p $d
+if ! [ -s $d/ca.key ] || ! [ -s $d/ca.pem ]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -subj "/CN=carrel database CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout $d/ca.key.next -out $d/ca.pem.next
+  mv $d/ca.key.next $d/ca.key
+  mv $d/ca.pem.next $d/ca.pem
+fi
+chmod 644 $d/ca.pem
+"""
+
+
+def database_ca():
+    """CT 100's database CA and its config.json keys."""
+    ct("sh", "-c", DATABASE_CA_CERTIFICATE)
+    ct("chown", "-R", "carrel:carrel", DATABASE_CA)
+    return {"database_ca_cert_file": f"{DATABASE_CA}/ca.pem", "database_ca_key_file": f"{DATABASE_CA}/ca.key"}
+
+
+def pairing_certificate(address):
+    """The pairing listener's certificate from the agent CA, for the public address.
+
+    Like the agent listener's: 825 days, made again by a run with less than 90
+    days left, under another CA, or for another address."""
+    address = str(ipaddress.IPv4Address(address))
+    return f"""set -e
+umask 077
+d={AGENT_CA}
+if ! [ -s $d/pairing.pem ] || ! openssl x509 -in $d/pairing.pem -noout -checkend 7776000 >/dev/null \
+    || ! openssl verify -CAfile $d/ca.pem $d/pairing.pem >/dev/null \
+    || ! openssl x509 -in $d/pairing.pem -noout -checkip {address} | grep -q 'does match'; then
+  printf 'subjectAltName=IP:{address}\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n' > $d/pairing.ext
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN={address}" \
+    -keyout $d/pairing.key.next -out $d/pairing.csr
+  openssl x509 -req -in $d/pairing.csr -CA $d/ca.pem -CAkey $d/ca.key -set_serial "0x$(openssl rand -hex 16)" \
+    -days 825 -extfile $d/pairing.ext -out $d/pairing.pem.next
+  mv $d/pairing.key.next $d/pairing.key
+  mv $d/pairing.pem.next $d/pairing.pem
+  rm -f $d/pairing.csr $d/pairing.ext
+fi
+"""
+
+
+def pairing_listener(site):
+    """CT 100's pairing listener and private site CA, and their config.json keys (None removes one).
+
+    Call it after agent_listener(), which makes the agent CA."""
+    if not site.get("pairing_listener"):
+        return {k: None for k in PAIRING_KEYS}
+    address = str(ipaddress.IPv4Interface(site["public"]["address"]).ip)
+    run("sh", "-c", pairing_certificate(address))
+    for name, target, mode in (("pairing.pem", "pairing.pem", "644"), ("pairing.key", "pairing.key", "600"),
+                               ("ca.pem", "pairing-ca.pem", "644")):
+        run("pct", "push", "100", AGENT_CA / name, f"{AGENT_TLS}/{target}.next", "--perms", mode)
+    ct("sh", "-c", f"cd {AGENT_TLS} && chown carrel:carrel pairing.key.next && mv pairing-ca.pem.next pairing-ca.pem"
+       " && mv pairing.pem.next pairing.pem && mv pairing.key.next pairing.key")
+    ct("sh", "-c", PRIVATE_SITE_CA_CERTIFICATE)
+    ct("chown", "-R", "carrel:carrel", PRIVATE_SITE_CA)
+    return {"pairing_listen": PAIRING_LISTEN, "pairing_url": f"https://{address}:{PAIRING_PORT}",
+            "pairing_cert_file": f"{AGENT_TLS}/pairing.pem", "pairing_key_file": f"{AGENT_TLS}/pairing.key",
+            "pairing_ca_file": f"{AGENT_TLS}/pairing-ca.pem",
+            "private_site_ca_cert_file": f"{PRIVATE_SITE_CA}/ca.pem",
+            "private_site_ca_key_file": f"{PRIVATE_SITE_CA}/ca.key"}
+
+
 # SIGTERM reaches the agent alone: it takes no new job, answers the ones that
 # run, then exits. Root ops run up to 4 hours (migrate, freeze), so systemd
 # waits that long before it kills what is left.
@@ -221,8 +368,9 @@ def agent_identity(site, nodes, agents):
         return None
     if not isinstance(identity, dict) or set(identity) - {"ca_url", "lab_root", "provisioner", "certificate_nodes", "domain"}:
         raise SystemExit("agent_identity takes ca_url, lab_root, provisioner, certificate_nodes and domain")
-    if "domain" in identity and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", str(identity["domain"])):
-        raise SystemExit("agent_identity.domain must be a lower-case DNS name, such as agent.carrel.example.org")
+    # Required (#1268): a default would name another organization's agents.
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", str(identity.get("domain", ""))):
+        raise SystemExit("agent_identity.domain is required: a lower-case DNS name, such as agent.carrel.example.org")
     if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]+)?", identity.get("ca_url", "")):
         raise SystemExit("agent_identity.ca_url must be an https URL with no path, such as https://ca.winlab.tw")
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", identity.get("provisioner", "")):
@@ -242,8 +390,7 @@ def agent_identity(site, nodes, agents):
 
 def agent_certificate_name(site, name):
     """The one name a node's agent certificate carries."""
-    domain = site.get("agent_identity", {}).get("domain", AGENT_DOMAIN)
-    return f"{name}.{site['site']}.{domain}"
+    return f"{name}.{site['site']}.{site['agent_identity']['domain']}"
 
 
 def agent_config(site, identity, name):
@@ -882,22 +1029,45 @@ def ssh_config(existing, nodes):
         block.append(f"Host {n['target']}")
         if n.get("host"):
             block.append(f"  HostName {n['host']}")
+        if n.get("port"):
+            block.append(f"  Port {n['port']}")
+        if n.get("pin"):
+            # Only the key the site file names, from the managed file, for
+            # whatever Host * above says.
+            block += [f"  HostKeyAlias {n['target']}", "  StrictHostKeyChecking yes",
+                      "  UserKnownHostsFile /etc/carrel/known_hosts"]
         if n.get("identity"):
             # ssh offers the node key of "Host *" first, then this one; once
             # the node key goes (#604), this one is left.
             block.append(f"  IdentityFile {n['identity']}")
     block.append(END)
+    # A hand-written backup entry would win over the pinned one (ssh takes the
+    # first value it finds, from anywhere in the file), so it goes once the
+    # site file names the target.
+    pinned = [n["target"] for n in nodes if n.get("pin")]
+
+    def unpinned(text):
+        lines = text.splitlines()
+        for alias in pinned:
+            lines = drop_host("\n".join(lines), alias)
+        return lines
+
     if BEGIN in existing and END in existing:
         head, rest = existing.split(BEGIN, 1)
         tail = rest.split(END, 1)[1]
+        if pinned:
+            kept, after = unpinned(head), unpinned(tail)
+            head = "\n".join(kept) + ("\n" if kept else "")
+            tail = "\n".join(after) + ("\n" if tail.endswith("\n") else "")
         return head + "\n".join(block) + tail
     # Older files carry a hand-written carrel-node block; the managed block replaces it.
     lines, skip = [], False
     for line in existing.splitlines():
         if line.startswith("Host "):
-            skip = line.split()[1] in {n["target"] for n in nodes if n.get("host")}
+            skip = line.split()[1] in {n["target"] for n in nodes if n.get("host") and not n.get("pin")}
         if not skip:
             lines.append(line)
+    lines = unpinned("\n".join(lines))
     if not lines:
         lines = ["Host *", "  User root", NODE_IDENTITY, "  IdentitiesOnly yes",
                  "  BatchMode yes", "  StrictHostKeyChecking yes", "  UserKnownHostsFile /etc/carrel/known_hosts",
@@ -1004,6 +1174,12 @@ def retire_node_key(restored=False):
 
 def main():
     site = json.loads(SITE.read_text())
+    if site.get("private") is True:
+        # A private site's nodes take nothing over SSH from the lab (#1116):
+        # install.sh installs their programs from the release archive and
+        # carrel-agent -pair signs them in.
+        print(json.dumps({"private": True, "pushed": []}))
+        return
     node = socket.gethostname().split(".")[0]
     if site["exit_nodes"][0] != node:
         raise SystemExit("run on the first exit node, which holds CT 100")
@@ -1018,12 +1194,16 @@ def main():
         # A root openssl cannot read, or one that has expired, would lock out
         # every certificate node.
         run("openssl", "x509", "-noout", "-checkend", "0", input=identity["lab_root"])
+    if site.get("pairing_listener") and not (agents and site.get("public")):
+        raise SystemExit("pairing_listener needs agent_nodes, for the agent CA, and public, for its address")
     if agents and not Path("/usr/local/lib/carrel/carrel-agent").exists():
         raise SystemExit("install the node programs here first (carrel-agent missing)")
     infra = [GATEWAY, JUMP] if site.get("ssh_jump") else [GATEWAY]
     for program in [*PROGRAMS, "gateway-sync.py", *(["jump-sync.py", "jump-cert.py"] if site.get("ssh_jump") else [])]:
         if not Path("/usr/local/lib/carrel", program).exists():
             raise SystemExit(f"install the node programs here first ({program} missing)")
+    # A wrong backup_target stops the run before anything changes.
+    backup, backup_key = backup_target(site)
     # 1. Node programs on the other nodes, the same version as here.
     for n in nodes[1:]:
         run("ssh", *peer(n), "root@" + n["address"], "install -d -m 755 /usr/local/lib/carrel /var/lib/carrel")
@@ -1050,8 +1230,13 @@ def main():
     replace_file(AUTHORIZED, merge_authorized(AUTHORIZED.read_text() if AUTHORIZED.exists() else "",
                                               authorized_line(key, me["address"]) if key else None, key), 0o600)
     # The service key goes into ssh_config before CT 101 and CT 102 take it.
+    if backup_key:
+        # The pin goes in before ssh_config names the alias, so a run that
+        # stops between the two leaves the backup working.
+        trusted = ct("sh", "-c", "cat /etc/carrel/known_hosts 2>/dev/null || true")
+        ct("sh", "-c", "umask 022 && cat > /etc/carrel/known_hosts.next && chmod 644 /etc/carrel/known_hosts.next && mv /etc/carrel/known_hosts.next /etc/carrel/known_hosts", input=known_hosts(trusted, [backup_key]))
     current = ct("sh", "-c", "cat /etc/carrel/ssh_config 2>/dev/null || true")
-    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, BACKUP]))
+    ct("sh", "-c", "umask 022 && cat > /etc/carrel/ssh_config.next && chmod 644 /etc/carrel/ssh_config.next && mv /etc/carrel/ssh_config.next /etc/carrel/ssh_config", input=ssh_config(current, [*nodes, *infra, backup]))
     # 3. The gateway's forced command in CT 101.
     keys = [service, *([key] if key else [])]
     gateway_key = gateway(*keys)
@@ -1067,12 +1252,16 @@ def main():
     entries.append((GATEWAY["host"], gateway_key))
     if jump_key:
         entries.append((JUMP["host"], jump_key))
+    if backup_key:
+        entries.append(backup_key)
     current = ct("sh", "-c", "cat /etc/carrel/known_hosts 2>/dev/null || true")
     ct("sh", "-c", "umask 022 && cat > /etc/carrel/known_hosts.next && chmod 644 /etc/carrel/known_hosts.next && mv /etc/carrel/known_hosts.next /etc/carrel/known_hosts", input=known_hosts(current, entries))
     # The agent listener's keys are in config.json only while a node uses it.
     listener = agent_listener() if agents else {k: None for k in ("agent_listen", "agent_cert_file", "agent_key_file")}
     client, certificates = listener_identity(site, agent_identity(site, nodes, agents) if agents else None)
-    listed = json.dumps({"nodes": node_entries(nodes, agents, agent_digests(nodes, agents), certificates), **listener, **client})
+    pairing = pairing_listener(site)
+    listed = json.dumps({"nodes": node_entries(nodes, agents, agent_digests(nodes, agents), certificates), **listener,
+                         **client, **pairing, **database_ca()})
     # Edited in place inside CT 100 so no other key leaves it.
     ct("python3", "-c", (
         "import json,os,sys;from pathlib import Path;p=Path('/etc/carrel/config.json');"

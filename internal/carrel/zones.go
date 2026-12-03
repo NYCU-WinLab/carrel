@@ -37,9 +37,53 @@ type zoneRecord struct {
 
 var zonePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 
-// siteZone is the site's own zone.
+// siteZone is the site's own zone. A site with no DNS provider has none, so
+// whatever needs it says so instead of calling the provider with no zone.
+// It asks for the provider alone: registration reads the zone's records and
+// maintenance removes them on a site with no gateway too (#991).
 func (e *Execution) siteZone() zoneAccess {
-	return zoneAccess{Name: specialZone, ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken}
+	e.P.requireNamed("site_names")
+	z := zoneAccess{Name: specialZone, ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken}
+	requireProviderKeys(z)
+	return z
+}
+
+// zoneProbeOwner tags the TXT record zone_add writes to test a token.
+const zoneProbeOwner = "carrel:zone-probe"
+
+// requireSiteNames refuses a name under the site's own domain on a site with
+// no gateway or no DNS provider. Whatever plans such a name calls it before
+// it writes anything: the certificate and the record come later, outside the
+// request.
+func (e *Execution) requireSiteNames() {
+	// Before the provider: a name needs the gateway that serves it.
+	e.P.requireNamed("domains")
+	e.P.requireNamed("site_names")
+	requireProviderKeys(zoneAccess{ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken})
+}
+
+// requireProviderKeys is the last guard before a request leaves for the DNS
+// provider: a zone with no id or no token (one of the two keys set without
+// the other) sends nothing.
+func requireProviderKeys(z zoneAccess) {
+	if z.ID == "" || z.Token == "" {
+		fail("unsupported", "The DNS provider is half configured: set both cloudflare_zone and cloudflare_token, or neither",
+			D{"feature": "site_names", "sites_with_feature": []string{}, "recovery": "revise_request"})
+	}
+}
+
+// siteNamePaused reports a domain under the site's own domain on a site that
+// has lost its DNS provider. Maintenance leaves it as it is, so the names of
+// zones with their own token are still served (#990).
+func (e *Execution) siteNamePaused(d domainRecord) bool {
+	if !e.P.Config.dnsOff() {
+		return false
+	}
+	if d.Grant == "" {
+		return true
+	}
+	g, ok := rowOf[domainGrant](e.S, "domain_grants", d.Grant)
+	return ok && g.zone() == specialZone
 }
 
 func (e *Execution) zones() []zoneRecord {
@@ -151,7 +195,11 @@ func (e *Execution) ZoneAction(tool string, a, w D) D {
 }
 
 func (e *Execution) zoneList() D {
-	out := []D{{"name": specialZone, "open_to": "all", "site": true}}
+	out := []D{}
+	// The site's own zone is listed only where a provider serves it.
+	if !e.P.Config.dnsOff() {
+		out = append(out, D{"name": specialZone, "open_to": "all", "site": true})
+	}
 	for _, z := range e.zones() {
 		out = append(out, e.publicZone(z))
 	}
@@ -254,11 +302,11 @@ func (e *Execution) zoneProbe(z *zoneRecord, access zoneAccess, old D, fromFile 
 	// A probe record proves the token may write; it goes at once. One
 	// that a failed run left behind goes first.
 	for _, r := range dicts(e.cfIn(access, "GET", "?type=TXT&name=_carrel-probe."+name, nil)["result"]) {
-		if r["comment"] == "carrel:zone-probe" {
+		if r["comment"] == zoneProbeOwner {
 			e.cfIn(access, "DELETE", "/"+str(r["id"]), nil)
 		}
 	}
-	probe := e.cfIn(access, "POST", "", D{"type": "TXT", "name": "_carrel-probe." + name, "content": "carrel zone check", "ttl": 60, "proxied": false, "comment": "carrel:zone-probe"})
+	probe := e.cfIn(access, "POST", "", D{"type": "TXT", "name": "_carrel-probe." + name, "content": "carrel zone check", "ttl": 60, "proxied": false, "comment": zoneProbeOwner})
 	e.cfIn(access, "DELETE", "/"+str(obj(probe["result"])["id"]), nil)
 	must(os.MkdirAll(e.zoneDir(), 0700))
 	path := e.zoneTokenPath(name)

@@ -241,6 +241,10 @@ func TestResetAccessLogsANoticeForTheAlerts(t *testing.T) {
 	if strings.Contains(out, "AAAAnew") {
 		t.Fatal("the notice must not carry key material", out)
 	}
+	// golem titles an incident with the message only (#821).
+	if !strings.Contains(out, `msg="machine_access_reset: tenant 1 machine web by alice, 1 key added, `) {
+		t.Fatal("the message must name the tenant, machine, actor and key count", out)
+	}
 }
 
 func TestResetAccessRetryResumesAfterTheTenantDeletesItsLastSavedKey(t *testing.T) {

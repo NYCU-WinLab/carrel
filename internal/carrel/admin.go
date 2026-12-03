@@ -18,9 +18,9 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		}
 		for _, t := range e.S.Tenants() {
 			if tool == "tenant_list" {
-				out = append(out, merge(t, D{"quota": e.Quota(t)}, e.graceFields(grace[integer(t["n"])])))
+				out = append(out, merge(t, D{"quota": e.Quota(t, "")}, e.graceFields(grace[integer(t["n"])])))
 			} else {
-				out = append(out, D{"slug": t["slug"], "quota": e.Quota(t)})
+				out = append(out, D{"slug": t["slug"], "quota": e.Quota(t, "")})
 			}
 		}
 		if tool == "usage_report" {
@@ -60,7 +60,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 			reservations, snapshots := e.nodeLoad(n, nil)
 			programs := obj(obj(inventory)["programs"])
-			entry = merge(entry, D{"capacity": summarize(obj(inventory), reservations, snapshots, time.Now()), "inventory": inventory,
+			entry = merge(entry, D{"capacity": summarize(obj(inventory), reservations, snapshots, time.Now(), n.Private), "inventory": inventory,
 				"programs": programs, "programs_current": programs["version"] == Version && programs["intact"] == true})
 			// Whether the node holds the last state this control plane sent
 			// it; unknown until this process has reconciled the node (#603).
@@ -118,6 +118,8 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		return e.PlanMigration(a)
 	case "node_drain", "node_undrain":
 		return e.DrainNode(tool, a, w)
+	case "site_revoke":
+		return e.RevokeSite(a)
 	case "machine_ca_backfill":
 		return e.CABackfill(a, w)
 	case "machine_unfence":
@@ -132,9 +134,28 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			}
 			return D{"dry_run": true, "result": counts}
 		}
+		var released bool
+		if boolean(a["restore_done"]) {
+			var hold D
+			if hold, released = e.P.releaseRestoreHold(); released {
+				// The reconcile must see the sites to give them back their
+				// peers; one that fails leaves them held, for a retry.
+				defer func() {
+					if problem := recover(); problem != nil {
+						e.P.reapplyRestoreHold(hold)
+						panic(problem)
+					}
+				}()
+			}
+		}
 		r := e.Reconcile()
 		e.RefreshStorage()
 		out := D{"dry_run": false, "result": r, "cloud_init_collected": e.CollectCloudInit(), "disk_volumes_collected": e.CollectDiskVolumes()}
+		if released {
+			out["private_sites_released"] = true
+		} else if e.P.privateSitesHeld.Load() {
+			out["private_sites_held"] = true
+		}
 		if gone := e.SweepDeletedMachines(); len(gone) > 0 {
 			out["deleted_records_removed"] = gone
 		}
@@ -188,19 +209,38 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		if r["kind"] == "port" {
 			return e.approvePort(tool, a, w, r, t)
 		}
-		limits := obj(t["quota"])
-		dim := str(r["dimension"])
-		if tool == "request_approve" {
-			e.validateQuotaLimit(t, dim, r["amount"], true)
-			validateGrantExpiry(r["until"])
-			e.checkExpiring(t, dim)
+		if r["kind"] == privateSiteRequest {
+			if tool == "request_approve" {
+				return e.approvePrivateSite(dry, w, r, t)
+			}
+			e.decideRequest(tool, dry, w, r, nil)
+			return D{"request": publicRequests([]D{r})[0], "dry_run": dry}
 		}
+		dim := str(r["dimension"])
+		site := str(r["site"])
+		if tool == "request_approve" {
+			if site != "" {
+				e.quotaSite(dim, r)
+			}
+			e.validateQuotaLimit(t, dim, r["amount"], true, site)
+			validateGrantExpiry(r["until"])
+			e.checkExpiring(t, dim, site)
+		}
+		// Read before the transaction: it holds the store's only connection.
+		previous := e.limitAt(t, dim, site)
+		_, overridden := e.S.Get(SiteQuotaKind, siteQuotaID(integer(t["n"]), site))[dim]
 		if !dry {
 			e.Transaction(func(tx *Execution) {
 				if tool == "request_approve" {
-					r["previous_limit"] = limits[dim]
-					limits[dim] = r["amount"]
-					tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(limits)), t["n"])
+					r["previous_limit"] = previous
+					if site != "" {
+						r["previous_override"] = overridden
+						tx.setSiteLimit(t, site, dim, r["amount"])
+					} else {
+						limits := obj(t["quota"])
+						limits[dim] = r["amount"]
+						tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(limits)), t["n"])
+					}
 					r["status"] = "approved"
 				} else {
 					r["status"] = "rejected"
@@ -209,12 +249,14 @@ func (e *Execution) Admin(tool string, a, w D) D {
 				tx.Put("requests", r["id"], integer(t["n"]), r)
 			})
 		} else if tool == "request_approve" {
-			limits[dim] = r["amount"]
+			if site == "" {
+				obj(t["quota"])[dim] = r["amount"]
+			}
 			r["status"] = "planned_approval"
 		} else {
 			r["status"] = "planned_rejection"
 		}
-		return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t)}
+		return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t, "")}
 	}
 	t := find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["tenant"] })
 	if t == nil {
@@ -223,14 +265,28 @@ func (e *Execution) Admin(tool string, a, w D) D {
 	switch tool {
 	case "quota_set":
 		dim := str(a["dimension"])
-		e.validateQuotaLimit(t, dim, a["amount"], false)
-		e.checkExpiring(t, dim)
+		site := e.quotaSite(dim, a)
+		e.validateQuotaLimit(t, dim, a["amount"], false, site)
+		e.checkExpiring(t, dim, site)
 		limits := merge(obj(t["quota"]), D{dim: a["amount"]})
 		if num(limits["public_ports"]) > 10 || num(limits["networks"]) > 99 || num(limits["machines"]) > 100 {
 			fail("invalid", "Quota exceeds address plan")
 		}
-		if num(limits[dim]) < num(e.Usage(t)[dim]) {
+		if num(limits[dim]) < num(e.Usage(t, site)[dim]) {
 			fail("conflict", "New limit is below existing allocations")
+		}
+		if site != "" {
+			// The tenant's own limits stay as they are: the site's row holds the change.
+			if !dry {
+				e.setSiteLimit(t, site, dim, a["amount"])
+			}
+			after := e.Quota(t, site)
+			if dry {
+				// Nothing was written: show the site's numbers as they would stand.
+				obj(after["limit"])[dim] = a["amount"]
+				obj(after["remaining"])[dim] = num(a["amount"]) - num(obj(after["used"])[dim])
+			}
+			return D{"dry_run": dry, "site": site, "quota_after": after}
 		}
 		if !dry {
 			e.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(limits)), t["n"])
@@ -238,31 +294,36 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		t["quota"] = limits
 	case "tenant_suspend":
 		if !dry {
-			for _, m := range e.S.Objects("machines", integer(t["n"])) {
-				e.Call(D{"op": "action", "machine": m, "action": "stop"})
-				m = merge(m, D{"state": "stopped", "power_state": "stopped", "onboot": false, "ssh_ready": false})
-				e.Put("machines", m["vmid"], integer(t["n"]), m)
-				e.P.notifyReport(integer(m["vmid"]))
-			}
-			e.S.Exec("UPDATE tenants SET status='suspended' WHERE n=?", t["n"])
+			e.suspendTenant(t)
+		}
+	case "tenant_resume":
+		// The way back from tenant_suspend and the alumni schedule (#856).
+		// Machines stay stopped; the owner starts them. A grace still
+		// recorded is cleared, so the schedule starts a new one if Keycloak
+		// still says the tenant left.
+		if t["status"] != "suspended" {
+			fail("conflict", "Tenant is not suspended", D{"recovery": "revise_request"})
+		}
+		if !dry {
+			e.S.Exec("UPDATE tenants SET status='active',grace_started_at=NULL,grace_reason=NULL WHERE n=? AND status='suspended'", t["n"])
 			e.P.invalidateInventory()
-			// The gateway answers delegated names it knows itself (#166):
-			// it must forget the suspended tenant's names now. The suspension
-			// stands if it is unreachable; the maintenance pass retries.
 			if err := attempt(func() { e.Reconcile() }); err != nil {
-				slog.Warn("suspend_reconcile_failed", "tenant", t["n"], "error", describe(err))
+				slog.Warn("resume_reconcile_failed", "tenant", t["n"], "error", describe(err))
 			}
+			t["status"] = "active"
 		}
 	}
-	return D{"dry_run": dry, "quota_after": e.Quota(t)}
+	return D{"dry_run": dry, "quota_after": e.Quota(t, "")}
 }
 func validateDimension(dim string) {
 	if _, ok := DefaultQuota[dim]; !ok {
 		fail("invalid", "Quota dimension is not available")
 	}
 }
-func (e *Execution) checkExpiring(t D, dim string) {
-	if find(e.S.Objects("requests", integer(t["n"])), func(r D) bool { return r["status"] == "approved" && str(r["until"]) != "" && r["dimension"] == dim }) != nil {
+func (e *Execution) checkExpiring(t D, dim, site string) {
+	if find(e.S.Objects("requests", integer(t["n"])), func(r D) bool {
+		return r["status"] == "approved" && str(r["until"]) != "" && r["dimension"] == dim && str(r["site"]) == site
+	}) != nil {
 		fail("conflict", "An expiring grant controls this dimension")
 	}
 }
@@ -272,9 +333,21 @@ func (e *Execution) ExpireGrants() {
 			continue
 		}
 		t := e.S.TenantN(integer(r["tenant_n"]))
-		obj(t["quota"])[str(r["dimension"])] = r["previous_limit"]
+		site := str(r["site"])
+		if site == "" {
+			obj(t["quota"])[str(r["dimension"])] = r["previous_limit"]
+		}
 		e.Transaction(func(tx *Execution) {
-			tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(t["quota"])), t["n"])
+			if site != "" {
+				// A site that had no override of its own follows the tenant limit again.
+				var restore any = r["previous_limit"]
+				if had, _ := r["previous_override"].(bool); !had {
+					restore = nil
+				}
+				tx.setSiteLimit(t, site, str(r["dimension"]), restore)
+			} else {
+				tx.S.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(t["quota"])), t["n"])
+			}
 			r["status"] = "expired"
 			tx.Put("requests", r["id"], integer(t["n"]), r)
 		})
@@ -314,4 +387,32 @@ func servicesActive(services map[string]any) bool {
 		}
 	}
 	return true
+}
+
+// suspendTenant stops every machine of the tenant and suspends it, as
+// tenant_suspend does; the alumni schedule uses it too (#864).
+func (e *Execution) suspendTenant(t D) {
+	for _, m := range e.S.Objects("machines", integer(t["n"])) {
+		stop := func() { e.Call(D{"op": "action", "machine": m, "action": "stop"}) }
+		if e.P.siteOf(m).Kind == siteKindPrivate {
+			// Its owner's host may be off or revoked: the suspension
+			// stands, and the site loses its tunnel and entries.
+			if err := attempt(stop); err != nil {
+				slog.Warn("suspend_private_stop_failed", "tenant", t["n"], "vmid", m["vmid"], "error", describe(err))
+			}
+		} else {
+			stop()
+		}
+		m = merge(m, D{"state": "stopped", "power_state": "stopped", "onboot": false, "ssh_ready": false})
+		e.Put("machines", m["vmid"], integer(t["n"]), m)
+		e.P.notifyReport(integer(m["vmid"]))
+	}
+	e.S.Exec("UPDATE tenants SET status='suspended' WHERE n=?", t["n"])
+	e.P.invalidateInventory()
+	// The gateway answers delegated names it knows itself (#166):
+	// it must forget the suspended tenant's names now. The suspension
+	// stands if it is unreachable; the maintenance pass retries.
+	if err := attempt(func() { e.Reconcile() }); err != nil {
+		slog.Warn("suspend_reconcile_failed", "tenant", t["n"], "error", describe(err))
+	}
 }

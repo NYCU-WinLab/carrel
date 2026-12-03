@@ -99,6 +99,8 @@ func (e *Execution) receivePreview(t, f D, c CIClaims, image string) D {
 	if pr == 0 {
 		fail("forbidden", "A preview deploys from an opened or updated pull request")
 	}
+	// A preview is its address, a name under the tenant's domain.
+	e.requireSiteNames()
 	pf, created := e.previewFor(t, f, pr, c.HeadRef)
 	if str(pf["pending"]) != "" {
 		fail("conflict", "A build of this preview is in progress", D{"pending": pf["pending"]})

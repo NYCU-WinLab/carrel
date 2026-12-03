@@ -65,7 +65,7 @@ func (e *Execution) refuseUnreported(tool string, w D) {
 		return
 	}
 	if !boolean(r["member"]) && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	fail("unavailable", fmt.Sprintf("No node reports the %s plugin now; try again in a minute", str(r["plugin"])),
 		D{"recovery": "retry", "plugin": r["plugin"]})
@@ -75,7 +75,7 @@ func (e *Execution) refuseUnreported(tool string, w D) {
 // their site rows hold them.
 func (p *Platform) reportedQuota(now time.Time) []D {
 	seen := map[string]D{}
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		for _, pl := range p.Hub.Plugins(n.Name, now) {
 			if !pl.Supported {
 				continue

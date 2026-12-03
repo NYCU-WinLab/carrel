@@ -49,6 +49,7 @@ func (e *Execution) PlanAccess(t, a D, machines map[string]D) ([]D, []D, D) {
 			target = "vip:" + vip.Name
 		} else {
 			m = machine(r["machine"])
+			e.refusePrivateEntry(m)
 			target = str(m["name"])
 		}
 		proto, port := str(r["protocol"]), integer(r["port"])
@@ -63,6 +64,7 @@ func (e *Execution) PlanAccess(t, a D, machines map[string]D) ([]D, []D, D) {
 			if str(r["sub"]) == "" {
 				fail("invalid", "HTTPS publication requires sub")
 			}
+			e.requireSiteNames()
 			name := str(r["sub"]) + "." + str(t["slug"]) + "." + specialZone
 			key = "https:" + name
 			old, found := domainNamed(e.domains(integer(t["n"])), name)
@@ -128,6 +130,9 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 			fail("conflict", "Duplicate or existing machine name", D{"name": r["name"], "recovery": "revise_request"})
 		}
 		m := e.MachineSpec(t, r, true)
+		if m["branch_of"] != nil {
+			fail("invalid", "Make a database branch with machine_create", D{"recovery": "revise_request", "name": r["name"]})
+		}
 		machines = append(machines, m)
 		byMachine[str(m["name"])] = m
 		for k, v := range machineDelta(m) {
@@ -184,11 +189,30 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 	if len(e.ports(integer(t["n"])))+integer(delta["public_ports"]) > 10 {
 		fail("quota_exceeded", "Public port block is full", D{"dimension": "public_ports"})
 	}
-	before, after := e.Quota(t), e.Quota(t, delta)
 	admission := D{"accepted": true, "reserved": false, "reason": "no_compute_or_storage_growth"}
+	// A named site is checked even when no machine is placed on it.
+	siteName, s := "", site{}
+	if len(machines) > 0 || a["site"] != nil {
+		s = e.siteFor(t, a)
+		siteName = s.Name
+		if s.Kind == siteKindPrivate && len(dicts(a["publications"])) > 0 {
+			fail("invalid", "A deployment on a private site cannot publish a machine yet", D{"site": s.Name, "recovery": "revise_request"})
+		}
+	}
+	if len(dicts(a["publications"])) > 0 && s.Kind != siteKindPrivate {
+		// A publication is a public port: none without a public address
+		// (#1252). With no site named, the home site: a config lists 1 (#1036).
+		if siteName == "" {
+			e.P.requireNamed("public_entry")
+		} else {
+			e.P.requireAt("public_entry", s)
+		}
+	}
+	// The new machines are admitted against their site's limits.
+	before, after := e.Quota(t, siteName), e.Quota(t, siteName, delta)
 	if len(machines) > 0 {
 		// A deployment's new machines share one node, so their connections stay local.
-		e.placement, admission = e.Place(num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
+		e.placement, admission = e.Place(s, num(delta["vcpu"]), num(delta["memory_mb"]), num(delta["disk_gb"]))
 	}
 	planned, requirements := []D{}, accessRequirements
 	for _, m := range machines {
@@ -203,7 +227,11 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 		next = "provide_requirements"
 		detail = "Supply the listed requirements, then preview the updated specification."
 	}
-	return mutationResult(before, D{"machines": planned, "access": access, "networks": networks, "attachments": attachments, "connections": connections, "publications": publications, "quota_after": after, "admission": admission, "requirements": requirements, "units": Units, "apply_tool": "deployment_apply", "next_action": next, "next_action_detail": detail, "limitations": []string{"No IDs, addresses or ports are reserved; apply rechecks capacity and quota.", "Guest boot, package commands and SSH connectivity are checked only after creation.", "Managed networks configure private IPs automatically; raw_l2 requires owner configuration.", "network_access=tenant allows all same-tenant primary traffic. Use restricted and connections for service isolation; restricted filters the primary NIC only, and private NICs stay unfiltered.", "Publication success confirms routing and TLS configuration; end-to-end application responses require an external check."}}, true)
+	plan := D{"machines": planned, "access": access, "networks": networks, "attachments": attachments, "connections": connections, "publications": publications, "quota_after": after, "admission": admission, "requirements": requirements, "units": Units, "apply_tool": "deployment_apply", "next_action": next, "next_action_detail": detail, "limitations": []string{"No IDs, addresses or ports are reserved; apply rechecks capacity and quota.", "Guest boot, package commands and SSH connectivity are checked only after creation.", "Managed networks configure private IPs automatically; raw_l2 requires owner configuration.", "network_access=tenant allows all same-tenant primary traffic. Use restricted and connections for service isolation; restricted filters the primary NIC only, and private NICs stay unfiltered.", "Publication success confirms routing and TLS configuration; end-to-end application responses require an external check."}}
+	if siteName != "" {
+		plan["site"] = siteName
+	}
+	return mutationResult(before, plan, true)
 }
 func (e *Execution) ReserveAccess(t, plan D) (D, D, []any) {
 	created := D{"ports": []any{}, "domains": []any{}, "peers": []any{}}
@@ -376,6 +404,16 @@ func (e *Execution) DeploymentApply(t, a, w D) D {
 	}
 	deployment := obj(op["deployment"])
 	e.CheckBindings(t, deployment)
+	// A saved checkpoint skips DeploymentPlan, so a provider turned off since
+	// is met here, before any machine is provisioned.
+	if len(arr(obj(deployment["grants"])["domains"])) > 0 {
+		e.requireSiteNames()
+	}
+	if len(arr(obj(deployment["grants"])["ports"])) > 0 {
+		// Likewise a public address removed since (#1284): its ports
+		// would be reported routed with no rule behind them.
+		e.P.requireNamed("public_entry")
+	}
 	e.Reconcile()
 	for _, vmid := range arr(deployment["machines"]) {
 		m := e.Machine(t, vmid)
@@ -393,7 +431,7 @@ func (e *Execution) DeploymentApply(t, a, w D) D {
 		e.Call(D{"op": "action", "action": "nic_attach", "machine": m, "index": nic["index"], "serial": network["serial"], "nic": nic})
 		e.NICReadiness(m, nic)
 	}
-	return D{"deployment": deployment, "quota_after": e.Quota(t)}
+	return D{"deployment": deployment, "quota_after": e.Quota(t, "")}
 }
 func (e *Execution) PublishDeployment(t, a, w D) {
 	deployment := obj(e.Op["deployment"])

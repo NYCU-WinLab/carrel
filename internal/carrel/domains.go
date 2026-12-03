@@ -3,10 +3,11 @@ package carrel
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ func (e *Execution) CF(method, path string, body any) D {
 
 // cfIn reads or writes a DNS record of zone z.
 func (e *Execution) cfIn(z zoneAccess, method, path string, body any) D {
+	requireProviderKeys(z)
 	return e.cloudflare(z.Token, method, "/zones/"+z.ID+"/dns_records"+path, body)
 }
 
@@ -52,16 +54,21 @@ func (e *Execution) cloudflare(token, method, path string, body any) D {
 	return d
 }
 func (e *Execution) Reserved() map[string]bool {
+	labels := map[string]bool{}
+	for _, l := range reservedLabels {
+		labels[l] = true
+	}
+	// A site with no DNS provider has no zone whose names a slug could
+	// take: registration needs no check there (#990).
+	if e.P.Config.dnsOff() {
+		return labels
+	}
 	if e.P.Config.CloudflareToken == "" || e.P.Config.CloudflareZone == "" {
 		fail("conflict", "DNS ownership checks are not configured; registration is paused")
 	}
 	data := e.CF("GET", "?per_page=5000", nil)
 	if num(obj(data["result_info"])["total_pages"]) > 1 {
 		fail("conflict", "Could not verify DNS namespace ownership")
-	}
-	labels := map[string]bool{}
-	for _, l := range reservedLabels {
-		labels[l] = true
 	}
 	for _, r := range dicts(data["result"]) {
 		parts := strings.Split(strings.TrimSuffix(str(r["name"]), "."+specialZone), ".")
@@ -71,14 +78,13 @@ func (e *Execution) Reserved() map[string]bool {
 }
 func (e *Execution) DomainRecord(t D, remove bool) {
 	name := "*." + str(t["slug"]) + "." + specialZone
-	// The owner tag is fixed: records already carry it, and each site has
-	// its own zone, so tags of two sites never meet.
-	owner := fmt.Sprintf("carrel:b09:tenant:%d", integer(t["n"]))
+	id := strconv.Itoa(integer(t["n"]))
+	owner := e.P.dnsOwner("tenant", id)
 	records := dicts(e.CF("GET", "?name="+url.QueryEscape(name), nil)["result"])
 	if len(records) > 0 && (len(records) != 1 || records[0]["comment"] != owner) {
 		fail("conflict", "Refusing DNS record owned outside carrel")
 	}
-	address := e.P.Config.PublicAddress
+	address := e.P.home().PublicAddress
 	if remove && len(records) > 0 {
 		e.CF("DELETE", "/"+str(records[0]["id"]), nil)
 	} else if !remove && len(records) == 0 {
@@ -90,6 +96,14 @@ func (e *Execution) DomainRecord(t D, remove bool) {
 	}
 }
 
+// dnsOwner is the comment carrel writes on a DNS record it owns, and the
+// only one it takes as its own: the site, then what the record is for. A
+// site with no name keeps the tag it always wrote, so its records stay as
+// they are. Another site's tag is someone else's, even in a shared zone.
+func (p *Platform) dnsOwner(kind, id string) string {
+	return "carrel:" + p.home().Name + ":" + kind + ":" + id
+}
+
 func (e *Execution) tenantCertificateHeld(t D) bool {
 	crt, _, ok := e.livePair(str(t["slug"]))
 	return ok && e.gatewayHolds(str(t["slug"]), crt)
@@ -99,6 +113,9 @@ func (e *Execution) CertificateDir() string {
 	return e.P.Config.CertificateDir
 }
 func (e *Execution) EnsureCertificate(t D) D {
+	// The backstop comes first, so no path reaches a record or a queue on a
+	// site with no gateway (#1006).
+	e.P.requireNamed("domains")
 	// One issuance at a time, apart from the infrastructure writer, so DNS
 	// propagation cannot block power jobs.
 	e.P.certificates.Lock()
@@ -173,19 +190,40 @@ func (e *Execution) DomainAction(tool string, a, t D) D {
 
 func (e *Execution) domainList(t D) D {
 	n := integer(t["n"])
-	r := D{"domains": e.PublicGrants("domains", n)}
+	domains := e.PublicGrants("domains", n)
+	for _, d := range domains {
+		// A name whose certificate has expired is left out of the gateway.
+		lineage := str(t["slug"])
+		if g := str(d["grant"]); g != "" {
+			lineage = domainGrant{ID: g}.lineage()
+		}
+		if e.lineageExpired(lineage) {
+			d["certificate"] = "expired"
+		}
+	}
+	r := D{"domains": domains}
 	if grants := e.publicGrants(n); len(grants) > 0 {
 		r["special_domains"] = grants
 	}
 	return r
 }
 
+// lineageExpired reports whether the live certificate of a lineage has expired.
+func (e *Execution) lineageExpired(lineage string) bool {
+	crt, _, ok := e.livePair(lineage)
+	if !ok {
+		return false
+	}
+	b, err := os.ReadFile(crt)
+	return err == nil && pairExpired(string(b))
+}
+
 // domainResult is the answer of domain_add and domain_remove: the domain and
 // the quota after, or after the planned change on a dry run.
 func (e *Execution) domainResult(t, domain, delta D, dry bool) D {
-	q := e.Quota(t)
+	q := e.Quota(t, "")
 	if dry {
-		q = e.Quota(t, delta)
+		q = e.Quota(t, "", delta)
 	}
 	return D{"domain": e.PublicGrant("domains", domain, integer(t["n"])), "dry_run": dry, "quota_after": q}
 }
@@ -204,7 +242,8 @@ func (e *Execution) domainTarget(a, t D) (vmid int, vip vipRecord, service strin
 	if a["target_port"] == nil {
 		fail("invalid", "target_port is required with machine or vip", D{"recovery": "revise_request"})
 	}
-	vmid, _, vip = e.publishTarget(t, a)
+	// A private site's machine is checked against its grant (domainName).
+	vmid, _, vip = e.publishTarget(t, a, true)
 	return vmid, vip, ""
 }
 
@@ -218,10 +257,17 @@ func (e *Execution) domainName(a, t D, vmid int, vip vipRecord, service string) 
 	// under one of its grants (PLAN 6.10).
 	name = str(a["sub"]) + "." + str(t["slug"]) + "." + specialZone
 	if a["name"] == nil {
+		e.checkNameGrant(domainGrant{}, vmid, integer(a["target_port"]), false)
+		e.requireSiteNames()
 		return name, ""
 	}
 	name = strings.ToLower(strings.TrimSuffix(str(a["name"]), "."))
 	g := e.grantCovering(n, name)
+	e.checkNameGrant(g, vmid, integer(a["target_port"]), true)
+	// A grant in the site's zone outlives a provider that was turned off.
+	if g.zone() == specialZone {
+		e.requireSiteNames()
+	}
 	if g.Kind == "delegated" && service != "" {
 		fail("invalid", "A delegated name asks its target before a certificate; publish a service under sub or an exact or wildcard grant", D{"recovery": "revise_request"})
 	}
@@ -283,8 +329,9 @@ func (e *Execution) domainPublish(t D, record domainRecord) D {
 		// The gateway was given the routes, so the record may move;
 		// the grant is in use from now on.
 		g, _ := rowOf[domainGrant](e.S, "domain_grants", record.Grant)
-		if g.UnusedSince != 0 {
-			g.UnusedSince = 0
+		// Publishing a name an import brought ends its hold (#898).
+		if g.UnusedSince != 0 || g.Importing != "" {
+			g.UnusedSince, g.Importing = 0, ""
 			e.S.Put("domain_grants", g.ID, g.TenantN, g.D())
 		}
 		e.GrantRecord(g, false)
@@ -307,7 +354,7 @@ func (e *Execution) domainAdd(a, t D) D {
 	if !found {
 		requireHolder(vip)
 		delta["domains"] = 1
-		e.Quota(t, delta)
+		e.Quota(t, "", delta)
 		record = domainRecord{ID: randomID()[:16], TenantN: n, VMID: vmid, VIP: vip.ID, Service: service, Sub: str(a["sub"]), Grant: grant, Slug: str(t["slug"]), Name: name, TargetPort: integer(a["target_port"]), State: "queued", ReadyAt: float64(time.Now().Unix())}
 	}
 	if dry {
@@ -318,7 +365,7 @@ func (e *Execution) domainAdd(a, t D) D {
 	}
 	e.Put("domains", record.ID, n, record)
 	if e.Op != nil && !e.publicationPrepared {
-		return D{"domain": e.PublicGrant("domains", record.D(), n), "quota_after": e.Quota(t)}
+		return D{"domain": e.PublicGrant("domains", record.D(), n), "quota_after": e.Quota(t, "")}
 	}
 	return e.domainResult(t, e.domainPublish(t, record), delta, dry)
 }
@@ -342,7 +389,8 @@ func (e *Execution) domainRemove(a, t D) D {
 				last = false
 			}
 		}
-		if last {
+		// With no DNS provider the record is not carrel's to remove.
+		if last && !e.P.Config.dnsOff() {
 			e.DomainRecord(t, true)
 		}
 		e.S.Remove("domains", record.ID)

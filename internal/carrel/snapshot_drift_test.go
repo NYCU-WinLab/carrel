@@ -34,7 +34,7 @@ func TestSweepDropsARecordWhoseSnapshotIsGone(t *testing.T) {
 	putSnapshotRecord(p, 1, 10100, "kept", 5, "", nil)
 	putSnapshotRecord(p, 1, 10100, "gone", 7, "", nil)
 	e := p.execution(context.Background())
-	before := num(obj(obj(e.Quota(e.S.TenantN(1))["used"]))["snapshots"])
+	before := num(obj(obj(e.Quota(e.S.TenantN(1), "")["used"]))["snapshots"])
 	dropped := e.SweepMissingSnapshots()
 	if len(dropped) != 1 || dropped[0]["name"] != "gone" || integer(dropped[0]["tenant_n"]) != 1 {
 		t.Fatalf("dropped %v", dropped)
@@ -42,7 +42,7 @@ func TestSweepDropsARecordWhoseSnapshotIsGone(t *testing.T) {
 	if snapshotRecords(p) != 1 {
 		t.Fatalf("records left: %d", snapshotRecords(p))
 	}
-	if after := num(obj(obj(e.Quota(e.S.TenantN(1))["used"]))["snapshots"]); before != 2 || after != 1 {
+	if after := num(obj(obj(e.Quota(e.S.TenantN(1), "")["used"]))["snapshots"]); before != 2 || after != 1 {
 		t.Fatalf("snapshots charged %v then %v", before, after)
 	}
 }

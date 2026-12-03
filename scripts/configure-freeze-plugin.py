@@ -6,7 +6,8 @@ plugin checks for in its Probe (plugins/freeze/pve.go), and nothing else:
 - on /vms: VM.Audit, VM.Backup, VM.Allocate and VM.Config.Options, to back a
   machine up, note the backup, remove the machine and restore it;
 - on the backup storage: Datastore.Audit, Datastore.AllocateSpace and
-  Datastore.Allocate, to write, read and remove backups;
+  Datastore.Allocate, to write, read and remove backups, and to read the
+  storage's configuration;
 - on the guest storage, when it differs: Datastore.AllocateSpace, to restore;
 - on /nodes/<this node>: Sys.Audit, to read its tasks;
 - on /sdn/zones/tenants and /sdn/zones/private: SDN.Use, which PVE checks on
@@ -68,6 +69,11 @@ ROLES = {
     "CarrelFreezeNode": "Sys.Audit",
     "CarrelFreezeSDN": "SDN.Use",
 }
+# A thaw restores into this pool. PVE checks VM.Allocate on /vms/<vmid> or on
+# /pool/<pool> for a restore that names one, never Pool.Allocate, so the token
+# gets no grant on the pool here; the plugin sends the pool only when its env
+# names it, which this script writes after it makes sure the pool exists.
+POOL = "carrel-tenants"
 SDN_ZONES = ("tenants", "private")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 # A PVE storage id, as plugins/freeze and node-agent.py read one.
@@ -144,6 +150,14 @@ def pvesh_storages():
     return {s["storage"] for s in json.loads(out)}
 
 
+def ensure_pool():
+    """Create the tenant pool when pvesh does not list it, so a restore naming it succeeds."""
+    out = subprocess.run(["pvesh", "get", "/pools", "--output-format", "json"], text=True, capture_output=True,
+                         check=True).stdout
+    if not any(p.get("poolid") == POOL for p in json.loads(out or "[]")):
+        subprocess.run(["pvesh", "create", "/pools", "--poolid", POOL], check=True)
+
+
 def storage(value, what, known):
     if not STORAGE.fullmatch(value):
         raise SystemExit(f"Unexpected {what} storage name: {value!r}")
@@ -153,7 +167,7 @@ def storage(value, what, known):
     return value
 
 
-def acls(node, backup, guest):
+def acls(node, backup, guest, former=()):
     out = {
         "/vms": "CarrelFreezeVM",
         f"/storage/{backup}": "CarrelFreezeBackup",
@@ -161,9 +175,23 @@ def acls(node, backup, guest):
     }
     if guest != backup:
         out[f"/storage/{guest}"] = "CarrelFreezeGuest"
+    # A storage the site froze to before: its machines still thaw from it.
+    # CarrelFreezeBackup holds every privilege of CarrelFreezeGuest, so it
+    # replaces that role where the guest storage once held the backups.
+    for f in former:
+        if f != backup:
+            out[f"/storage/{f}"] = "CarrelFreezeBackup"
     for zone in SDN_ZONES:
         out[f"/sdn/zones/{zone}"] = "CarrelFreezeSDN"
     return out
+
+
+def formers(entry):
+    """A node entry's former backup storages; anything but a list of storage ids counts as none."""
+    former = entry.get("former")
+    if not isinstance(former, list):
+        return []
+    return [f for f in former if isinstance(f, str) and STORAGE.fullmatch(f)]
 
 
 def nodes_file():
@@ -185,8 +213,9 @@ def needed(nodes):
     for name, n in nodes.items():
         if NAME.fullmatch(name) and isinstance(n, dict):
             backup, guest = n.get("backup"), n.get("guest")
+            former = formers(n)
             if isinstance(backup, str) and isinstance(guest, str) and STORAGE.fullmatch(backup) and STORAGE.fullmatch(guest):
-                out |= set(acls(name, backup, guest).items())
+                out |= set(acls(name, backup, guest, former).items())
     return out
 
 
@@ -232,6 +261,11 @@ def main():
         "--backup-storage", help="the PVE storage that keeps the backups, such as a PBS store"
     )
     parser.add_argument("--guest-storage", help="the PVE storage a thawed machine's disks go to")
+    parser.add_argument(
+        "--forget-backup-storage",
+        action="append",
+        help="a backup storage used before that no frozen machine is on any more; may repeat",
+    )
     parser.add_argument(
         "--remove", action="store_true", help="remove the token, its roles and ACLs on every node, and this node's files"
     )
@@ -287,12 +321,25 @@ def provision(args):
             0o600,
         )
         state = "created"
+    ensure_pool()
     have = {r["roleid"] for r in listed("role", "list")}
     for role, privs in ROLES.items():
         pveum("role", "modify" if role in have else "add", role, "--privs", privs)
-    want = acls(node, backup, guest)
     nodes = nodes_file()
-    nodes[node] = {"backup": backup, "guest": guest}
+    # The backup storage this node used before stays readable: machines
+    # frozen there thaw from there. --forget-backup-storage drops one once
+    # no frozen machine is on it.
+    # A node with no entry yet (new, or renamed) takes what the other nodes used.
+    entries = [nodes[node]] if isinstance(nodes.get(node), dict) else [n for n in nodes.values() if isinstance(n, dict)]
+    former = []
+    for before in entries:
+        former += formers(before)
+        if isinstance(before.get("backup"), str) and STORAGE.fullmatch(before["backup"]) and before["backup"] != backup:
+            former.append(before["backup"])
+    forget = set(args.forget_backup_storage or [])
+    former = sorted({f for f in former if f != backup and f not in forget})
+    want = acls(node, backup, guest, former)
+    nodes[node] = {"backup": backup, "guest": guest, **({"former": former} if former else {})}
     write(NODES, json.dumps(nodes, sort_keys=True), 0o600)
     keep = needed(nodes)
     for a in listed("acl", "list"):
@@ -315,8 +362,10 @@ def provision(args):
                 ("CARREL_PVE_CA", str(CA)),
                 ("CARREL_PVE_TOKEN", authorization),
                 ("CARREL_BACKUP_STORAGE", backup),
+                ("CARREL_FORMER_BACKUP_STORAGES", ",".join(former)),
                 ("CARREL_GUEST_STORAGE", guest),
                 ("CARREL_SITE", site),
+                ("CARREL_TENANT_POOL", POOL),
             )
         ),
         0o600,

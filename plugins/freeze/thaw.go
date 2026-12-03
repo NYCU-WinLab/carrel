@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,11 +83,20 @@ func (s *server) ownBackup(b *backup, note string) bool {
 	return strings.HasPrefix(notes, s.notePrefix())
 }
 
-func (s *server) volumeOK(volid string) error {
-	if !backupVolume.MatchString(volid) || strings.SplitN(volid, ":", 2)[0] != s.storage {
-		return refuse(codes.InvalidArgument, "the backup volume %q is not on the site's backup storage", volid)
+// volumeOK checks a backup volume and returns the storage it is on: the
+// site's backup storage, or one it used before.
+func (s *server) volumeOK(volid string) (string, error) {
+	store := strings.SplitN(volid, ":", 2)[0]
+	if !backupVolume.MatchString(volid) || !s.backupStorage(store) {
+		return "", refuse(codes.InvalidArgument, "the backup volume %q is not on the site's backup storage", volid)
 	}
-	return nil
+	return store, nil
+}
+
+// backupStorage reports whether store is the site's backup storage or one
+// it used before.
+func (s *server) backupStorage(store string) bool {
+	return store == s.storage || slices.Contains(s.former, store)
 }
 
 func (s *server) runKey(req *pluginpb.StartRequest) error {
@@ -125,17 +135,18 @@ func (s *server) parseThaw(req *pluginpb.StartRequest) (*run, error) {
 	if kinds[f.Kind] == "" || f.Name == "" {
 		return nil, refuse(codes.InvalidArgument, "a thaw needs the machine's kind (vm or ct) and name")
 	}
-	if f.Store != "" && f.Store != s.storage {
-		return nil, refuse(codes.InvalidArgument, "the backup is on %q, not on the site's backup storage", f.Store)
-	}
-	if err := s.volumeOK(f.Volid); err != nil {
+	store, err := s.volumeOK(f.Volid)
+	if err != nil {
 		return nil, err
+	}
+	if f.Store != "" && f.Store != store {
+		return nil, refuse(codes.InvalidArgument, "the backup is on %q, not on the site's backup storage", f.Store)
 	}
 	if err := s.runKey(req); err != nil {
 		return nil, err
 	}
 	return &run{Key: req.IdempotencyKey, Operation: req.Operation, Kind: f.Kind, VMID: f.VMID, Name: f.Name,
-		Volid: f.Volid, Storage: s.storage, Target: s.guestStorage, Note: strings.TrimSpace(f.Note)}, nil
+		Volid: f.Volid, Storage: store, Target: s.guestStorage, Note: strings.TrimSpace(f.Note)}, nil
 }
 
 // parseDelete reads a start of frozen-delete.
@@ -150,10 +161,11 @@ func (s *server) parseDelete(req *pluginpb.StartRequest) (*run, error) {
 	if json.Unmarshal([]byte(req.Params), &p) != nil {
 		return nil, refuse(codes.InvalidArgument, "params must be a JSON object")
 	}
-	if err := s.volumeOK(p.Volid); err != nil {
+	store, err := s.volumeOK(p.Volid)
+	if err != nil {
 		return nil, err
 	}
-	r := &run{Key: req.IdempotencyKey, Operation: req.Operation, Volid: p.Volid, Storage: s.storage, Note: strings.TrimSpace(p.Note)}
+	r := &run{Key: req.IdempotencyKey, Operation: req.Operation, Volid: p.Volid, Storage: store, Note: strings.TrimSpace(p.Note)}
 	if p.VMID != 0 || p.Kind != "" || p.Name != "" {
 		if p.VMID <= 0 || kinds[p.Kind] == "" || p.Name == "" {
 			return nil, refuse(codes.InvalidArgument, "vmid, kind and name go together")
@@ -166,14 +178,32 @@ func (s *server) parseDelete(req *pluginpb.StartRequest) (*run, error) {
 	return r, nil
 }
 
+// dumpFile is the file of a backup on a storage that keeps files, such as
+// vzdump-lxc-10100-2026_11_27-00_00_00.tar.zst.
+var dumpFile = regexp.MustCompile(`^vzdump-(?:qemu|lxc)-([0-9]+)-`)
+
+// fileBackup reports a backup that is a file on its storage, as every
+// storage but a Proxmox Backup Server keeps one.
+func fileBackup(volid string) bool {
+	_, name, ok := strings.Cut(volid, ":backup/")
+	return ok && dumpFile.MatchString(name)
+}
+
 // volidVMID is the VMID in a backup volume, such as 10100 in
-// pbs:backup/vm/10100/2026-11-27T00:00:00Z, or 0.
+// pbs:backup/vm/10100/2026-11-27T00:00:00Z or in
+// local:backup/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst, or 0.
 func volidVMID(volid string) int {
 	parts := strings.Split(strings.SplitN(volid, ":", 2)[1], "/")
-	if len(parts) < 3 {
-		return 0
+	id := ""
+	switch {
+	case len(parts) >= 3:
+		id = parts[2]
+	case len(parts) == 2:
+		if m := dumpFile.FindStringSubmatch(parts[1]); m != nil {
+			id = m[1]
+		}
 	}
-	n, _ := strconv.Atoi(parts[2])
+	n, _ := strconv.Atoi(id)
 	return n
 }
 
@@ -208,6 +238,18 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 		}
 	}
 	if req.Operation == "thaw" {
+		// Only a storage that verifies backups gives one a state to ask for.
+		verifies := true
+		if state != guestWhole && b != nil {
+			st, problem, err := s.backupStoreOf(ctx, r.Storage)
+			if err != nil {
+				return nil, refuse(codes.Unavailable, "read the backup storage: %v", err)
+			}
+			if problem != "" {
+				return nil, refuse(codes.FailedPrecondition, "%s", problem)
+			}
+			verifies = st.verifies()
+		}
 		switch {
 		case state == guestForeign:
 			return nil, refuse(codes.FailedPrecondition, "the VMID %d is in use by another guest; if it is an unlocked cut-off restore of this machine, %s",
@@ -223,7 +265,8 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 			r.Done, r.State, r.Result = true, "succeeded", thawResult(r, nil)
 		case state != guestWhole && b == nil:
 			return nil, refuse(codes.FailedPrecondition, "the backup %s is not on the storage", r.Volid)
-		case state != guestWhole && b.Verification.State != "ok":
+		case state != guestWhole && (verifies || b.Verification.State != "") && b.Verification.State != "ok":
+			// A backup that carries a state is judged by it on any storage.
 			return nil, refuse(codes.FailedPrecondition, "the backup %s is not verified", r.Volid)
 		}
 	} else if state == guestForeign || state == guestWhole {
@@ -398,21 +441,22 @@ func (s *server) followDiscard(ctx context.Context, r *run) bool {
 
 // followRemove removes the backup of a frozen-delete; a backup that stays fails it.
 func (s *server) followRemove(ctx context.Context, r *run) bool {
-	b, err := s.pve.backupVolid(ctx, r.Storage, volidVMID(r.Volid), r.Volid)
-	if err != nil {
-		slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
-		return false
-	}
-	if b != nil && !s.ownBackup(b, r.Note) {
-		s.fail(r, "the backup "+r.Volid+" is not the backup of a frozen machine")
-		return false
-	}
-	var left *backup
-	var cause string
-	if b != nil {
-		if err := s.pve.removeBackup(ctx, r.Storage, b); err != nil {
-			left, cause = b, err.Error()
+	var b *backup
+	if r.UPID == "" {
+		var err error
+		b, err = s.pve.backupVolid(ctx, r.Storage, volidVMID(r.Volid), r.Volid)
+		if err != nil {
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
 		}
+		if b != nil && !s.ownBackup(b, r.Note) {
+			s.fail(r, "the backup "+r.Volid+" is not the backup of a frozen machine")
+			return false
+		}
+	}
+	ended, left, cause := s.removeStep(ctx, r, b)
+	if !ended {
+		return false
 	}
 	if r.Operation == "thaw" {
 		r.Done, r.State, r.Result = true, "succeeded", thawResult(r, left)
@@ -428,6 +472,81 @@ func (s *server) followRemove(ctx context.Context, r *run) bool {
 	res, _ := json.Marshal(map[string]any{"deleted": true, "volid": r.Volid})
 	r.Done, r.State, r.Result = true, "succeeded", string(res)
 	return false
+}
+
+// removeStep moves the removal of a backup one step, and never waits: PVE
+// removes a backup in a task, which the run keeps in r.UPID and follows across
+// calls. With no task followed yet it starts the removal of b, the backup as
+// just looked up (nil: it is gone). ended is false while the removal goes on:
+// the task runs, its state cannot be read, or the request went unanswered and
+// the next look sees whether the backup is still there. Once ended, kept is
+// the backup when it stayed on the storage, and cause says why.
+func (s *server) removeStep(ctx context.Context, r *run, b *backup) (ended bool, kept *backup, cause string) {
+	if r.UPID != "" {
+		known, kept, cause := s.removalEnd(ctx, r.UPID, r.Storage, r.Volid, r.Unprotected)
+		if known {
+			r.UPID = ""
+		}
+		return known, kept, cause
+	}
+	if b == nil {
+		return true, nil, ""
+	}
+	// Kept across a request sent again, which finds the protection lifted.
+	r.Unprotected = r.Unprotected || b.Protected != 0
+	id, err := s.pve.startRemoval(ctx, r.Storage, b)
+	var api *apiError
+	switch {
+	case errors.As(err, &api):
+		// PVE refused: no task runs, the backup stays.
+		s.reprotect(ctx, r.Storage, b, r.Unprotected)
+		return true, b, err.Error()
+	case err != nil:
+		slog.Warn("freeze_removal_unanswered", "key", r.Key, "volid", b.Volid, "error", err)
+		return false, nil, ""
+	case id == "":
+		return true, nil, ""
+	}
+	r.UPID, r.Volid = id, b.Volid
+	return false, nil, ""
+}
+
+// removalEnd looks once at the removal task id of the backup volid. known is
+// false while the task runs or its state or the storage cannot be read. Once
+// the task has ended, kept is the backup when it is still on the storage, with
+// its protection put back if the removal lifted it, and cause says why.
+func (s *server) removalEnd(ctx context.Context, id, storage, volid string, unprotected bool) (known bool, kept *backup, cause string) {
+	ended, exit, err := s.pve.taskStatus(ctx, id)
+	if err != nil || !ended {
+		return false, nil, ""
+	}
+	b, err := s.pve.backupVolid(ctx, storage, volidVMID(volid), volid)
+	if err != nil {
+		slog.Warn("freeze_backup_unreadable", "volid", volid, "error", err)
+		return false, nil, ""
+	}
+	if b == nil {
+		return true, nil, ""
+	}
+	cause = "PVE's removal task failed: " + exit
+	if exit == "OK" {
+		cause = "PVE's removal task ended but the backup is still there"
+	}
+	s.reprotect(ctx, storage, b, unprotected)
+	return true, b, cause
+}
+
+// reprotect puts back the protection a removal that failed lifted, so a
+// prune job still skips the backup that stays.
+func (s *server) reprotect(ctx context.Context, storage string, b *backup, unprotected bool) {
+	if !unprotected {
+		return
+	}
+	if err := s.pve.protect(ctx, storage, b.Volid, true); err != nil {
+		slog.Warn("freeze_reprotect_failed", "volid", b.Volid, "error", err)
+		return
+	}
+	b.Protected = 1
 }
 
 // sweep lists the freeze backups no record names and, with older_than,
@@ -451,7 +570,7 @@ func (s *server) sweep(ctx context.Context, req *pluginpb.StartRequest) (*plugin
 	for _, k := range p.KeepKeys {
 		keep = append(keep, s.notePrefix()+k)
 	}
-	orphans, removed, failed := []string{}, []string{}, []string{}
+	orphans, removed, failed, pending := []string{}, []string{}, []string{}, []string{}
 	for i := range list {
 		b := &list[i]
 		notes := strings.TrimSpace(b.Notes)
@@ -463,14 +582,30 @@ func (s *server) sweep(ctx context.Context, req *pluginpb.StartRequest) (*plugin
 		orphans = append(orphans, b.Volid)
 		// Only a backup whose age is known goes.
 		if p.OlderThan > 0 && !req.DryRun && b.CTime > 0 && b.CTime < s.now().Unix()-p.OlderThan {
-			if err := s.pve.removeBackup(ctx, s.storage, b); err != nil {
+			id, err := s.pve.startRemoval(ctx, s.storage, b)
+			if err != nil {
+				s.reprotect(ctx, s.storage, b, b.Protected != 0)
 				failed = append(failed, b.Volid)
-			} else {
+				continue
+			}
+			if id == "" {
+				removed = append(removed, b.Volid)
+				continue
+			}
+			// One look at the removal task, never a wait: a removal still
+			// running is pending, and the next sweep sees whether it stayed.
+			known, kept, _ := s.removalEnd(ctx, id, s.storage, b.Volid, b.Protected != 0)
+			switch {
+			case !known:
+				pending = append(pending, b.Volid)
+			case kept != nil:
+				failed = append(failed, b.Volid)
+			default:
 				removed = append(removed, b.Volid)
 			}
 		}
 	}
-	res, _ := json.Marshal(map[string]any{"orphans": orphans, "removed": removed, "failed": failed})
+	res, _ := json.Marshal(map[string]any{"orphans": orphans, "removed": removed, "failed": failed, "pending": pending})
 	op := done(req.IdempotencyKey, "succeeded")
 	op.Result = string(res)
 	return op, nil

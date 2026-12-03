@@ -138,10 +138,14 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 				app["protected_only"] = true
 			}
 		}
-		r := D{"dry_run": dry, "quota_after": e.Quota(t)}
+		r := D{"dry_run": dry, "quota_after": e.Quota(t, "")}
 		if dry {
 			r["app"] = without(app, "tenant_n", "vmid")
 			return r
+		}
+		publish := "Publish the port with domain_add when the app should answer on HTTPS."
+		if e.P.Config.dnsOff() {
+			publish = "This site has no DNS provider, so domain_add with sub is unavailable; publish a TCP port with a deployment_apply publication instead."
 		}
 		token := "cdt_" + random(32)
 		app["agent_token"] = digest(token)
@@ -156,7 +160,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 		r["agent_token"] = token
 		if pull {
 			r["webhook_url"] = e.P.appOrigin() + "/apps/v1/hooks/" + hook
-			r["next_steps"] = pullNextSteps(app)
+			r["next_steps"] = pullNextSteps(app, publish)
 			return r
 		}
 		r["workflow"] = e.appWorkflow(t, app)
@@ -165,7 +169,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 			"Run install on the machine over SSH with the agent token on its standard input, from the client: printf '%s\\n' <agent_token> | ssh <machine> <install, quoted for the remote shell>. The token then appears in no command line on the machine. Run by hand, install asks for the token instead. It needs sudo.",
 			"Commit workflow to " + str(r["workflow_path"]) + " on the linked branch and adjust the build step.",
 			"Write runtime secrets to /srv/apps/" + name + "/env on the machine; they never pass through carrel.",
-			"Publish the port with domain_add when the app should answer on HTTPS.",
+			publish,
 		}
 		return r
 	case "app_deploy", "app_rollback":
@@ -190,13 +194,13 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 			r["state"], r["error"], r["log"] = "pending", nil, nil
 			e.Put("releases", r["id"], n, r)
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t), "release": publicRelease(r), "state": "pending"}
+		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "release": publicRelease(r), "state": "pending"}
 	case "app_webhook_rotate":
 		app := e.App(t, a["app"])
 		if app["mode"] != "pull" {
 			fail("invalid", "Only a pull-mode app has a webhook")
 		}
-		r := D{"dry_run": dry, "quota_after": e.Quota(t), "app": app["name"]}
+		r := D{"dry_run": dry, "quota_after": e.Quota(t, ""), "app": app["name"]}
 		if dry {
 			return r
 		}
@@ -214,7 +218,7 @@ func (e *Execution) AppTool(tool string, a, t D) D {
 		if !dry {
 			e.removeApps([]D{app})
 		}
-		return D{"dry_run": dry, "quota_after": e.Quota(t), "unlinked": D{"name": app["name"], "machine_unchanged": true}}
+		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "unlinked": D{"name": app["name"], "machine_unchanged": true}}
 	}
 	fail("invalid", "Unknown tool")
 	return nil

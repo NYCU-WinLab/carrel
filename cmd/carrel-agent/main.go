@@ -54,6 +54,18 @@ type config struct {
 	LabRootFile     string `json:"lab_root_file"`
 	// PluginDir holds the plugins' unix sockets (#660).
 	PluginDir string `json:"plugin_dir"`
+	// A private site's agent (#1149) renews its certificate by sending its
+	// redeem again: the pairing token and the Proxmox node name it paired
+	// with. Node is then the carrel node name, s<id>-<node>.
+	PairingTokenFile string `json:"pairing_token_file,omitempty"`
+	// GuestRelay is where a private site's agent takes its guests' reports
+	// and key pulls, inside the tenant VRF (#1099): ":8080", the port the
+	// guests post to on their gateway. Empty on a lab node.
+	GuestRelay string `json:"guest_relay,omitempty"`
+	// SiteKeyFile holds a private site's WireGuard public key, reported on
+	// every poll for its peer on the lab exit node (#1108).
+	SiteKeyFile string `json:"site_key_file,omitempty"`
+	PairingNode string `json:"pairing_node,omitempty"`
 }
 
 const (
@@ -63,6 +75,8 @@ const (
 	// maxOutput matches the control plane's cap on an adapter's reply.
 	maxOutput = 32 << 20
 	retry     = 5 * time.Second
+	// maxRefusedWait caps the backoff after a 403 on a claim.
+	maxRefusedWait = 5 * time.Minute
 	// protocol is what this agent speaks; the control plane serves the
 	// current and the previous one (#561).
 	protocol = "v1"
@@ -145,7 +159,10 @@ func load(path string) (*agent, error) {
 	if err != nil && (c.CertFile == "" || !errors.Is(err, os.ErrNotExist)) {
 		return nil, fmt.Errorf("token_file: %w", err)
 	}
-	if c.CertFile != "" && (c.KeyFile == "" || c.CertificateName == "" || c.CAURL == "" || c.LabRootFile == "") {
+	if c.PairingTokenFile != "" && (c.CertFile == "" || c.KeyFile == "" || c.PairingNode == "") {
+		return nil, errors.New("pairing_token_file needs cert_file, key_file and pairing_node")
+	}
+	if c.CertFile != "" && c.PairingTokenFile == "" && (c.KeyFile == "" || c.CertificateName == "" || c.CAURL == "" || c.LabRootFile == "") {
 		return nil, errors.New("cert_file needs key_file, certificate_name, ca_url and lab_root_file")
 	}
 	trust := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
@@ -205,6 +222,7 @@ func (l *limited) Write(p []byte) (int, error) {
 func (a *agent) loop(stop context.Context) {
 	var wg sync.WaitGroup
 	connected := false
+	wait := retry
 	a.refreshPlugins(stop)
 	for stop.Err() == nil {
 		jobs, err := a.claim(stop, false)
@@ -212,10 +230,18 @@ func (a *agent) loop(stop context.Context) {
 			connected = false
 			if stop.Err() == nil {
 				slog.Warn("claim_failed", "error", err)
-				sleep(stop, retry)
+				// A refused token stays refused (a revoked site): back off
+				// instead of asking every few seconds.
+				if errors.Is(err, errClaimRefused) {
+					wait = min(wait*2, maxRefusedWait)
+				} else {
+					wait = retry
+				}
+				sleep(stop, wait)
 			}
 			continue
 		}
+		wait = retry
 		if !connected {
 			// The control plane took a claim: the installer waits for this.
 			slog.Info("agent_connected", "node", a.cfg.Node)
@@ -283,6 +309,9 @@ func (a *agent) claim(ctx context.Context, drain bool) ([]job, error) {
 	}
 	a.mu.Unlock()
 	claim := map[string]any{"protocol": protocol, "release": a.release, "session": a.session, "seq": seq, "held": held, "drain": drain, "capabilities": []string{"stream"}, "plugins": plugins}
+	if key := a.siteKey(); key != "" {
+		claim["site_key"] = key
+	}
 	body, err := json.Marshal(claim)
 	if err != nil {
 		// No plugin report may cost the node its jobs.
@@ -312,6 +341,9 @@ func (a *agent) claim(ctx context.Context, drain bool) ([]job, error) {
 			} `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&refusal)
+		if resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("claim answered %s: %s: %w", resp.Status, refusal.Error.Message, errClaimRefused)
+		}
 		return nil, fmt.Errorf("claim answered %s: %s", resp.Status, refusal.Error.Message)
 	}
 	var answer struct {
@@ -496,6 +528,9 @@ func (a *agent) authorize(req *http.Request) {
 	}
 }
 
+// errClaimRefused marks a claim the control plane answered with 403.
+var errClaimRefused = errors.New("claim refused")
+
 func sleep(ctx context.Context, d time.Duration) {
 	select {
 	case <-ctx.Done():
@@ -506,6 +541,9 @@ func sleep(ctx context.Context, d time.Duration) {
 func main() {
 	path := flag.String("config", "/etc/carrel/agent.json", "Agent configuration")
 	enrol := flag.Bool("enroll", false, "Read a one-time step-ca token on stdin, make a key and get the agent's certificate")
+	pairURL := flag.String("pair", "", "Pair this host as your private site: the pairing_url site_pair showed; the token is read on stdin")
+	pairPin := flag.String("ca-sha256", "", "With -pair: the ca_sha256 site_pair showed")
+	pairNode := flag.String("node", "", "With -pair: this Proxmox node's name")
 	check := flag.String("check-plugin", "", "Check that the plugin of this name answers Describe and Probe, then exit (used by configure-nodes.py)")
 	checkVersion := flag.String("plugin-version", "", "With -check-plugin: the version the plugin must report")
 	checkDir := flag.String("plugin-dir", defaultPluginDir, "With -check-plugin: the directory of the plugin sockets")
@@ -514,6 +552,19 @@ func main() {
 	if *check != "" {
 		if err := waitPlugin(context.Background(), *checkDir, *check, *checkVersion, checkDeadline); err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *pairURL != "" {
+		token, err := io.ReadAll(io.LimitReader(os.Stdin, 64<<10))
+		if err == nil {
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			err = pair(ctx, pairing{Config: *path, URL: *pairURL, Pin: *pairPin, Node: *pairNode, Token: strings.TrimSpace(string(token))})
+			stop()
+		}
+		if err != nil {
+			slog.Error("pair_failed", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -554,5 +605,21 @@ func main() {
 	if a.cfg.CertFile != "" {
 		go a.renewLoop(ctx)
 	}
+	if a.cfg.GuestRelay != "" {
+		go a.relayLoop(ctx)
+	}
 	a.loop(ctx)
+}
+
+// siteKey is the site's WireGuard public key from SiteKeyFile, or "" when
+// there is none yet (the install makes it, #1100).
+func (a *agent) siteKey() string {
+	if a.cfg.SiteKeyFile == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(a.cfg.SiteKeyFile)
+	if err != nil || len(raw) > 128 {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
 }

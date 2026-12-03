@@ -12,6 +12,15 @@ A member asks their own agent (Claude Code, Codex, any MCP client) for a VM or a
 agent calls the carrel MCP endpoint, the member signs in with their lab Keycloak account, and the
 platform creates the machine inside the member's quota and hands back an SSH line.
 
+Stated without the lab (2026-11-29): carrel gives AI agents one MCP API that creates machines and
+services and manages their networks, names and ports. It has 2 parts. The control plane holds the
+database, serves MCP and decides quota and placement. The data plane is the nodes of every site:
+they run the machines and carry their traffic. A member can pair hardware of their own as a private
+site and manage it through the same API (section 8.4). Sites can differ in purpose, such as
+servers, GPUs or DPUs. A plugin, written to the plugin contract, adds what a site needs beyond the
+core (section 8.5). WinLab is the first organization that runs it, and another organization can
+install it for itself.
+
 ### 1.2 One sentence
 
 Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
@@ -30,7 +39,7 @@ Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
   runs while it has work. They add no manifest language and no orchestration.
 - Not a public cloud. One installation serves one organization, and tenants are lab members and
   lab projects. A member may pair a Proxmox host of their own as a private site (section 8.4),
-  which only their own tenants use; carrel never places another tenant's machine on it.
+  which only their own personal tenant uses; carrel never places another tenant's machine on it.
 - Not a place where admins look inside tenant machines (section 7.7).
 - Not a human web UI. The one browser page carrel serves is the machine console (section 7.8).
   OAuth login also has a small consent page that binds a registered MCP client to its callback.
@@ -70,10 +79,19 @@ Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
 | 2026-10-22 | carrel can push machines, networks and addresses to NetBox, off by default and best effort. One shared VRF for tenant segments, one VRF per private network, all owned by carrel; the `owner` is set at creation (section 9.4, issue #141) |
 | 2026-10-24 | The lab website moves onto a tenant: `winlab.tw` and `www.winlab.tw` may be granted as exact special names. `www` stays reserved as a tenant slug, and the zone's wildcard is never granted (section 6.10) |
 | 2026-11-25 | One control plane manages several sites. Each site runs a site agent that connects out to the control plane, pulls the desired state and reports the actual state (section 8.4) |
-| 2026-11-25 | A member may pair their own Proxmox host as a private site. Its owner has root on it, so carrel treats it as untrusted: only the owner's tenants use it, and its quota counts only there (section 8.4) |
-| 2026-11-25 | Features outside the core become plugins that run next to the site agent, and each site reports which it supports. Snapshot and freeze are the first two (section 8.5) |
+| 2026-11-25 | A member may pair their own Proxmox host as a private site. Its owner has root on it, so carrel treats it as untrusted: only the owner's tenants use it, and its quota counts only there (section 8.4; narrowed 2026-11-29 to the owner's personal tenant and to compute quota) |
+| 2026-11-25 | Features outside the core become plugins that run next to the site agent, and each site reports which it supports. Snapshot and freeze are the first two (section 8.5; the "every other feature is a plugin" part is superseded 2026-11-29) |
 | 2026-11-12 | Functions: a container image that sleeps without memory and wakes from a microVM snapshot on a request. The contract is an OCI image that serves HTTP, so the same image runs on AWS Lambda. Pet machines stay the default. Built since: the host agent and the control plane side (section 7.11) |
 | 2026-11-28 | Functions are renamed to services (#908): the contract is an OCI image that serves HTTP, the Cloud Run service contract, and a minimum instance count can keep one awake. Compute has two nouns: a machine has state, a service has none; whether either sleeps is a setting. `app` stays the deployment of a repository. The rename breaks the API with no alias: 1 function existed |
+| 2026-11-11 | A call without `site` is filled in while the tenant can use exactly 1 site. From the moment it can use 2, the call is refused and the error lists the sites it can use. A result always names the site (section 8.4, issue #217) |
+| 2026-11-27 | Addresses are hybrid: lab sites share a stretched `10.200.N.0/24` over EVPN; a private site uses `10.<site>.<tenant>.0/24` over a WireGuard star and is untrusted (section 8.4, issue #567) |
+| 2026-11-29 | The core is what every deployment shape needs. Any other feature is optional in 1 of 3 ways: a site capability, a control plane module that a setting switches, or a plugin next to the site agent. Migrate and drain are core on a site of 2 or more nodes. This replaces "every other feature is a plugin" of 2026-11-25 (section 8.5) |
+| 2026-11-29 | A private site's agent reaches the control plane over public HTTPS with a single-use pairing token, so pairing needs no tunnel first (section 8.4) |
+| 2026-11-29 | Quota splits by dimension across sites: compute counts per site; names and ports, which every site shares, count once per tenant (section 8.4) |
+| 2026-11-29 | "No EVPN" on a private site means between sites. Inside a private cluster of several nodes, tenant networks keep the one EVPN design (section 8.4) |
+| 2026-11-29 | A private site takes only its owner's personal tenant, never a project tenant the owner belongs to (section 8.4) |
+| 2026-11-29 | A standalone install by another organization is a goal. The licence and the handbook's audience change with that work (section 8.4, issue #570) |
+| 2026-11-29 | A control plane feature that not every shape needs is a module that a setting switches. The control plane gets no plugin point (section 8.5) |
 
 ### 1.6 Current core and deferred work
 
@@ -86,8 +104,8 @@ implementation details. Advanced L2 tools remain available for network experimen
 Reliability, tenant isolation, ownership-safe retries, quota accounting and cleanup are core work.
 The longer catalog below is a roadmap, not a claim that every tool exists or a requirement to ship
 all of it before the core is useful. Custom ISO/image import, special names and ports (6.10) and
-the client VPN (6.11) are built. Legacy workload migration, a full skill catalog, issue workflow and
-alumni scheduling are deferred until there is a concrete need. Multiple nodes became core work on
+the client VPN (6.11) are built, and so is the alumni stop (10.3). Legacy workload migration, a full
+skill catalog and issue workflow are deferred until there is a concrete need. Multiple nodes became core work on
 2026-10-19 (section 15.15). This change adds no scheduler, workflow language or separate intent
 service. Live tool discovery and the acceptance reports are the authority for implemented features.
 
@@ -278,7 +296,7 @@ from outside still needs a client-side check.
 ### 4.4 Admin tools
 
 Callable only by `winlab-admin`: `quota_set`, `request_approve`, `request_reject`, `tenant_list`,
-`tenant_suspend`, `usage_report`, `node_list`, `node_drain`, `node_undrain`, `machine_migrate`, `reconcile_run`, `platform_power` (section 7.5), `image_build`,
+`tenant_suspend`, `tenant_resume`, `usage_report`, `node_list`, `node_drain`, `node_undrain`, `machine_migrate`, `reconcile_run`, `platform_power` (section 7.5), `image_build`,
 `issue_triage` (label, merge a duplicate), `issue_resolve` (`id`, `fixed_in`, `note`),
 `machine_import` and `source_add` (section 10.6), `zone_add` and `zone_list` (section 6.10).
 
@@ -432,8 +450,8 @@ snapshot space (200 GiB) retain their existing defaults. A machine created with
 | Memory ratio | The ratio stays at 1 (owner decision on #290): admission reserves all assigned memory and no ratio above 1 is set. Resident memory is about 75 percent of assigned, a node has no swap, and a balloon target below the guest's working set kills processes. So there are no burstable or guaranteed classes, no floor-based admission and no reclaim loop; the experiment is in #290 |
 | Memory measurement | VMs keep the balloon device (2026-11-17): the guest reports what it needs, and returns freed pages to the node. Nothing shrinks a machine, and admission still reserves all assigned RAM. Each node's sum of assigned and needed memory is recorded (section 9.1); a memory ratio is set only from that record. Machines created earlier get the device at their next cold boot or reboot through `machine_power`, and a machine thawed from an older backup gets it at the restore |
 | Disk admission | Allocated disk at most 1.5 times the pool: volumes at their declared size, snapshots at the bytes they hold (2026-11-17; a node that does not measure them counts each at the size of its disk). A snapshot whose disk would not fit in the node's physical headroom is refused |
-| Snapshot quota | `snapshot_gb` is the space only the tenant's snapshots hold (ZFS `usedbysnapshots` of its volumes, sampled every 300 seconds and after each snapshot operation). A new snapshot holds nothing, so it is refused only while the tenant is already over the limit; `snapshots` bounds how many there are. The limit is a line where growth stops, not a cap: snapshots keep growing as the disk changes, up to the size of the disk each. Being over it refuses new snapshots and nothing else. In every dimension only growth is refused; a request that adds nothing passes. Without a sample from the last 15 minutes each snapshot counts at the size of its disk, as it did before. The control plane's clock dates a sample, so a node whose clock is wrong cannot keep an old one in use |
-| Disk watermark | Real use of a node's pool: `warning` above 70 percent, `blocked` above 80 (nothing on the node grows), `critical` above 85. `capacity_get` and `node_list` report it; alerts are in section 9.3. Snapshots and thin disks grow after admission, so the watermark, not admission, is what guards a pool |
+| Snapshot quota | `snapshot_gb` is the space only the tenant's snapshots hold (ZFS `usedbysnapshots` of its volumes, sampled every 300 seconds and after each snapshot operation; a thin pool does not measure it, so each snapshot there counts at the size of its disk). A new snapshot holds nothing, so it is refused only while the tenant is already over the limit; `snapshots` bounds how many there are. The limit is a line where growth stops, not a cap: snapshots keep growing as the disk changes, up to the size of the disk each. Being over it refuses new snapshots and nothing else. In every dimension only growth is refused; a request that adds nothing passes. Without a sample from the last 15 minutes each snapshot counts at the size of its disk, as it did before. The control plane's clock dates a sample, so a node whose clock is wrong cannot keep an old one in use |
+| Disk watermark | Real use of a node's pool: `warning` above 70 percent, `blocked` above 80 (nothing on the node grows), `critical` above 85. On a thin pool the fuller of data and metadata counts (#993). `capacity_get` and `node_list` report it; alerts are in section 9.3. Snapshots and thin disks grow after admission, so the watermark, not admission, is what guards a pool |
 | Addresses, ports, domains | Fixed allocations, never oversubscribed |
 
 When admission fails the tool returns `capacity_exhausted` and lists the tenant's idle machines.
@@ -712,8 +730,8 @@ with `adopt`, may replace existing A, AAAA or CNAME records at the name. An appr
 a wildcard its catch-all `*.<base>` or one label under it, as a domain row that carries the
 grant's id; quota counts it like any domain. Each grant has its own certificate lineage
 `_grant-<id>` (DNS-01, the same 7-day budget as tenant wildcards) and its own site block at the
-gateway. Its A record, comment `carrel:b09:grant:<id>`, is written or moved only once the gateway
-holds that certificate, so an adopted name keeps answering where it did until carrel serves it;
+gateway. Its A record, comment `carrel:<site>:grant:<id>` (`carrel:b09:` on a site with no
+`site`, #828), is written or moved only once the gateway holds that certificate, so an adopted name keeps answering where it did until carrel serves it;
 a lone foreign A record changes in place. Removing a grant's last domain keeps the grant and its
 record; the maintenance pass releases a grant unused for 30 days (record, gateway site,
 certificate, grant; the request reads `released`). An adopted name is not restored on release:
@@ -776,9 +794,9 @@ added zone. `winlab.tw` is open to every tenant; a personal zone such as
 Cloudflare proxy for an HTTP special domain one label under its zone; Cloudflare's free certificate
 covers only one label, so a proxied `x.afc.winlab.tw` would fail.
 
-**Ports that are never granted**: 22, 25, 53, 80, 443, 111, 3128, 8006, the tenant blocks (`20000`
-to `22549`: 10 ports for each of 254 tenants), the client VPN ports (`31000` to `31254`), and any
-port the nodes themselves use. A protocol that supports SRV records gets an
+**Ports that are never granted**: 22, 25, 53, 80, 443, 111, 3128, 8006, 8444 (the pairing
+listener), the tenant blocks (`20000` to `22549`: 10 ports for each of 254 tenants), the client
+VPN ports (`31000` to `31254`), and any port the nodes themselves use. A protocol that supports SRV records gets an
 `srv` domain on its normal tenant port instead of a scarce well-known port.
 
 **Certificate budget**: `delegated` names mint certificates on demand, so each such grant carries a
@@ -1002,6 +1020,8 @@ tunnel is down (until then a dead tunnel is a black hole for IPv6, and clients f
 after their own timeout).
 
 ## 7. Machines
+
+Tenant machines live in the PVE pool `carrel-tenants`; each node adds its guests tagged `carrel` and `tenant-N` (VMID 10100 to 35499) to it during reconcile and never removes one.
 
 ### 7.1 Images
 
@@ -1698,7 +1718,7 @@ them in order on one host, with `--join <existing node>` to add a node that hold
 | Item | Decision |
 |---|---|
 | Node names and management addresses | stable names `carrel01` to `carrel04`; fixed management addresses `192.168.19.101` to `.104`; site `b09` identifies the room |
-| Storage | One storage id on every node of a site, read from site configuration, never hardcoded. B09: ZFS `local-zfs` on a two-disk stripe per node (2026-10-19; the R640 node used LVM-thin `local-lvm`). Migrations copy local disks. No ZFS replication; recovery uses independent backups |
+| Storage | One storage id on every node of a site, read from site configuration, never hardcoded. A ZFS pool or an LVM thin pool (2026-11-29, #993: the Proxmox installer makes a thin pool on a disk without ZFS, so a spare machine pairs without a reinstall). B09: ZFS `local-zfs` on a two-disk stripe per node (2026-10-19; the R640 node used LVM-thin `local-lvm`). Migrations copy local disks. No ZFS replication; recovery uses independent backups |
 | Tenant networks | EVPN zone for primary networks, VXLAN zone for private networks (section 6.2) |
 | VMIDs and templates | site-unique ranges (section 6.1) |
 | Data model | site then node from day one (section 2) |
@@ -1731,42 +1751,122 @@ kinds:
 | Kind | Run by | Trust | Who places machines there |
 |---|---|---|---|
 | Lab site | lab admins (B09, and later GPU, DPU or dev clusters, issue #217) | trusted like B09 | any tenant the site's access rule allows |
-| Private site | the member who owns the hardware (issue #568) | untrusted: its owner has root | only the owner's tenants; the quota it adds counts only there |
+| Private site | the member who owns the hardware (issue #568) | untrusted: its owner has root | only the owner's personal tenant (decided 2026-11-29); the compute quota it adds counts only there |
 
 A private site joins through a WireGuard gateway to a lab site, and the lab site treats its traffic
 as external. Its public entry either goes through the lab site's address, which needs an admin's
 approval and can be revoked at the lab gateway, or through the owner's own address, which carrel
-only records. A lab name such as `*.winlab.tw` always needs approval. The address plan and the
-trust model for both kinds are decided in issue #567. Until a second site exists, a tenant's
-machines stay in one site.
+only records. A lab name such as `*.winlab.tw` always needs approval.
 
-### 8.5 Core and plugins
+That gateway carries tenant traffic. The site agent does not need it: it reaches the control plane
+over public HTTPS and pairs with a single-use token, so a site pairs before any tunnel exists
+(decided 2026-11-29).
 
-The core is what every site must run: machines, images, tenant networks and isolation, tenants,
-quota, requests, keys, audit, capacity and reconcile. Every other feature is a plugin that runs next
-to the site agent. A site reports which plugins it runs and what each one needs (a capability), and
-a tool whose plugin a site lacks fails there with a message that names the sites that have it. The
-plugin contract is in issue #564.
+Quota splits by dimension (decided 2026-11-29). Compute (vCPU, memory, disk, snapshots) counts
+per site, so what a private site adds counts only there. Names and ports are shared by every site,
+so they count once per tenant.
 
-| Group | Tools | Core or plugin | Needs from a site | Coupling to the core today |
-|---|---|---|---|---|
-| Machines | `machine_create`, `_list`, `_get`, `_delete`, `_power`, `_resize`, `_rename`, `_access`, `_metrics`, `_media`, `_console_url`, `_nic_attach`, `_nic_detach` | core | Proxmox | not applicable |
-| Images | `image_import`, `_list`, `_delete`, `iso_import` | core | storage for images | not applicable |
-| Tenant networks | `network_create`, `_list`, `_delete`, `deployment_plan`, `deployment_apply` | core | the EVPN and VXLAN zones | not applicable |
-| Tenants and quota | `whoami`, `quota_get`, `quota_request`, `quota_set`, `request_*`, `tenant_*`, `ssh_key_*`, `audit_log`, `usage_report` | core | nothing | not applicable |
-| Operations | `catalog_get`, `capacity_get`, `operation_get`, `operation_retry`, `reconcile_run`, `node_list`, `platform_power` | core | nothing | not applicable |
-| Snapshot | `snapshot_create`, `_list`, `_delete`, `_rollback` | plugin | ZFS or LVM-thin | medium: capacity (`capacity.go`, `nodes.go`) and quota (`snapshot_gb` in `platform.go`) read snapshot sizes, and `migrate.go` checks for snapshots |
-| Freeze | `machine_freeze`, `machine_thaw` | plugin | a Proxmox Backup Server | high: the gateway keeps a frozen machine's names as 503 routes (`gateway_sources.go`), and `execute.go` and `operations.go` hold freeze steps |
-| Migrate and drain | `machine_migrate`, `node_drain`, `node_undrain` | plugin | 2 or more nodes | low: placement skips drained nodes (`nodes.go`), `admin.go` routes the tools |
-| Public entry | `domain_*`, `port_*`, `public_ip_*`, `vip_*`, `zone_*` and IPv6 | plugin, installed on every lab site | a public address | high: `network.go`, `intent.go` (`deployment_apply`) and `freeze.go` all build entries |
-| Connectivity | `vpn_client_*`, `peer_*`, `machine_ca_backfill` and the jump host | plugin | a gateway; the lab SSH CA | high: `platform.go`, `machine_access.go` and `netbox.go` read it |
-| Deploy | `app_*`, `runner_*`, `service_*` | plugin | apps: none; services: a service host | medium: apps and services publish through public entry (`domains.go`, `gateway.go`) and have their own config |
-| NetBox sync | none (background) | plugin | a NetBox | low: `public_ips.go` and a few hooks |
+A site has a purpose: servers, GPUs or DPUs. Today every site is a server site. A GPU site and a
+DPU site are a direction, not built: carrel does not allocate GPUs yet (section 11.2).
 
-Coupling counts how many core files name the feature (grep of `internal/carrel`, 2026-11-25). Low
-coupling moves first. Snapshot is still the first plugin, because its long operation tests the
-operation shape of the contract (issue #564). Freeze goes second: a frozen machine keeps its names
-as public entry state, so the contract must let one plugin ask another to hold state.
+A private site is 1 machine, or several machines in 1 cluster of their own. Either way it joins as
+1 site. Inside such a cluster, tenant networks use the same EVPN design as a lab site: "no EVPN"
+below is about the link between sites (decided 2026-11-29). A third shape runs no lab at all:
+someone installs carrel alone, with a control plane of their own, and their first site is a lab
+site from that control plane's view. That shape is a goal (decided 2026-11-29, issue #570).
+
+Addresses are hybrid (issue #567, decided 2026-11-27). Lab sites share each tenant's
+`10.200.N.0/24`, stretched over EVPN, and trust each other. A private site uses
+`10.<site>.<tenant>.0/24`, reached over a WireGuard star to a lab site, with no EVPN shared with
+another site. The rest of #567 was settled on 2026-11-30:
+
+- **Private address pool.** Each private site takes one second octet `O` from `10.1` to `10.99`,
+  except `10.10` (the old host's `10.10.10.0/24`). The owner's network there is `10.O.N.0/24`,
+  with `N` the owner's serial; gateway `.1` and machines `.10` to `.250`, as in 6.1. The pool
+  stays clear of `10.200` (tenants), `10.201` (VPN clients) and `10.251` (service egress). An
+  octet whose `/16` overlaps one of the owner's networks (a CIDR it chose, or the `/18` its
+  default networks come from) is passed over, and the owner's new networks stay out of its
+  private site's pool; another member's networks live in another routing table and do not count.
+- **Ids.** The control plane issues every id and never reuses one: the site id is a serial, and an
+  octet stays with its site id after the site is removed. The site name comes from the owner's
+  slug; a site agent never names its site. Node names are kept per site. A VMID stays unique
+  across every site (6.1), so a machine is known by its site and its VMID with no new key.
+- **Limits.** 98 private sites ever, and 1 per member; a second needs a request an admin approves
+  (decided by Loki 2026-11-30). Tenant serials stay `1` to `254` (3.2). When the pool, the serials
+  or the member's allowance runs out, pairing is refused with an error that says which.
+- **IPv6.** Lab sites share one tenant IPv6 pool, stretched like `10.200.N.0/24`, so a machine
+  keeps the 6.13 address on any lab site; this replaces the earlier plan of a `/48` per lab site.
+  Private sites get no IPv6 for now (decided by Loki 2026-11-30). When they do, they take ULA
+  only, never lab public addresses: one carrel-wide `/48`, a `/56` per site id, a `/64` per tenant.
+- **Reach.** Over the WireGuard star a private site reaches only its owner's own lab
+  `10.200.N.0/24` (under that tenant's `network_access`), the jump host and the DNAT targets an
+  admin approved. It never reaches infrastructure, management networks or the control plane
+  through the tunnel (decided by Loki 2026-11-30). The lab exit node accepts only the site's own
+  `/24` from it.
+- **Threat model.** The owner has root on every node of the site, so the site is treated as the
+  owner's own computer: it may see and change anything of the owner's, and nothing else. The
+  control plane sends it only the owner's rows of the desired state, signs its agent a
+  short-lived certificate bound to that site, and refuses a report that names a VMID or node of
+  another site, an address outside the site's prefix or a feature only a lab site has. A site
+  that claims a job and stops answering cannot hold other sites' work beyond a short bound, and an
+  admin can revoke the site at any time. The work is split in #568.
+
+A call without `site` is filled in while the tenant can use exactly 1 site. Once it can use 2 or
+more, such a call is refused and the error lists the sites the tenant can use with their access
+rules. A result always names the site that was used (issue #217, decided 2026-11-11).
+
+### 8.5 Core and optional features
+
+The core is what every deployment shape needs to run a tenant's machines: a single paired machine,
+a private cluster, a lab site and a standalone install (section 8.4). Every other feature is
+optional. Optional does not mean a plugin: a feature is placed by 3 tests, in order.
+
+1. Does every shape need it? Then it is core and always on.
+2. If not, does it work on 1 node against 1 machine, with value in a release cadence of its own or
+   in an author outside the team? Then it is a plugin: a separate program next to the site agent,
+   under the contract of issue #564.
+3. Otherwise it stays in the carrel code behind a switch. A site capability is on when the site
+   has what the feature needs. A control plane module is on when a setting names the outside
+   service it works with.
+
+A site's capabilities and plugins are known to the control plane, and `catalog_get` lists them under
+`sites[].features` and `sites[].plugins`. A tool whose feature a site lacks fails there with a
+message that says what is missing and names the sites that have it.
+
+| Group | Tools | Placement | Needs from a site |
+|---|---|---|---|
+| Machines | `machine_create`, `_list`, `_get`, `_delete`, `_power`, `_resize`, `_rename`, `_access`, `_metrics`, `_media`, `_console_url`, `_nic_attach`, `_nic_detach` | core | Proxmox and guest storage |
+| Images | `image_list`, `_delete` and the platform images | core | storage for images |
+| Tenant networks and isolation | `network_create`, `_list`, `_delete`, `peer_*`, `vip_*`, `deployment_plan`, `deployment_apply`, machine egress and the tenant DNS resolver | core | the tenant network of the site's kind (section 8.4) and an uplink |
+| Tenants and quota | `whoami`, `quota_get`, `quota_request`, `quota_set`, `request_*`, `tenant_*`, `ssh_key_*`, `audit_log`, `usage_report`, sign-in through an OIDC provider | core | nothing |
+| Operations | `catalog_get`, `capacity_get`, `operation_get`, `operation_retry`, `reconcile_run`, `node_list`, `platform_power`, the site agent | core | nothing |
+| SSH into a machine | the SSH line of `machine_get` | core as an outcome | a public port where the site has a public address, else a jump host or the lab site's |
+| Migrate and drain | `machine_migrate`, `node_drain`, `node_undrain` | core, on when the site can | 2 or more nodes |
+| Control plane backup | none (a timer) | core, where a control plane runs | a backup target outside the cluster |
+| Image import | `image_import`, `iso_import` | site capability | an image fetcher |
+| Public entry | `domain_*`, `port_*`, `public_ip_*`, `zone_*` and IPv6 | site capability | an exit node with a public address; names also need the HTTPS gateway (off with `no_gateway`, feature `domains`) and the DNS module |
+| Connectivity | `vpn_client_*` and the jump host | site capability | a gateway that outside clients can reach |
+| Services | `service_*` | site capability | a service host |
+| DNS and certificates | none (used by public entry and by the control plane's own name) | control plane module, off where the site configures no DNS provider (feature `site_names`) | a DNS provider account and an ACME directory |
+| Apps | `app_*`, `runner_*` | control plane module | nothing; publishing an app needs public entry |
+| NetBox sync | none (background) | control plane module | a NetBox |
+| Lab identity | `machine_ca_backfill`, portal keys, the alumni schedule | control plane module | the lab SSH user CA, the portal, a Keycloak group |
+| Import from another host | `machine_import`, `source_add` | control plane module | a source Proxmox host |
+| Snapshot | `snapshot_create`, `_list`, `_delete`, `_rollback` | plugin | ZFS or LVM-thin |
+| Freeze | `machine_freeze`, `machine_thaw` | plugin | backup storage |
+| Tag | `tag_*` | plugin (the example of the author guide) | nothing |
+| Scheduled backups | planned, issue #572 | plugin | backup storage |
+
+A plugin holds no root on a node. Work that needs root stays in the site agent's closed set of
+operations, so the same rule fits a lab site, where other tenants share the node, and a private
+site, where the owner already has root. The core keeps each plugin's object records, holds and quota
+dimensions (issues #663, #664), so a plugin moves the work on the node, not the state.
+
+The code does not match this table yet. On 2026-11-29 a single paired machine could not join at
+all: the installer requires a public address, an exit node and a ZFS pool (fixed by #993), tenant registration
+requires the DNS module, the control plane knows 1 site, and freeze accepts only a Proxmox Backup
+Server. `docs/evaluations/2026-11-29-core-boundary.md` lists the 21 points, every unfinished
+milestone item against this table, the order of work and the decisions still open.
 
 ### 8.6 Site agent protocol (issue #560)
 
@@ -1851,7 +1951,8 @@ not export:
 | `carrel.node.vcpu.committed`, `.limit` | admission's vCPU count and ceiling |
 | `carrel.node.memory.committed`, `.limit` | the same for memory, in bytes |
 | `carrel.node.disk.committed`, `.limit` | the same for disk, in bytes |
-| `carrel.node.storage.utilization` | real use of the node's pool, 0 to 1: the watermark of section 5.2 |
+| `carrel.node.storage.utilization` | real use of the node's pool, 0 to 1: the watermark of section 5.2. On a thin pool, the fuller of its data and its metadata |
+| `carrel.node.storage.metadata_unreadable` | on a thin pool only: 1 when the node could not read its metadata use, which blocks growth there, 0 when it could |
 | `carrel.node.snapshot.counted`, `.declared` | what admission counts for snapshots, and the sum of their disks' sizes |
 | `carrel.node.memory.utilization` | real use of the node's memory, 0 to 1 |
 | `carrel.node.guest.running`, `.reporting` | the node's running Carrel VMs, and how many of them report their memory through the balloon device |
@@ -1879,6 +1980,7 @@ B09 uses golem, which sends to Telegram (2026-11-17; no email sender was built).
 | Alert | Signal |
 |---|---|
 | A node's pool passes a watermark | `carrel.node.storage.utilization` above 0.7 is a warning and above 0.85 an error |
+| Thin metadata unreadable | `carrel.node.storage.metadata_unreadable` equal to 1 is an error: growth on that node is blocked |
 | Node memory saturated | `carrel.node.memory.utilization` above 0.9 |
 | A node the control plane cannot read | `carrel.node.reachable` below 1 |
 | Reconciler drift it could not repair, backup failure, certificate failure | the ERROR log records, such as `reconcile_failed`, `gateway_config_rejected`, `backup_failed` and `certificate_issuance_failed` |
@@ -2006,9 +2108,11 @@ configuration, then infra machines, then tenant machines (opt-in, counted agains
 Tenant machines are backed up only to be frozen (issue #190). `machine_freeze` takes a stopped
 machine with no disk snapshots and none of the resources on the site's `freeze_release` list
 (default: bound public IPs, fixed public ports, special domains), runs `vzdump` to the
-PVE storage named by `backup_storage` in the carrel config, waits until PBS reports the backup verified
+site's backup storage, waits until PBS reports the backup verified
 (a missing or pending result keeps the machine), marks the backup protected (after the verification:
-PBS refuses the flag while it verifies a new snapshot), and only then deletes the machine. The copy runs
+PBS refuses the flag while it verifies a new snapshot), and only then deletes the machine. A storage
+that is no PBS verifies no backup: there the freeze goes on once the backup task ended well and the
+backup is on the storage (#992). The copy runs
 outside the writer lock, like a migration: the request is planned under it, the node works without it,
 and the records change under it again after checking that the machine is still stopped. The machine's
 row moves to the `frozen` kind: its VMID, name and internal address stay taken, so the domains,
@@ -2016,13 +2120,13 @@ ports and peers that point at it stay meaningful, and `vcpu`, `memory_mb`, `disk
 are released. `machine_thaw` checks the normal quota like a creation, restores the backup to the
 same VMID on a node chosen as for a creation, which is kept in the frozen row so a retry or a delete
 finds a half-restored machine; the backup goes only after the live row is committed. `machine_delete` on a frozen
-machine removes the backup. Frozen machines keep one copy on PBS: freezing is not an off-site backup.
+machine removes the backup. Frozen machines keep one copy on the backup storage: freezing is not an off-site backup.
 A freeze backup is told apart by its notes, which name the site (`carrel-freeze <site> <operation>`, #202:
 two sites may share a datastore and a VMID), and is reused by a retry only while the node's stamp proves
 the machine has not run or changed since; scheduled backups of the cluster are never read, counted or
 removed. Before a new backup the node asks the backup server whether the datastore verifies new
 snapshots and refuses at once if it does not. The site may cap frozen disk space across all
-tenants with `frozen_total_gb`. Admin `reconcile_run` sweeps freeze backups that no frozen row,
+tenants with `frozen_total_gb`. The freeze reserves the machine's disk against the tenant's `frozen_gb` and that cap under the writer lock when it is planned, so two freezes that race for room that fits one cannot both go; `FinishFreeze` turns the reservation into the charge, and a failure with no run pending releases it. Admin `reconcile_run` sweeps freeze backups that no frozen row,
 thawed machine or running freeze names: it lists this site's and removes those older than 7 days.
 Scheduled backups of running machines stay out of scope.
 
@@ -2042,6 +2146,14 @@ a forced command on a host outside the cluster (spawner, the old PVE), keeps 14 
 A member disabled in Keycloak or moved to `alumni` enters a 30 day grace period (machines keep
 running, nothing new), then machines stop, then after another 30 days they are archived or
 deleted and the quota and serial are retired. Projects follow their Keycloak group the same way.
+
+Built (#856): the maintenance pass asks Keycloak once an hour about every active tenant. A
+personal tenant leaves when its account is disabled or gone, or sits only in `lab-member/alumni`;
+a project tenant leaves when its group is gone or none of its members is a current lab member. The
+grace start and reason show in `tenant_list`, and a member back in time clears them. When the grace
+has run `alumni_grace_days` (default 30) and Keycloak still says so, the tenant is suspended as by
+`tenant_suspend` (machines stopped, audit actor `alumni-schedule`); an admin resumes it with `tenant_resume`. An answer
+Keycloak cannot give changes nothing. Archive or delete after the second 30 days is deferred.
 
 ### 10.4 Releases
 
@@ -2134,7 +2246,9 @@ adoption (section 6.10). Both gateways draw on the same `winlab.tw` certificate 
 2. Run `machine_import` with the guest's names and ports attached (section 10.6).
 3. Switch each record and check from outside the campus (check-host or `curl --resolve`), never
    only from inside.
-4. Keep the source stopped on the old host for 14 days as a rollback.
+4. Keep the source stopped on the old host for 14 days as a rollback. Proxmox leaves it with
+   `lock: migrate`, so nobody starts both copies; a rollback stops the carrel copy first, then runs
+   `pct unlock` or `qm unlock` on the source.
 
 **Checks before a guest with outside dependencies moves**:
 
@@ -2168,7 +2282,8 @@ old host.
   with other tenants (section 8.4).
 - A control plane of several replicas with consensus. One control plane plus a tested restore is
   the plan (issue #571).
-- Plugins loaded into the control plane process. Plugins run next to the site agent.
+- Plugins loaded into the control plane process. Plugins run next to the site agent, and an
+  optional part of the control plane is a module that a setting switches (section 8.5).
 
 ### 11.3 Milestones
 
@@ -2182,12 +2297,12 @@ old host.
 | M5 Private networks | Two host VMs on two private networks reach each other only through a router VM, a machine of another tenant on the same node captures no frame from those networks, a frame sent from outside with a guessed VNI never arrives, and 1450 byte packets pass end to end |
 | M6 Custom images | A tenant imports a cloud image by URL and checksum and gets a managed machine with an SSH line; another installs Debian from an ISO through `machine_console_url`, enters its reserved address in the installer, and both files show in `quota_get`; an import URL that points at an internal address such as `10.0.0.0/8` is refused, and so is a qcow2 image with a backing file; a second import by the same tenant waits in `queued` until the first ends |
 | M7 Skills | Every skill in 4.5.1 has evaluation cases, passes the release gate of 4.5.3 on staging for both Claude Code and Codex, `usage_report` shows reads per skill version, and an agent that hits a known problem finds its issue with `issue_search` instead of filing a duplicate |
-| M8 Operations | Killing the metric pipeline raises the freshness alert, a restore from Proxmox Backup Server brings back a deleted infra machine, and an alumni member's machines stop on schedule |
+| M8 Operations | Killing the metric pipeline raises the freshness alert, a restore from Proxmox Backup Server brings back a deleted infra machine, and an alumni member's machines stop on schedule (built in 10.3; the archive step is deferred) |
 | M9 Import (production only) | Every guest chosen under section 10.7 runs on the new site under its owner, its names answer from outside the campus, every check of 10.7 that applies to it passes, and its source stays stopped on the old host for 14 days |
 | M10 Second node | `install.sh --join` adds a node, `node_drain` empties the first one with no tenant noticing (a machine with an ISO attached included), and machines land on both nodes; with real peers now, a VXLAN or BGP packet carrying a forged node address on the public interface and a frame with a guessed VNI never arrive (the cases of M1 and M5); a machine created on the new node from an image imported on the site's shared storage starts, and a site with more than one node and imports on `local` is refused (7.8: carrel never copies an image between nodes) |
 | M11 Apps | A clean agent given "Deploy this Next.js repo to my machine on every push" ends with the site answering on its domain; the next push serves the new commit; a push that fails its health check leaves the previous release serving; a workflow in another repository, or on another branch, is refused |
 
-M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about it can be run. It does not email the owner, because carrel has no sender; every reset writes an audit row with the actor, the machine and the key count. The owner notice is tracked in issue #821 and lands once carrel can send mail.
+M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about it can be run. carrel has no mail sender: every reset writes an audit row and the WARN record `machine_access_reset: tenant <n> machine <name> by <actor>, <k> keys added, ...`, which the alerting service turns into one alert per machine (issue #821).
 
 ## 12. Lessons carried from the old host
 
@@ -2251,27 +2366,32 @@ M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about 
 |---|---|
 | admission | the physical capacity check at create or start, separate from quota |
 | agent | the member's own AI client (Claude Code, Codex, any MCP client); not the site agent or `carrel-deployd` |
-| capability | something a site can do beyond the core, provided by a plugin, such as snapshots or freeze (section 8.5) |
+| capability | something a site can do beyond the core, because of what it has (a public address, a service host) or a plugin it runs (section 8.5) |
+| cluster | in conversation, a site: each site is 1 Proxmox cluster. The documents and the API say site |
 | control plane | the one carrel service that holds the database and serves MCP, CT 100 at B09 |
-| core | what every site runs, with no plugin (section 8.5) |
+| core | what every deployment shape needs to run a tenant's machines (section 8.5) |
+| data plane | the nodes of every site: they run the machines and carry their traffic. The control plane decides, the data plane applies |
 | `carrel-deployd` | the agent a member installs in a machine to receive app releases (section 7.9) |
 | exit node | the node with the public address; does SNAT and DNAT |
 | fetch network | the reserved network `N = 255`, used only by the image fetcher's namespace on each node |
 | grant | one allocation: a port, a domain (own or special), a peer rule, a snapshot |
 | lab site | a site run by the lab admins (section 8.4) |
+| module | an optional part of the control plane that a setting switches, such as NetBox sync (section 8.5) |
 | managed machine | a machine carrel can configure and check from outside: cloud-init keys and addresses, the SSH check |
 | plugin | a separate program next to the site agent that adds one capability (section 8.5) |
 | primary network | the tenant's routed `/24`, where every machine's `net0` sits |
 | private network | a layer 2 segment of one tenant, with no gateway and no filtering (section 6.8) |
-| private site | a site on hardware a member owns, used only by that member's tenants (section 8.4) |
+| private site | a site on hardware a member owns, used only by that member's personal tenant (section 8.4) |
 | reconciler | the loop that rebuilds derived state from the database |
 | serial `N` | a tenant's permanent number; addresses, VMIDs and ports derive from it |
-| site | one Proxmox cluster in one room; carrel's counterpart of an availability zone. Not "zone", which means a DNS zone or an EVPN zone |
+| site | one Proxmox cluster in one room; carrel's counterpart of an availability zone. In conversation "zone" and "cluster" also mean a site. The documents and the API say site, because zone names a DNS zone or an EVPN zone |
 | site agent | the program on each site that connects out to the control plane and applies its desired state (section 8.4); today the control plane reaches `node-agent` over SSH instead |
 | slug | a tenant's DNS-safe name, fixed at registration |
 | source | a Proxmox host that machines are imported from |
 | special domain, special port | a name or public port outside the tenant's own subtree or block, granted by an admin (section 6.10) |
 | tenant | a member or a project |
+| zone | a DNS zone carrel manages (section 6.10), or an EVPN zone (section 6.2). For a zone of machines, see site |
+| site purpose | what a site's hardware is for: servers, GPUs or DPUs. Only server sites exist today (section 8.4) |
 | unmanaged machine | a machine installed from an ISO: quota and metrics work, key injection and the SSH check do not |
 
 ## 15. B09 rollout record

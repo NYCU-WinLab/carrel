@@ -20,7 +20,7 @@ func TestGoldenSpecialDomains(t *testing.T) {
 	p, b, _ := originFixture(t)
 	dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": "0123456789abcdef0123456789abcdef", "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
 	p.Config.CloudflareAPI = dns.serve(t).URL
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	p.Config.ZoneDir = t.TempDir()
 	p.sshProbe = func(context.Context, D) bool { return true }
 	e := p.execution(context.Background())
@@ -34,6 +34,9 @@ func TestGoldenSpecialDomains(t *testing.T) {
 	}
 	rec := &recorder{fakeBackend: b, p: p}
 	p.Backend = rec
+	// The record of a grant moves once the gateway confirms its certificate;
+	// deliver the config inside the job so that point is not a race (#1136).
+	p.gateway.inline = true
 	rec.startGuests(t)
 	runQueue(p)
 	g := &goldenRun{t: t, p: p, app: NewApp(p, nil), rec: rec, tools: map[string]bool{}}

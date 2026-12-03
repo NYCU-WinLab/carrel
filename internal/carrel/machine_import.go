@@ -16,11 +16,18 @@ import (
 // an import would do. It reserves, allocates and changes nothing on either
 // side. The confirmed import is in machine_import_move.go.
 
-// importTargetStorage is the storage the guest lands on (PLAN 10.6).
-const (
-	importTargetStorage = "tank"
-	importTargetType    = "zfspool"
-)
+// importTargetStorage reads the storage the guest lands on (PLAN 10.6) from
+// the target node: its guest storage and the type of that storage, as the
+// node's inventory reports them.
+func (e *Execution) importTargetStorage(node nodeRef) (string, string) {
+	inventory := obj(e.Call(D{"op": "inventory"}, node.Target))
+	must(checkInventoryNode(inventory, node))
+	id, kind := str(inventory["storage_id"]), str(inventory["storage_type"])
+	if id == "" || kind == "" {
+		fail("backend_unavailable", "The import target node does not report its guest storage", D{"recovery": "retry_infrastructure", "node": node.Name})
+	}
+	return id, kind
+}
 
 var (
 	importDiskKey = regexp.MustCompile(`^(virtio|scsi|sata|ide)[0-9]+$|^(efidisk|tpmstate)0$|^rootfs$|^mp[0-9]+$`)
@@ -91,6 +98,7 @@ type importContext struct {
 	Delta                                  D
 	DiskGiB, CPU, Memory                   float64
 	Target                                 nodeRef
+	TargetStorage                          string
 }
 
 // MachineImport runs machine_import: dry_run plans, confirm moves the guest.
@@ -104,10 +112,14 @@ func (e *Execution) MachineImport(a, w D) D {
 		}
 	}
 	r, c := e.importPlan(a)
+	grants, shown := e.importGrants(a, c.Tenant)
+	if len(shown) > 0 {
+		obj(r["plan"])["grants"] = shown
+	}
 	if boolean(a["dry_run"]) {
 		return r
 	}
-	return e.importStart(a, c, r)
+	return e.importStart(a, w, c, r, grants)
 }
 
 // importPlace picks the node the guest lands on. Proxmox remote migration
@@ -117,11 +129,20 @@ func (e *Execution) MachineImport(a, w D) D {
 func (e *Execution) importPlace(cpu, memory, disk float64) (nodeRef, D) {
 	name := e.P.Config.ImportTargetNode
 	if name == "" {
-		return e.Place(cpu, memory, disk)
+		return e.Place(e.P.home(), cpu, memory, disk)
 	}
-	node, ok := e.nodeNamed(name)
-	if !ok {
-		fail("invalid", "import_target_node is not a configured node", D{"recovery": "contact_administrator"})
+	// The node name is unique across sites, so the site that owns it is the
+	// site the guest lands on; no site owns an unknown name.
+	var node nodeRef
+	found := false
+	for _, s := range e.P.Sites() {
+		if s.has(name) {
+			node, found = e.nodeNamed(name)
+			break
+		}
+	}
+	if !found {
+		fail("not_found", "import_target_node is not a configured node", D{"recovery": "contact_administrator"})
 	}
 	if e.drained(name) {
 		fail("conflict", "The import target node is drained", D{"recovery": "resolve_prerequisite", "node": name})
@@ -249,7 +270,10 @@ func (e *Execution) importPlan(a D) (D, importContext) {
 	target, admission := e.importPlace(cpu, memory, math.Ceil(diskGiB))
 
 	// Which way the disks move (PLAN 10.6, storage rules).
-	allZFS, hasCloudInit, offline := true, false, []string{}
+	targetStorage, targetType := e.importTargetStorage(target)
+	// A disk goes straight to the target only when source and target storage
+	// are both ZFS; every other pairing passes through the hop storage.
+	allZFS, hasCloudInit, offline := targetType == "zfspool", false, []string{}
 	for _, d := range disks {
 		hasCloudInit = hasCloudInit || d.CloudInit
 		// The cloud-init disk is dropped, so it does not decide the path.
@@ -272,7 +296,7 @@ func (e *Execution) importPlan(a D) (D, importContext) {
 		warnings = append(warnings, "The cloud-init disk is dropped before the move")
 	}
 	if !allZFS {
-		warnings = append(warnings, "Not every disk is on ZFS: offline volumes land on a directory storage on the target, then move to "+importTargetStorage)
+		warnings = append(warnings, "Source and target storage are not both ZFS: offline volumes land on a directory storage on the target, then move to "+targetStorage)
 	}
 	if len(offline) > 0 && path == "directory_hop" {
 		warnings = append(warnings, "Offline volumes ("+strings.Join(offline, ", ")+") need a directory storage on the target")
@@ -280,7 +304,7 @@ func (e *Execution) importPlan(a D) (D, importContext) {
 	if running {
 		warnings = append(warnings, "The guest is shut down first and moves offline; a container that does not shut down is stopped, a VM is not")
 	}
-	change("storage", "per disk", importTargetStorage+" ("+importTargetType+")")
+	change("storage", "per disk", targetStorage+" ("+targetType+")")
 	net := "net0"
 	netValue := str(config[net])
 	change("network", netValue, "tenant primary network with firewall=1, mtu=1, security group, ipfilter and rate")
@@ -309,13 +333,13 @@ func (e *Execution) importPlan(a D) (D, importContext) {
 		"dry_run": true,
 		"plan": D{
 			"source": name, "guest": D{"vmid": vmid, "name": config["name"], "hostname": config["hostname"], "kind": kind, "node": node, "state": str(guest["status"])},
-			"target": D{"vmid": 10000 + n*100 + slot, "ip": fmt.Sprintf("10.200.%d.%d", n, 10+slot), "node": target.Name, "storage": importTargetStorage, "storage_type": importTargetType, "admission": admission},
+			"target": D{"vmid": 10000 + n*100 + slot, "ip": fmt.Sprintf("10.200.%d.%d", n, 10+slot), "node": target.Name, "storage": targetStorage, "storage_type": targetType, "admission": admission},
 			"path":   path, "disks": volumes, "disk_gib": math.Ceil(diskGiB), "quota_delta": delta, "changes": changes, "warnings": warnings,
 		},
-		"quota_after":  e.Quota(t, delta),
+		"quota_after":  e.Quota(t, e.P.siteOfNode(target.Name).Name, delta),
 		"requirements": []any{},
 	}
 	return r, importContext{Tenant: t, Config: config, Plan: obj(r["plan"]), Source: name, SourceNode: node, API: api, Kind: kind, TokenID: tokenID,
-		URL: base, Fingerprint: str(rec["fingerprint"]), VMID: vmid, N: n, Slot: slot, Running: running, CloudInit: hasCloudInit, Hop: !allZFS,
+		URL: base, Fingerprint: str(rec["fingerprint"]), VMID: vmid, N: n, Slot: slot, Running: running, CloudInit: hasCloudInit, Hop: !allZFS, TargetStorage: targetStorage,
 		Disks: disks, Delta: delta, DiskGiB: math.Ceil(diskGiB), CPU: cpu, Memory: memory, Target: target}
 }

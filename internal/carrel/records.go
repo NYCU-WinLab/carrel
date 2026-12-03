@@ -23,15 +23,18 @@ type certificateRecord struct {
 	TenantN  int    `json:"tenant_n"`
 }
 
-// storageUsage is a tenant's snapshot storage, added across nodes.
+// storageUsage is a tenant's snapshot storage on one site, added across its nodes.
 type storageUsage struct {
 	Accounting            string  `json:"accounting"`
 	Available             bool    `json:"available"`
 	OperationID           string  `json:"operation_id,omitempty"`
 	RetainedSnapshotBytes int64   `json:"retained_snapshot_bytes"`
 	SampledAt             float64 `json:"sampled_at"`
-	TenantN               int     `json:"tenant_n"`
-	UniqueTotalBytes      int64   `json:"unique_total_bytes"`
+	// Site is the site the sample is of; a row without one is the home
+	// site's, as every row from before sites had names (#1048).
+	Site             string `json:"site,omitempty"`
+	TenantN          int    `json:"tenant_n"`
+	UniqueTotalBytes int64  `json:"unique_total_bytes"`
 }
 
 // guestReport is what the guest reporter last sent. A missing report reads
@@ -192,12 +195,15 @@ func (e *Execution) vips(n int) []vipRecord { return rowsOf[vipRecord](e.S, "vip
 // publishTarget resolves where a public port or domain points: a machine,
 // or a virtual address that one of its holders answers for (issue #146).
 // Exactly one of machine and vip is given.
-func (e *Execution) publishTarget(t, a D) (vmid int, ip string, vip vipRecord) {
+func (e *Execution) publishTarget(t, a D, private ...bool) (vmid int, ip string, vip vipRecord) {
 	if (a["machine"] == nil) == (a["vip"] == nil) {
 		fail("invalid", "Give exactly one of machine and vip", D{"recovery": "revise_request"})
 	}
 	if a["machine"] != nil {
 		m := e.Machine(t, a["machine"])
+		if len(private) == 0 || !private[0] {
+			e.refusePrivateEntry(m)
+		}
 		return integer(m["vmid"]), str(m["ip"]), vip
 	}
 	vip = e.VIP(t, a["vip"])

@@ -37,11 +37,19 @@ const maxAgentClaim = 1 << 20
 // Authentication reads the configuration only, before the hub is touched.
 func (p *Platform) AgentHandler() http.Handler {
 	mux := http.NewServeMux()
+	p.agentRoutes(mux, p.agentAllowed)
+	return mux
+}
+
+// agentRoutes adds the agent routes to mux, admitting a request when allowed
+// says so: lab nodes on the agent listener, stored private sites on the
+// pairing listener (#1092).
+func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, string) bool) {
 	mux.HandleFunc("POST /sites/v1/agent/claim", func(w http.ResponseWriter, r *http.Request) {
 		// The node is in the query, so the token is checked before the
 		// body is read.
 		node := r.URL.Query().Get("node")
-		if !p.agentAllowed(r, node) {
+		if !allowed(r, node) {
 			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
 			return
 		}
@@ -56,10 +64,13 @@ func (p *Platform) AgentHandler() http.Handler {
 			// Capabilities: what this agent can do beyond jobs, such as
 			// "stream" for consoles.
 			Capabilities []string `json:"capabilities"`
+			// SiteKey: a private site's WireGuard public key, for its
+			// peer on the lab exit node (#1108).
+			SiteKey string `json:"site_key"`
 			// Plugins: the plugins the agent found on the node (#660).
 			Plugins []PluginInfo `json:"plugins"`
 		}
-		if json.NewDecoder(io.LimitReader(r.Body, maxAgentClaim)).Decode(&in) != nil || in.Session == "" || in.Seq == 0 {
+		if json.NewDecoder(io.LimitReader(r.Body, maxAgentClaim)).Decode(&in) != nil || in.Session == "" || len(in.Session) > maxAgentSession || in.Seq == 0 {
 			jsonResponse(w, 400, D{"ok": false, "error": D{"code": "invalid", "message": "The body must be JSON with session and seq"}})
 			return
 		}
@@ -72,6 +83,15 @@ func (p *Platform) AgentHandler() http.Handler {
 			// A bad plugin report costs the node its plugins, never its jobs.
 			slog.Warn("agent plugin report refused", "node", node, "reason", msg)
 			in.Plugins = nil
+		}
+		// What an agent says of itself is shown in node_list: an agent on a
+		// private site is its owner's program, so it is bounded (#1097).
+		if len(in.Release) > maxAgentRelease || len(in.Capabilities) > maxAgentCapabilities || slices.ContainsFunc(in.Capabilities, func(c string) bool { return len(c) > maxAgentRelease }) {
+			http.Error(w, "agent report too large", http.StatusBadRequest)
+			return
+		}
+		if in.SiteKey != "" {
+			p.recordSiteKey(node, in.SiteKey)
 		}
 		capabilities := in.Capabilities
 		if in.Drain {
@@ -95,7 +115,7 @@ func (p *Platform) AgentHandler() http.Handler {
 	})
 	mux.HandleFunc("POST /sites/v1/agent/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		node := r.URL.Query().Get("node")
-		if !p.agentAllowed(r, node) {
+		if !allowed(r, node) {
 			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
 			return
 		}
@@ -109,11 +129,53 @@ func (p *Platform) AgentHandler() http.Handler {
 		taken := p.Hub.Complete(node, r.PathValue("id"), out, r.Header.Get("X-Carrel-Exit") != "0")
 		jsonResponse(w, 200, D{"ok": true, "taken": taken})
 	})
+	// A guest's report or key pull, relayed by a private site's agent: its
+	// guests sit behind the owner's NAT and cannot reach the control plane
+	// (#1099). The source is the guest address the agent saw; it must be a
+	// machine carrel placed on that node, and the token still proves the
+	// guest. A lab guest posts to the control plane itself.
+	mux.HandleFunc("POST /sites/v1/agent/guest/{kind}", func(w http.ResponseWriter, r *http.Request) {
+		node := r.URL.Query().Get("node")
+		if !allowed(r, node) {
+			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
+			return
+		}
+		kind := r.PathValue("kind")
+		var in struct {
+			Source string `json:"source"`
+			Body   D      `json:"body"`
+		}
+		if p.storedKind(node) != siteKindPrivate || (kind != "status" && kind != "keys") ||
+			json.NewDecoder(io.LimitReader(r.Body, maxGuestRelay)).Decode(&in) != nil || !p.guestOnNode(in.Source, node) {
+			jsonResponse(w, 403, D{"ok": false})
+			return
+		}
+		var out any
+		err := attempt(func() {
+			e := p.execution(r.Context())
+			if kind == "status" {
+				out = merge(e.GuestReport(in.Body, in.Source), D{"ok": true})
+			} else {
+				out = D{"ok": true, "keys": e.GuestKeys(in.Body, in.Source)}
+			}
+		})
+		if err != nil {
+			// As the guest routes: only a refused guest gets 403, which
+			// clears its keys; a server fault must not log members out.
+			status := 500
+			if kind == "status" || obj(failureResult(err)["error"])["code"] == "forbidden" {
+				status = 403
+			}
+			jsonResponse(w, status, D{"ok": false})
+			return
+		}
+		jsonResponse(w, 200, out)
+	})
 	// A console stream: the agent connects back with the id a claim gave it,
 	// and the connection then carries node-agent.py's stdin and stdout.
 	mux.HandleFunc("GET /sites/v1/agent/streams/{id}", func(w http.ResponseWriter, r *http.Request) {
 		node := r.URL.Query().Get("node")
-		if !p.agentAllowed(r, node) {
+		if !allowed(r, node) {
 			jsonResponse(w, 403, D{"ok": false, "error": D{"code": "forbidden", "message": "Invalid agent token"}})
 			return
 		}
@@ -159,7 +221,6 @@ func (p *Platform) AgentHandler() http.Handler {
 		}
 		to <- &bufferedConn{Conn: c, r: buffered.Reader}
 	})
-	return mux
 }
 
 // agentStreamUpgrade names the protocol of a console stream's connection:
@@ -197,7 +258,7 @@ func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 // sign-in (its token is refused), or the bearer token for the others.
 func (p *Platform) agentAllowed(r *http.Request, node string) bool {
 	from, err := netip.ParseAddr(remoteIP(r))
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		if n.Name != node || n.Transport != "agent" {
 			continue
 		}
@@ -221,7 +282,7 @@ func (p *Platform) agentAllowed(r *http.Request, node string) bool {
 
 // onAgent reports whether a node uses the agent transport.
 func (p *Platform) onAgent(name string) bool {
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		if n.Name == name {
 			return n.Transport == "agent"
 		}
@@ -231,23 +292,43 @@ func (p *Platform) onAgent(name string) bool {
 
 // UseAgents sends calls for nodes on the agent transport through the hub.
 // Only the serving process calls it, before Start: a one-shot run such as
-// -backup has no agent listener, so its calls stay on SSH (#606).
+// -backup has no agent listener, so its calls stay on SSH (#606). The routes
+// follow the sites as they are now, so a stored site activated or revoked
+// after start moves its nodes at once (#1133).
 func (p *Platform) UseAgents() {
-	p.Backend = agentBackend(p.Backend, p.Hub, p.Config.Nodes)
+	p.Backend = &RoutedBackend{SSH: p.Backend, Hub: p.Hub, Nodes: p.routedNodes, StoredKind: p.storedKind, OwnVMIDs: p.privateVMIDs}
 }
 
-// agentBackend wraps b so nodes on the agent transport go through the hub.
-func agentBackend(b Backend, hub *AgentHub, nodes []NodeConfig) Backend {
-	agents := map[string]string{}
-	for _, n := range nodes {
-		if n.Transport == "agent" {
-			agents[n.Target] = n.Name
+// storedKind is the kind of the stored site whose node target is, in any
+// state, or "". It reads every row, not only the ones storedSites keeps: a
+// revoked row left out because another site took one of its targets still
+// marks its other targets, so revocation is not undone by a clash. A
+// private site's node is known by the name its site id gives it. A config
+// node's target and a carrel-* or malformed target never count, so a stray
+// row cannot block a config node, the gateway, the jump host or the backup.
+func (p *Platform) storedKind(target string) string {
+	if p.Store == nil || target == "" {
+		return ""
+	}
+	for _, s := range p.configSites() {
+		for _, n := range s.Nodes {
+			if n.Target == target {
+				return ""
+			}
 		}
 	}
-	if len(agents) == 0 {
-		return b
+	for _, s := range p.Store.pairedSites() {
+		for _, n := range s.Nodes {
+			t := n
+			if s.Kind == siteKindPrivate {
+				t = NodeConfig{Name: n.Name, Target: pairedNodeName(s.ID, n.Name), Transport: "agent"}
+			}
+			if t.Target == target && labNodeTarget(t) {
+				return s.Kind
+			}
+		}
 	}
-	return &RoutedBackend{SSH: b, Hub: hub, Agents: agents}
+	return ""
 }
 
 // sweepAgents fails the jobs of agents that went silent, until ctx ends.
@@ -262,4 +343,33 @@ func (p *Platform) sweepAgents(ctx context.Context) {
 			p.Hub.Sweep(now)
 		}
 	}
+}
+
+// routedNodes are the nodes the backend can reach: every lab node, and the
+// nodes of active private sites (#1123). Lab-wide passes walk nodeConfigs,
+// which holds no private node; a call names a private node only when it is
+// scoped to that site, and the router bounds it (#1096).
+func (p *Platform) routedNodes() []NodeConfig {
+	out := p.nodeConfigs()
+	for _, s := range p.privateSites(siteActive) {
+		out = append(out, s.Nodes...)
+	}
+	return out
+}
+
+// maxGuestRelay bounds a relayed guest request, as the guest routes do.
+const maxGuestRelay = 64 << 10
+
+// guestOnNode reports whether source is the address of a machine carrel
+// placed on node.
+func (p *Platform) guestOnNode(source, node string) bool {
+	if source == "" {
+		return false
+	}
+	for _, m := range p.Store.Objects("machines") {
+		if str(m["node"]) == node && str(m["ip"]) == source {
+			return true
+		}
+	}
+	return false
 }

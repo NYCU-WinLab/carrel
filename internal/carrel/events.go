@@ -444,7 +444,7 @@ func (a *App) eventStream(origin string) http.HandlerFunc {
 		p := a.Platform
 		var t D
 		if err := attempt(func() { t = p.execution(r.Context()).Tenant(who, r.URL.Query().Get("tenant")) }); err != nil {
-			writeToolResult(w, failureResult(err))
+			writeToolResult(w, p.failureResult(err))
 			return
 		}
 		n := integer(t["n"])

@@ -76,7 +76,7 @@ func TestEightMachinesFitButTotalsAndPortsStillApply(t *testing.T) {
 		m["state"] = "stopped"
 		e.Put("machines", m["vmid"], 1, m)
 	}
-	if num(obj(e.Quota(tenant)["used"])["vcpu"]) != 8 {
+	if num(obj(e.Quota(tenant, "")["used"])["vcpu"]) != 8 {
 		t.Fatal("stopped reservations lost")
 	}
 	for _, port := range []int{8000, 8001} {

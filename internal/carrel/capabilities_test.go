@@ -49,3 +49,30 @@ func TestSiteFeaturesGateTools(t *testing.T) {
 		}
 	}
 }
+
+// A config with two sites lists both in catalog_get, each with its own
+// feature result, and a refusal names the sites that have the feature.
+func TestCatalogListsEachSite(t *testing.T) {
+	p, _, _ := originFixture(t)
+	node := func(name string) NodeConfig { return NodeConfig{Name: name, Target: name} }
+	p.Config.Sites = []SiteConfig{
+		{Name: "alpha", Nodes: []NodeConfig{node("a1"), node("a2")}, Fetch: true, PublicAddress: "192.0.2.10"},
+		{Name: "beta", Nodes: []NodeConfig{node("b1"), node("b2")}, Fetch: true, NoGateway: true, PublicAddress: "192.0.2.20"},
+	}
+	e := p.execution(context.Background())
+	catalog, _ := e.Dispatch("catalog_get", D{}, person("alice", false))
+	sites := dicts(catalog["sites"])
+	if len(sites) != 2 || sites[0]["name"] != "alpha" || sites[1]["name"] != "beta" {
+		t.Fatal(encoded(sites))
+	}
+	alpha, beta := obj(obj(sites[0]["features"])["domains"]), obj(obj(sites[1]["features"])["domains"])
+	if alpha["available"] != true || beta["available"] != false || !strings.Contains(str(beta["reason"]), "no_gateway") {
+		t.Fatalf("alpha %v beta %v", alpha, beta)
+	}
+	if obj(obj(sites[1]["features"])["image_import"])["available"] != true {
+		t.Fatal(encoded(sites[1]))
+	}
+	if p.home().Name != "alpha" {
+		t.Fatal(p.home().Name)
+	}
+}

@@ -35,7 +35,7 @@ const pluginObjectRows = "plugin_objects"
 const pluginQuotaRows = "plugin_quota"
 
 var (
-	pluginHolds   = []string{"freeze", "migrate", "backfill", "delete"}
+	pluginHolds   = []string{"freeze", "migrate", "backfill", "delete", "resize"}
 	pluginEffects = []string{"create", "delete", "use", "list"}
 	// pluginPer are the machine facts a charge may be counted per.
 	pluginPer = []string{"", "cpu", "memory_mb", "disk_gb"}
@@ -80,6 +80,9 @@ type pluginObject struct {
 	// Machine is a frozen machine's row, kept by the core (freeze_records.go):
 	// never shown, sent to the freeze plugin and made a machine again on a thaw.
 	Machine D `json:"machine,omitempty"`
+	// Site is the site of the machine the record was made for (#1037). A
+	// record from before it has none and reads as the first site.
+	Site string `json:"site,omitempty"`
 }
 
 // goneRecords are the records of tenant n that stand for a machine that has
@@ -215,9 +218,6 @@ func pluginObjectProblem(pl PluginInfo, op PluginOperation) string {
 			return `an operation that asks to confirm must name its object and require a string "confirm"`
 		}
 	}
-	if op.Rewinds && !k.Disk {
-		return fmt.Sprintf("an operation that rewinds to a %s needs a kind with disk", k.Name)
-	}
 	if op.ObjectEffect == "list" {
 		if !op.ReadOnly || op.ObjectParam != "" || op.Rewinds || op.Stopped {
 			return "a list of objects is read_only and names no object_param"
@@ -319,7 +319,7 @@ func (e *Execution) pluginDims() map[string]PluginQuota {
 		out[str(r["name"])] = PluginQuota{Name: str(r["name"]), DefaultLimit: num(r["default_limit"]), Unit: str(r["unit"]), Measured: boolean(r["measured"])}
 	}
 	now := time.Now()
-	for _, n := range e.P.Config.Nodes {
+	for _, n := range e.P.nodeConfigs() {
 		for _, pl := range e.P.Hub.Plugins(n.Name, now) {
 			if !pl.Supported {
 				continue
@@ -351,6 +351,23 @@ func pluginObjectID(plugin, kind string, vmid any, name string) string {
 	return fmt.Sprintf("%s/%s/%d/%s", plugin, kind, integer(vmid), name)
 }
 
+// recordSite is the site a record is held on: a record from before sites
+// has none and reads as the first site.
+func (p *Platform) recordSite(name string) string {
+	return or(name, p.home().Name)
+}
+
+// refuseVMIDOnAnotherSite keeps a VMID on one site (#1037): a record with
+// the VMID already held by a record of another site refuses the new one. The
+// rule is checked when the record is reserved, not by an index.
+func (e *Execution) refuseVMIDOnAnotherSite(id string, vmid int, site string) {
+	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
+		if o.VMID == vmid && o.ID != id && e.P.recordSite(o.Site) != site {
+			fail("conflict", fmt.Sprintf("VMID %d is held on site %s", vmid, e.P.recordSite(o.Site)), D{"recovery": "contact_administrator"})
+		}
+	}
+}
+
 // planPluginObject checks an object operation against the record, the quota
 // and the node, and changes nothing. It returns the record's id, the record
 // if there is one, and what a create charges the record.
@@ -380,8 +397,9 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			}
 			fail("conflict", titled(op.ObjectKind)+" exists", D{"recovery": "revise_request", "state": row.State})
 		}
+		e.refuseVMIDOnAnotherSite(id, integer(m["vmid"]), e.P.siteOf(m).Name)
 		charge := pluginCharge(k, m)
-		q := e.Quota(t, e.pluginDelta(integer(t["n"]), charge))
+		q := e.Quota(t, e.P.siteOf(m).Name, e.pluginDelta(integer(t["n"]), charge))
 		// A measured dimension holds nothing new yet, so there is no size to
 		// check: a tenant already over its limit gets no more.
 		measured, _ := e.measuredNow(integer(t["n"]))
@@ -392,7 +410,7 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			}
 		}
 		if k.Disk {
-			e.Admission(e.P.nodeOf(m), 0, 0, num(m["disk_gb"]), nil, true)
+			e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, num(m["disk_gb"]), nil, true)
 		}
 		return id, nil, charge
 	case "delete":
@@ -407,7 +425,9 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			fail("conflict", fmt.Sprintf("The %s %s is %s", op.ObjectKind, name, row.State), D{"recovery": "resolve_prerequisite"})
 		}
 		// A record with no configuration cannot show the machine unchanged.
-		if op.Rewinds && (row.Configuration == nil || !equal(row.Configuration, diskConfiguration(m))) {
+		// A kind without disk keeps no configuration: its plugin compares
+		// the machine with what it rewinds to.
+		if op.Rewinds && k.Disk && (row.Configuration == nil || !equal(row.Configuration, diskConfiguration(m))) {
 			fail("conflict", fmt.Sprintf("Resources or NICs changed since this %s; administrator review required", op.ObjectKind))
 		}
 	}
@@ -431,7 +451,7 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 	if plug["quota_before"] == nil {
 		// The quota before the first run changed anything: the result's
 		// delta is counted from it, as a core action's is.
-		plug["quota_before"] = e.Quota(t)
+		plug["quota_before"] = e.Quota(t, "")
 	}
 	switch {
 	case op.ObjectEffect == "create" && row == nil:
@@ -439,7 +459,7 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 			e.S.SitePut(pluginQuotaRows, q.Name, D{"name": q.Name, "default_limit": q.DefaultLimit, "unit": q.Unit, "measured": q.Measured, "plugin": pl.Name})
 		}
 		rec := pluginObject{ID: id, Plugin: pl.Name, Kind: op.ObjectKind, Name: str(a[op.ObjectParam]), VMID: integer(m["vmid"]),
-			State: "creating", Holds: k.Holds, Gone: k.Gone, Run: str(plug["key"]), Spec: PluginOperationSpec(pl, op)}
+			State: "creating", Holds: k.Holds, Gone: k.Gone, Run: str(plug["key"]), Spec: PluginOperationSpec(pl, op), Site: e.P.siteOf(m).Name}
 		if k.Gone {
 			// Only a gone record names its tenant: the gateway reads it
 			// without the row's tenant key. Other records stay as they were.
@@ -585,21 +605,40 @@ func (e *Execution) refusePluginHeld(n int, vmid any, action, verb string) {
 		fail("conflict", "Delete the machine's "+noun+" first; a frozen machine cannot keep them", details)
 	case "migrate":
 		fail("conflict", "Delete the machine's "+plural+" before moving it", details)
+	case "resize":
+		// A charge per disk_gb was set at the disk's size: a larger disk
+		// would outgrow it (#572).
+		fail("conflict", "Delete the machine's "+plural+" before growing its disk; they are charged by its size", details)
 	}
 	fail("conflict", fmt.Sprintf("Delete the machine's %s %s first; %s cannot keep it", held[0]["kind"], held[0]["name"], verb), details)
 }
 
-// pluginUsage adds what a tenant's plugin objects charge to used.
-func (e *Execution) pluginUsage(n int, used D) {
+// pluginUsage adds what a tenant's plugin objects charge to used. For a site,
+// the per-site dimensions take only the objects on that site.
+func (e *Execution) pluginUsage(n int, site string, used D) {
 	for name := range e.pluginDims() {
 		if used[name] == nil {
 			used[name] = 0
 		}
 	}
 	measured, held := e.measuredNow(n)
+	if site != "" {
+		measured, held = map[string]bool{}, 0
+		if h, ok := e.heldSample(n, site); ok {
+			held = h
+			for name, q := range e.pluginDims() {
+				if q.Measured {
+					measured[name] = true
+				}
+			}
+		}
+	}
 	holders := map[string]bool{}
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows, n) {
 		for d, v := range o.Charge {
+			if site != "" && SiteQuotaDimensions[d] && recordSite(o, e.P.home().Name) != site {
+				continue
+			}
 			if measured[d] {
 				holders[d] = true
 				continue
@@ -612,10 +651,10 @@ func (e *Execution) pluginUsage(n int, used D) {
 	}
 }
 
-// heldSample is what a fresh storage sample says the tenant's disk objects
-// hold, in GiB, and whether there is one.
-func (e *Execution) heldSample(n int) (float64, bool) {
-	u, ok := rowOf[storageUsage](e.S, "storage_usage", fmt.Sprint(n))
+// heldSample is what a fresh storage sample of one site says the tenant's
+// disk objects hold there, in GiB, and whether there is one.
+func (e *Execution) heldSample(n int, site string) (float64, bool) {
+	u, ok := rowOf[storageUsage](e.S, "storage_usage", e.P.storageKey(n, site))
 	// RefreshStorage dates a sample by this clock. One dated ahead of it was
 	// not: it would stay fresh for as long as it is ahead.
 	age := now() - u.SampledAt
@@ -625,11 +664,29 @@ func (e *Execution) heldSample(n int) (float64, bool) {
 	return math.Round(float64(u.RetainedSnapshotBytes)/GiB*100) / 100, true
 }
 
+// heldTotal adds the fresh samples of every site the tenant has one on: the
+// tenant-wide quota reads it until it is per site (#1039). Without a sample,
+// or with a stale one on any site, there is none.
+func (e *Execution) heldTotal(n int) (float64, bool) {
+	total, found := 0.0, false
+	for _, s := range e.P.Sites() {
+		if _, ok := rowOf[storageUsage](e.S, "storage_usage", e.P.storageKey(n, s.Name)); !ok {
+			continue
+		}
+		held, fresh := e.heldSample(n, s.Name)
+		if !fresh {
+			return 0, false
+		}
+		total, found = total+held, true
+	}
+	return math.Round(total*100) / 100, found
+}
+
 // measuredNow are the plugin dimensions a fresh sample counts for tenant n,
 // and what it says is held; none without one.
 func (e *Execution) measuredNow(n int) (map[string]bool, float64) {
 	out := map[string]bool{}
-	held, ok := e.heldSample(n)
+	held, ok := e.heldTotal(n)
 	if !ok {
 		return out, 0
 	}
@@ -711,7 +768,7 @@ func (e *Execution) objectStorage(t D, dims []string) D {
 	if len(measured) == 0 {
 		return nil
 	}
-	_, fresh := e.heldSample(integer(t["n"]))
+	_, fresh := e.heldTotal(integer(t["n"]))
 	out := e.storageView(t)
 	for _, d := range measured {
 		out[d+"_counts"] = map[bool]string{true: "held", false: "declared"}[fresh]
@@ -739,13 +796,47 @@ func (e *Execution) pluginObjectsFreed(n int, m D, delta D) {
 	}
 }
 
+// quotaSites names the site in a quota_get answer (PLAN 8.4). One site keeps
+// the flat shape plus "site". With several, "quota" stays the tenant totals
+// and "sites" holds, per site, the per-site dimensions with used, limit and
+// remaining.
+func (e *Execution) quotaSites(t D, out D) D {
+	sites := e.P.Sites()
+	if len(sites) == 1 {
+		out["site"] = sites[0].Name
+		return out
+	}
+	per := D{}
+	for _, s := range sites {
+		q := e.Quota(t, s.Name)
+		keep := func(m D) D {
+			r := D{}
+			for k, v := range m {
+				if SiteQuotaDimensions[k] {
+					r[k] = v
+				}
+			}
+			return r
+		}
+		over := []string{}
+		for _, k := range arr(q["over_limit"]) {
+			if SiteQuotaDimensions[str(k)] {
+				over = append(over, str(k))
+			}
+		}
+		per[s.Name] = D{"used": keep(obj(q["used"])), "limit": keep(obj(q["limit"])), "remaining": keep(obj(q["remaining"])), "over_limit": over}
+	}
+	out["sites"] = per
+	return out
+}
+
 // quotaStorage adds to a quota_get answer the storage view of each object
 // kind charged to a measured dimension: the kinds a node reports now, those
 // a node reported before, and the kinds the tenant holds records of. A key the core answers already stays.
 func (e *Execution) quotaStorage(t D, out D) D {
 	kinds := map[string][]string{}
 	now := time.Now()
-	for _, nd := range e.P.Config.Nodes {
+	for _, nd := range e.P.nodeConfigs() {
 		for _, pl := range e.P.Hub.Plugins(nd.Name, now) {
 			if !pl.Supported {
 				continue

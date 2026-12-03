@@ -388,7 +388,7 @@ func TestABadPluginOperationIsLeftOutWithAReason(t *testing.T) {
 		{Name: "loose", Member: true, Params: json.RawMessage(`{"type":"object","properties":{"vmid":{"type":"integer"}}}`)},
 		{Name: "inspect", ReadOnly: true, Params: json.RawMessage(`{"type":"object"}`)},
 	}}})
-	cat := p.pluginCatalog()
+	cat := p.pluginCatalog(p.home())
 	left := obj(cat["left_out"])
 	for name, want := range map[string]string{"port_open": "core tool", "port_steal": `"tenant"`, "port_peek": "may not refer to file", "port_loose": `require a top-level "machine"`} {
 		if !strings.Contains(str(left[name]), want) {
@@ -707,7 +707,7 @@ func TestAPluginToolNamesItsToolsetAndHints(t *testing.T) {
 			t.Fatal("an unknown toolset is listed")
 		}
 	}
-	if left := fmt.Sprint(p.pluginCatalog()); !strings.Contains(left, "toolset no-such-set") {
+	if left := fmt.Sprint(p.pluginCatalog(p.home())); !strings.Contains(left, "toolset no-such-set") {
 		t.Fatalf("left out: %s", left)
 	}
 }

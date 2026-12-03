@@ -112,6 +112,11 @@ func (e *Execution) platformTargets(action string) ([]platformTarget, []D) {
 	candidates := []platformTarget{}
 	for _, n := range sortedKeys(slugs) {
 		for _, m := range e.S.Objects("machines", n) {
+			// Powering the platform down or up is the lab's: a private
+			// site's host is its owner's (#1098).
+			if e.P.siteOf(m).Kind == siteKindPrivate {
+				continue
+			}
 			if action == "start" && !restore[platformKey(D{"vmid": m["vmid"], "identity": machineIdentity(m)})] {
 				continue
 			}

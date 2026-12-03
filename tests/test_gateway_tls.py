@@ -83,3 +83,57 @@ def test_the_forced_command_answers_sync_and_status_only(tmp_path, monkeypatch, 
     for bad in ({"hosts": "", "caddy": ""}, {"op": "reload"}, {"op": "status", "path": "/etc/shadow"}, []):
         with pytest.raises((ValueError, AttributeError)):
             call(bad)
+
+
+def resolver(module, tmp_path, monkeypatch, caddy_installed):
+    """CT 101 with its files under tmp_path and its commands recorded."""
+    commands = []
+    monkeypatch.setattr(module, "run", lambda *args: commands.append(args))
+    monkeypatch.setattr(module, "STATE", tmp_path / "state")
+    monkeypatch.setattr(module, "HOSTS", tmp_path / "hosts")
+    monkeypatch.setattr(module, "CADDY", tmp_path / "Caddyfile")
+    monkeypatch.setattr(module, "CERTS", tmp_path / "certs")
+    monkeypatch.setattr(module, "CADDY_BIN", tmp_path / "caddy")
+    if caddy_installed:
+        (tmp_path / "caddy").write_text("")
+    return commands
+
+
+def test_a_container_with_no_caddy_takes_the_hosts_alone(tmp_path, monkeypatch):
+    # Issue #991: the resolver of a site with no gateway.
+    module = load("gateway-sync.py")
+    commands = resolver(module, tmp_path, monkeypatch, caddy_installed=False)
+    assert module.apply({"hosts": "10.200.1.10 web.alice.internal\n"}) == {"changed": ["hosts"]}
+    assert (tmp_path / "hosts").read_text() == "10.200.1.10 web.alice.internal\n"
+    assert commands == [("systemctl", "restart", "carrel-dns")]
+    assert not (tmp_path / "Caddyfile").exists() and not (tmp_path / "certs").exists()
+    # The same hosts again start the resolver and touch nothing else.
+    commands.clear()
+    assert module.apply({"hosts": "10.200.1.10 web.alice.internal\n"}) == {"changed": []}
+    assert commands == [("systemctl", "start", "carrel-dns")]
+    assert module.status() == {
+        "hosts": (tmp_path / "state/hosts.sha256").read_text(),
+        "caddy": None,
+        "certificates": {},
+    }
+    # Routes or certificates are for a gateway this container is not.
+    for request in (
+        {"hosts": "", "caddy": ""},
+        {"hosts": "", "caddy": "", "certificates": {}},
+        {"hosts": 1},
+        {},
+    ):
+        with pytest.raises(ValueError):
+            module.apply(request)
+    assert commands == [("systemctl", "start", "carrel-dns")]
+
+
+def test_a_gateway_refuses_the_hosts_alone(tmp_path, monkeypatch):
+    # The shape is this container's fact: the caller cannot switch Caddy off.
+    module = load("gateway-sync.py")
+    commands = resolver(module, tmp_path, monkeypatch, caddy_installed=True)
+    with pytest.raises(ValueError):
+        module.apply({"hosts": ""})
+    assert commands == [] and not (tmp_path / "hosts").exists()
+    assert module.apply({"hosts": "", "caddy": "{\n}\n"}) == {"changed": ["hosts", "caddy"]}
+    assert (str(tmp_path / "caddy"), "validate", "--adapter", "caddyfile") == commands[1][:4]

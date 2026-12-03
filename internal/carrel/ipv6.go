@@ -69,10 +69,10 @@ func v6Machine(prefix netip.Prefix, n int, ip string) (netip.Addr, netip.Addr, b
 
 // machineIPv6 is what machine_get shows for an opted-in machine, or nil.
 func (e *Execution) machineIPv6(m D) D {
-	if m["ipv6"] != true || e.P.Config.IPv6Prefix == "" {
+	if m["ipv6"] != true || e.P.home().IPv6Prefix == "" {
 		return nil
 	}
-	prefix, err := ipv6Prefix(e.P.Config.IPv6Prefix)
+	prefix, err := ipv6Prefix(e.P.home().IPv6Prefix)
 	if err != nil {
 		return nil
 	}
@@ -106,7 +106,7 @@ func (e *Execution) recordIPv6(node any) {
 // ipv6Status is the tunnel as the site status shows it, or nil when the
 // site has no IPv6 or nothing has been reported.
 func (e *Execution) ipv6Status() D {
-	if e.P.Config.IPv6Prefix == "" {
+	if e.P.home().IPv6Prefix == "" {
 		return nil
 	}
 	return e.S.SiteGet("ipv6", "tunnel")

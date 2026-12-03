@@ -55,6 +55,28 @@ func checkedPair(bundle D, host string) D {
 	return D{"fullchain": crt, "privkey": key}
 }
 
+// pairExpired reports whether the leaf of a PEM chain has expired. A chain it
+// cannot read is not called expired here; checkedPair refuses it.
+func pairExpired(crt string) bool {
+	block, _ := pem.Decode([]byte(crt))
+	if block == nil {
+		return false
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	return err == nil && time.Now().After(leaf.NotAfter)
+}
+
+// skipExpired reports whether the site of a bundle is left out because its
+// certificate has expired, and logs the name on every build, so one expired
+// pair does not stop the configuration of the others.
+func skipExpired(bundle D, name string) bool {
+	if !pairExpired(str(bundle["fullchain"])) {
+		return false
+	}
+	slog.Error("gateway_certificate_expired", "event", "gateway_certificate_expired", "name", name)
+	return true
+}
+
 // route is one name the gateway serves and where its requests go.
 type route struct {
 	domain  D
@@ -124,11 +146,19 @@ type gatewaySync struct {
 	caddy string
 	pairs D
 	held  map[string]any
+	// resolverOnly is the sync of a site with no gateway: the hosts alone.
+	resolverOnly bool
 }
 
 // BuildGatewaySync reads the store and renders the gateway's configuration for
 // the desired state. It does not send anything.
 func (e *Execution) BuildGatewaySync(state D) gatewaySync {
+	if e.P.home().NoGateway {
+		// The resolver's names need no route and no certificate, so
+		// nothing a tenant holds can make this build fail.
+		_, hosts := machineHosts(state, tenantSlugs(state))
+		return gatewaySync{hosts: hosts, held: map[string]any{}, resolverOnly: true}
+	}
 	var origin D
 	if crt, key, ok := e.originFiles(); ok {
 		origin = originPair(crt, key)
@@ -168,6 +198,11 @@ func (e *Execution) BuildGatewaySync(state D) gatewaySync {
 // sendGatewaySync sends a built sync to the gateway and returns the
 // fingerprints of the pairs it now holds. It does not read the store.
 func (e *Execution) sendGatewaySync(g gatewaySync) map[string]any {
+	if g.resolverOnly {
+		// CT 101 takes this shape only where no Caddy is installed.
+		e.Call(D{"op": "sync", "hosts": g.hosts}, "carrel-gateway")
+		return g.held
+	}
 	e.Call(D{"op": "sync", "hosts": g.hosts, "caddy": g.caddy, "certificates": g.pairs}, "carrel-gateway")
 	return g.held
 }

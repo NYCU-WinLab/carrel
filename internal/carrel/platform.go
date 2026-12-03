@@ -20,7 +20,7 @@ import (
 //go:embed contract.json
 var contractJSON string
 var Contract = decode(contractJSON)
-var Units = D{"cpu": "vCPU", "vcpu": "vCPU", "memory_mb": "MiB", "swap_mb": "MiB", "disk_gb": "GiB", "snapshot_gb": "GiB", "frozen_gb": "GiB"}
+var Units = D{"cpu": "vCPU", "vcpu": "vCPU", "memory_mb": "MiB", "swap_mb": "MiB", "disk_gb": "GiB", "snapshot_gb": "GiB", "frozen_gb": "GiB", "backups_gb": "GiB"}
 var reservedLabels = []string{"carrel", "www", "auth", "mail", "admin", "api", "mcp", "status", "internal"}
 
 func named(group, name string) bool { return contains(Contract[group], name) }
@@ -47,6 +47,15 @@ func validateKeys(keys any) {
 }
 
 type Platform struct {
+	// privateSitesHeld is set while a restored control plane waits for an
+	// admin to reapply revocations made after its archive (#1237).
+	privateSitesHeld atomic.Bool
+	// refusedSites are the stored site ids already logged as refused
+	// (storedSites), so a bad row is logged once, not on every lookup.
+	refusedSites sync.Map
+	// privateSending holds the private sites a reconcile send is still
+	// running for (site_reconcile.go).
+	privateSending sync.Map
 	// lastAlumni is when the maintenance pass last asked Keycloak about
 	// tenants (alumni.go). The writer lock guards it.
 	lastAlumni time.Time
@@ -70,6 +79,9 @@ type Platform struct {
 	backfillMu   sync.Mutex
 	snapshotting sync.Mutex
 	originRetry  backoff
+	// originWarned is when the placed origin pair was last reported
+	// missing or expiring on a site with no DNS provider (#994).
+	originWarned time.Time
 	certificates sync.Mutex
 	registration sync.Mutex
 	delivered    atomic.Value
@@ -81,7 +93,14 @@ type Platform struct {
 	desired sync.Map
 	// agentRoots is the lab root agents' client certificates chain to (#601).
 	agentRoots agentRoots
-	delegated  sync.Mutex
+	// pairingID is the pairing listener's certificate and pin (#1092).
+	pairingID pairingIdentity
+	pairingOn atomic.Bool
+	// privCA is the private site CA (#1153).
+	privCA privateCA
+	// dbCA is the database CA (#644).
+	dbCA      privateCA
+	delegated sync.Mutex
 	// delegatedAsks bounds the work Caddy's on-demand asks cause.
 	delegatedAsks askLimiter
 	// proxyProbe replaces the check through Cloudflare in tests.
@@ -173,13 +192,32 @@ func NewPlatform(s *Store, b Backend, c Config) *Platform {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Platform{Store: s, Backend: b, Config: c, HTTP: &http.Client{Timeout: 20 * time.Second}, ctx: ctx, cancel: cancel, reports: map[int]chan struct{}{}, backfilling: map[int]bool{}, netboxKick: make(chan struct{}, 1), maintainKick: make(chan struct{}, 1), domainKick: make(chan struct{}, 1)}
 	// One site per process: the zone and the public name are fixed at start.
-	specialZone = or(c.Domain, defaultDomain)
+	// LoadConfig requires domain; a config built in code without one keeps
+	// the zone already set.
+	if c.Domain != "" {
+		specialZone = c.Domain
+	}
 	publicHost = or(c.PublicHost, "carrel."+specialZone)
 	p.Operations = NewOperations(p)
 	p.Hub = NewAgentHub()
+	// The origin's address record waits for the gateway to hold its pair,
+	// so a pair the gateway takes for the first time starts the next
+	// maintenance pass, which writes the record (#1253).
+	var sentOrigin any
+	var sentOriginMu sync.Mutex
 	p.gateway = newGatewaySender(func(g gatewaySync) error {
 		if problem := attempt(func() { p.execution(p.ctx).sendGatewaySync(g) }); problem != nil {
 			return errors.New(describe(problem))
+		}
+		sentOriginMu.Lock()
+		origin := g.held["_origin"]
+		first := origin != nil && origin != sentOrigin
+		if first {
+			sentOrigin = origin
+		}
+		sentOriginMu.Unlock()
+		if first {
+			p.kickMaintenance()
 		}
 		return nil
 	}, &p.delivered)
@@ -215,7 +253,7 @@ func (e *Execution) Put(kind string, id any, n int, value any) {
 // Call asks a node adapter. Machine requests go to the machine's node; other
 // requests without a target go to the first node.
 func (e *Execution) Call(r D, target ...string) any {
-	to := e.P.Nodes()[0].Target
+	to := e.P.home().first().Target
 	if len(target) > 0 {
 		to = target[0]
 	} else if m, ok := r["machine"].(map[string]any); ok {
@@ -326,6 +364,17 @@ func (e *Execution) Register(w D, name string, overview bool) []D {
 	}
 	return problems
 }
+
+// holdsTenant reports whether identity w reaches tenant n now, and n is active.
+func holdsTenant(s *Store, w D, n int) bool {
+	for _, subject := range subjects(w) {
+		if t := s.Tenant(subject[0]); t != nil && integer(t["n"]) == n {
+			return t["status"] == "active"
+		}
+	}
+	return false
+}
+
 func (e *Execution) Tenant(w D, name string) D {
 	for _, s := range subjects(w) {
 		t := e.S.Tenant(s[0])
@@ -352,14 +401,23 @@ func (e *Execution) RequireActive(n int) {
 		fail("forbidden", "Tenant is suspended or suspension is pending")
 	}
 }
-func (e *Execution) Usage(t D) D {
+
+// Usage is what tenant t holds. The per-site dimensions (SiteQuotaDimensions)
+// count only what is on site; the per-tenant ones count every site. The empty
+// site is the tenant totals.
+func (e *Execution) Usage(t D, site string) D {
 	n := integer(t["n"])
 	used := D{}
 	for k := range DefaultQuota {
 		used[k] = 0
 	}
+	here := func(name string) bool { return site == "" || name == site }
 	for _, m := range e.S.Objects("machines", n) {
+		on := here(e.P.siteOf(m).Name)
 		for k, v := range (D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": m["disk_gb"], "machines": 1, "ips": 1}) {
+			if SiteQuotaDimensions[k] && !on {
+				continue
+			}
 			used[k] = num(used[k]) + num(v)
 		}
 	}
@@ -368,28 +426,45 @@ func (e *Execution) Usage(t D) D {
 	}
 	// A frozen machine keeps its address and charges its disk to its own quota.
 	for _, f := range frozenRows(e.S, n) {
+		// The tenant totals never resolve the site: a frozen row may name a
+		// site the configuration no longer lists, and frozenSite refuses it.
+		on := site == "" || e.P.frozenSite(f).Name == site
 		used["ips"] = num(used["ips"]) + 1
-		used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])
+		if on {
+			used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])
+		}
 		// A thaw that was begun holds its compute until the live row is
 		// committed or the frozen row is deleted.
 		if boolean(f["thaw_reserved"]) {
 			for k, v := range (D{"vcpu": f["cpu"], "memory_mb": f["memory_mb"], "disk_gb": f["disk_gb"], "machines": 1}) {
+				if SiteQuotaDimensions[k] && !on {
+					continue
+				}
 				used[k] = num(used[k]) + num(v)
 			}
 		}
 	}
 	// A freeze in flight holds the disk its frozen machine will take.
-	used["frozen_gb"] = num(used["frozen_gb"]) + e.reservedDisks(str(e.Op["id"]), n)
+	used["frozen_gb"] = num(used["frozen_gb"]) + e.reservedDisksAt(str(e.Op["id"]), site, n)
 	// A gone machine keeps its address; its record charges the rest.
 	used["ips"] = num(used["ips"]) + float64(len(e.goneRecords(n)))
 	used["services"] = len(e.S.Objects("services", n))
 	used["service_gb"] = math.Round(e.serviceBytes(n)/GiB*100) / 100
-	e.pluginUsage(n, used)
+	e.pluginUsage(n, site, used)
 	return used
 }
-func (e *Execution) Quota(t D, delta ...D) D {
-	used := without(e.Usage(t), "images_gb")
-	limit := without(obj(t["quota"]), "images_gb")
+
+// Quota is the tenant's quota as it stands, plus delta. site is the site of
+// the machine being admitted: per-site usage is held to that site's limits
+// (siteLimits) and per-tenant usage to the tenant's. The empty site reads
+// and checks the tenant totals.
+func (e *Execution) Quota(t D, site string, delta ...D) D {
+	used := without(e.Usage(t, site), "images_gb")
+	limit := obj(t["quota"])
+	if site != "" {
+		limit = e.siteLimits(t, site)
+	}
+	limit = without(limit, "images_gb")
 	units := clone(Units)
 	e.pluginLimits(limit, units)
 	d := D{}
@@ -426,10 +501,27 @@ func (e *Execution) Quota(t D, delta ...D) D {
 // sampled every 300 seconds and after each snapshot operation.
 const snapshotSampleMaxAge = 900
 
-// storageView is the tenant's last storage sample as a member sees it.
+// storageView is the tenant's last storage sample as a member sees it: the
+// sites' samples added, the oldest date.
 func (e *Execution) storageView(t D) D {
-	if u, ok := rowOf[storageUsage](e.S, "storage_usage", str(t["n"])); ok {
-		return D{"accounting": u.Accounting, "available": u.Available, "retained_snapshot_bytes": u.RetainedSnapshotBytes, "sampled_at": u.SampledAt, "unique_total_bytes": u.UniqueTotalBytes}
+	var sum storageUsage
+	found := false
+	for _, s := range e.P.Sites() {
+		u, ok := rowOf[storageUsage](e.S, "storage_usage", e.P.storageKey(integer(t["n"]), s.Name))
+		if !ok {
+			continue
+		}
+		if !found {
+			sum, found = u, true
+			continue
+		}
+		sum.Available = sum.Available && u.Available
+		sum.RetainedSnapshotBytes += u.RetainedSnapshotBytes
+		sum.UniqueTotalBytes += u.UniqueTotalBytes
+		sum.SampledAt = math.Min(sum.SampledAt, u.SampledAt)
+	}
+	if found {
+		return D{"accounting": sum.Accounting, "available": sum.Available, "retained_snapshot_bytes": sum.RetainedSnapshotBytes, "sampled_at": sum.SampledAt, "unique_total_bytes": sum.UniqueTotalBytes}
 	}
 	return D{"available": false, "retained_snapshot_bytes": nil, "accounting": "pending_sample"}
 }
@@ -462,6 +554,9 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 		fail("conflict", "Machine name is already allocated", D{"recovery": "revise_request", "machine": a["name"]})
 	}
 	if a["iso"] != nil {
+		if a["database"] != nil {
+			fail("invalid", "A database is a Debian 13 VM; leave iso unset", D{"recovery": "revise_request"})
+		}
 		return e.ISOMachineSpec(t, a)
 	}
 	kind := textAt(a, "kind", "vm")
@@ -494,6 +589,11 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	if (len(keys) > 0 || !dry) && !(tenantImage && e.tenantImageServesPorts(t, a)) {
 		validateKeys(keys)
 	}
+	// A lab site with no public address gives no machine a public port
+	// (#1252): SSH goes through the jump host, which Validate requires.
+	// Where the site is not yet decided, placement checks it later and
+	// AllocateMachine opens no port there either.
+	noPublic := e.noPublicAddress(t, a)
 	if a["public_ssh"] == false && !e.jumpEnabled() && !(tenantImage && e.tenantImageServesPorts(t, a)) {
 		fail("invalid", "This site has no SSH jump host; every machine needs a public SSH port", D{"recovery": "revise_request"})
 	}
@@ -510,7 +610,7 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	}
 	m := merge(spec, D{"name": a["name"], "kind": kind, "image": image, "ssh_keys": keys, "nested_virt": boolean(a["nested_virt"]), "swap_mb": intAt(a, "swap_mb", swap), "packages": arr(a["packages"]), "runcmd": arr(a["runcmd"]), "health_checks": arr(a["health_checks"]), "network_access": textAt(a, "network_access", "tenant"), "readiness_token": token, "guest_management": 1, "nics": []D{}})
 	if boolean(a["ipv6"]) {
-		if e.P.Config.IPv6Prefix == "" {
+		if e.P.home().IPv6Prefix == "" {
 			fail("invalid", "This site has no IPv6", D{"recovery": "revise_request"})
 		}
 		if tenantImage {
@@ -519,10 +619,14 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 		// Only when asked: a machine record without IPv6 stays as it was.
 		m["ipv6"] = true
 	}
-	if a["public_ssh"] == false {
+	if a["public_ssh"] == false || noPublic {
 		// Reached through the jump host only (issue #98).
 		m["public_ssh"] = false
 	}
+	if a["database"] != nil && tenantImage {
+		fail("invalid", "A database is a Debian 13 VM; leave image unset", D{"recovery": "revise_request"})
+	}
+	m = withDatabase(m, a, e.databaseBranch(t, a))
 	if tenantImage {
 		m = e.ImportedMachineSpec(t, a, m)
 	} else if a["user_data"] != nil {
@@ -543,7 +647,7 @@ func plannedMachine(m D) D {
 	if len(arr(m["ssh_keys"])) == 0 && !unmanaged(m) {
 		req = append(req, "ssh_public_key")
 	}
-	return merge(pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "nested_virt", "packages", "health_checks", "network_access"), D{"state": "planned", "reserved": false, "requirements": req})
+	return merge(pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "nested_virt", "packages", "health_checks", "network_access", "database"), D{"state": "planned", "reserved": false, "requirements": req})
 }
 func mutationResult(before, result D, dry bool) D {
 	after := obj(fallback(result, "quota_after", before))
@@ -584,7 +688,7 @@ func (e *Execution) AllocatePort(t D) int {
 	return 0
 }
 func (e *Execution) PublicMachine(m D, ports []portGrant) D {
-	safe := without(m, "ssh_keys", "runcmd", "user_data", "mac", "host", "tenant_n", "resize_from", "readiness_token", "access_operation", "network_configured_at", "node", "disk_volume", "thaw_backup", "freeze_backup", "freeze_runs", "ca_grants", "ca_applied", "ca_sync", "ca_changed_at")
+	safe := without(m, "ssh_keys", "runcmd", "user_data", "mac", "host", "tenant_n", "resize_from", "readiness_token", "report_base", "access_operation", "network_configured_at", "node", "disk_volume", "thaw_backup", "freeze_backup", "freeze_runs", "ca_grants", "ca_applied", "ca_sync", "ca_changed_at", "branch_of", "branch_copy")
 	report := e.S.guestReport(m["vmid"])
 	if m["kind"] == "ct" && m["state"] == "ready" {
 		report.InitializationStatus, report.ApplicationStatus = "complete", "not_checked"
@@ -615,6 +719,7 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 	}
 	// network_access filters the primary NIC only; private NICs are the
 	// member's own unfiltered segments (issue #75).
+	safe["site"] = e.P.siteOf(m).Name
 	safe["access"] = D{"inbound": textAt(m, "network_access", "tenant"), "private_nics": "unfiltered_experiment_networks", "allowed_connections": allowed}
 	if unmanaged(m) && len(servicePortsOf(m)) == 0 {
 		safe["install"] = installInfo(m)
@@ -644,7 +749,7 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 			for _, p := range ports {
 				forwards += fmt.Sprintf(" -L %d:%s:%d", p, str(m["ip"]), p)
 			}
-			safe["tunnel"] = "ssh -N" + forwards + " jump@" + publicHost
+			safe["tunnel"] = "ssh -N" + forwards + e.P.jumpPortFlag() + " jump@" + e.P.jumpHost()
 		}
 		return safe
 	}
@@ -669,18 +774,18 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 	}
 	if e.jumpEnabled() {
 		// Through the platform jump host (issue #98): no public port needed.
-		jump := fmt.Sprintf("ssh -J jump@%s %s@%s", publicHost, user, str(m["ip"]))
+		jump := fmt.Sprintf("ssh -J %s %s@%s", e.P.jumpAt("jump"), user, str(m["ip"]))
 		safe["ssh_jump"] = jump
 		if ssh == nil {
 			safe["ssh"] = jump
 			safe["ssh_short"] = "ssh " + alias
-			safe["ssh_config"] = fmt.Sprintf("Host %s %s.%s\n  HostName %s\n  User %s\n  ProxyJump jump@%s\n", alias, alias, specialZone, str(m["ip"]), user, publicHost)
+			safe["ssh_config"] = fmt.Sprintf("Host %s %s.%s\n  HostName %s\n  User %s\n  ProxyJump %s\n", alias, alias, specialZone, str(m["ip"]), user, e.P.jumpAt("jump"))
 			safe["ssh_short_requires"] = "Install ssh_config on the connecting client once; this is an SSH alias, not a DNS route."
 		}
 		// With a lab certificate (step ssh login) and no saved key: the
 		// jump host's certificate user forwards to machines that trust it.
 		if str(m["ssh_user_ca"]) != "" && len(servicePortsOf(m)) == 0 {
-			safe["ssh_jump_certificate"] = fmt.Sprintf("ssh -J ca@%s %s@%s", publicHost, user, str(m["ip"]))
+			safe["ssh_jump_certificate"] = fmt.Sprintf("ssh -J %s %s@%s", e.P.jumpAt("ca"), user, str(m["ip"]))
 		}
 	}
 	return safe
@@ -696,4 +801,16 @@ func importOwnerChecks() []D {
 		{"id": "old_addresses", "check": "Rebind applications that still listen on or connect to the old addresses"},
 		{"id": "resolvers", "check": "Set the resolvers by hand if cloud-init does not rewrite them (Alpine)"},
 	}
+}
+
+// noPublicAddress reports a lab site with no public address (#1252) for the
+// machine a would create. Where the site is not yet decided, placement checks
+// it later and AllocateMachine opens no port there either.
+func (e *Execution) noPublicAddress(t, a D) bool {
+	noPublic := false
+	_ = attempt(func() {
+		at := e.siteFor(t, a)
+		noPublic = at.Kind != siteKindPrivate && at.PublicAddress == ""
+	})
+	return noPublic
 }

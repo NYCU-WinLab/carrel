@@ -1,0 +1,113 @@
+package carrel
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func siteQuotaTools(t *testing.T) (*Platform, *App) {
+	t.Helper()
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	p.Store.Put("machines", 10300, 1, D{"vmid": 10300, "name": "m0", "node": "carrel03", "cpu": 4, "memory_mb": 1024, "disk_gb": 10})
+	return p, NewApp(p, nil)
+}
+
+func admin(p *Platform, app *App, tool string, a D) D {
+	return app.Call(context.Background(), tool, a, person("alice", true))
+}
+
+func siteVCPU(p *Platform, site string) float64 {
+	e := &Execution{P: p, S: p.Store}
+	return num(e.siteLimits(p.Store.TenantN(1), site)["vcpu"])
+}
+
+func TestQuotaSetNamesASite(t *testing.T) {
+	p, app := siteQuotaTools(t)
+	r := admin(p, app, "quota_set", D{"tenant": "alice", "dimension": "vcpu", "amount": 6, "site": "gpu"})
+	assertOK(t, r)
+	if siteVCPU(p, "gpu") != 6 || siteVCPU(p, "b09") != num(DefaultQuota["vcpu"]) {
+		t.Fatalf("only the named site changes: gpu=%v b09=%v", siteVCPU(p, "gpu"), siteVCPU(p, "b09"))
+	}
+	if num(obj(p.Store.TenantN(1)["quota"])["vcpu"]) != num(DefaultQuota["vcpu"]) {
+		t.Fatal("the tenant limit must not change")
+	}
+	if num(obj(obj(r["quota_after"])["limit"])["vcpu"]) != 6 {
+		t.Fatalf("answer shows the site: %s", encoded(r))
+	}
+	dry := admin(p, app, "quota_set", D{"tenant": "alice", "dimension": "vcpu", "amount": 9, "site": "gpu", "dry_run": true})
+	assertOK(t, dry)
+	if siteVCPU(p, "gpu") != 6 || num(obj(obj(dry["quota_after"])["limit"])["vcpu"]) != 9 {
+		t.Fatalf("a dry run writes nothing and previews the site: %s", encoded(dry))
+	}
+}
+
+func TestQuotaSetSiteRefusals(t *testing.T) {
+	p, app := siteQuotaTools(t)
+	below := admin(p, app, "quota_set", D{"tenant": "alice", "dimension": "vcpu", "amount": 3, "site": "gpu"})
+	if failure(below)["code"] != "conflict" {
+		t.Fatalf("below the site's usage of 4: %s", encoded(below))
+	}
+	// 2 vCPU is below the tenant total but the other site holds none of it.
+	assertOK(t, admin(p, app, "quota_set", D{"tenant": "alice", "dimension": "vcpu", "amount": 2, "site": "b09"}))
+	for _, a := range []D{
+		{"dimension": "vcpu", "amount": 6, "site": "nowhere"},
+		{"dimension": "machines", "amount": 6, "site": "gpu"},
+	} {
+		r := admin(p, app, "quota_set", merge(a, D{"tenant": "alice"}))
+		if failure(r)["code"] != "invalid" {
+			t.Fatalf("%v: %s", a, encoded(r))
+		}
+	}
+	if num(obj(p.Store.TenantN(1)["quota"])["machines"]) != num(DefaultQuota["machines"]) {
+		t.Fatal("a refused call changed the tenant")
+	}
+}
+
+func TestQuotaRequestForASiteIsApprovedAndExpires(t *testing.T) {
+	p, app := siteQuotaTools(t)
+	ctx := context.Background()
+	args := D{"dimension": "vcpu", "amount": 24, "reason": "gpu work", "site": "gpu", "idempotency_key": "site-quota-1", "until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	dry := app.Call(ctx, "quota_request", merge(args, D{"dry_run": true}), person("alice", false))
+	assertOK(t, dry)
+	if num(dry["current_limit"]) != num(DefaultQuota["vcpu"]) {
+		t.Fatalf("a dry run reports the site limit: %s", encoded(dry))
+	}
+	low := app.Call(ctx, "quota_request", merge(args, D{"amount": 8}), person("alice", false))
+	if failure(low)["code"] != "invalid" {
+		t.Fatalf("not above the site limit: %s", encoded(low))
+	}
+	bad := app.Call(ctx, "quota_request", merge(args, D{"dimension": "machines"}), person("alice", false))
+	if failure(bad)["code"] != "invalid" {
+		t.Fatalf("a per-tenant dimension has no site: %s", encoded(bad))
+	}
+	filed := app.Call(ctx, "quota_request", args, person("alice", false))
+	assertOK(t, filed)
+	id := str(obj(filed["request"])["id"])
+	if obj(filed["request"])["site"] != "gpu" {
+		t.Fatalf("the request names its site: %s", encoded(filed))
+	}
+	assertOK(t, admin(p, app, "request_approve", D{"id": id, "dry_run": true}))
+	if siteVCPU(p, "gpu") != num(DefaultQuota["vcpu"]) {
+		t.Fatal("a dry run approved")
+	}
+	assertOK(t, admin(p, app, "request_approve", D{"id": id}))
+	if siteVCPU(p, "gpu") != 24 || siteVCPU(p, "b09") != num(DefaultQuota["vcpu"]) || num(obj(p.Store.TenantN(1)["quota"])["vcpu"]) != num(DefaultQuota["vcpu"]) {
+		t.Fatalf("only the site grows: gpu=%v b09=%v", siteVCPU(p, "gpu"), siteVCPU(p, "b09"))
+	}
+	if r := admin(p, app, "quota_set", D{"tenant": "alice", "dimension": "vcpu", "amount": 30, "site": "gpu"}); failure(r)["code"] != "conflict" {
+		t.Fatalf("an expiring grant controls the site dimension: %s", encoded(r))
+	}
+	assertOK(t, admin(p, app, "quota_set", D{"tenant": "alice", "dimension": "vcpu", "amount": 30, "site": "b09"}))
+	r := p.Store.Get("requests", id)
+	r["until"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	p.Store.Put("requests", id, 1, r)
+	p.execution(ctx).ExpireGrants()
+	if siteVCPU(p, "gpu") != num(DefaultQuota["vcpu"]) || siteVCPU(p, "b09") != 30 || p.Store.Get("requests", id)["status"] != "expired" {
+		t.Fatalf("expiry restores the site only: gpu=%v b09=%v", siteVCPU(p, "gpu"), siteVCPU(p, "b09"))
+	}
+	if _, kept := p.Store.Get(SiteQuotaKind, siteQuotaID(1, "gpu"))["vcpu"]; kept {
+		t.Fatal("a site with no override of its own follows the tenant again")
+	}
+}

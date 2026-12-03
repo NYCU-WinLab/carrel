@@ -19,6 +19,8 @@ from pathlib import Path
 # also drop host interfaces such as tailscale0.
 # 1450 (tenant and infra MTU) minus 40 bytes of IPv4 and TCP headers.
 TENANT_MSS = 1410
+# The private-site tunnels' MTU (node-agent.py VPN_MTU) less 40.
+SITE_MSS = 1380
 TENANT_IFACES = ", ".join([f'"t{d}*"' for d in range(10)] + ['"tap*"'])
 # IPv6 (issue #142, PLAN 6.13) rides a WireGuard tunnel at its MTU (1420 at
 # most): the clamp is that MTU minus 60 bytes of IPv6 and TCP headers.
@@ -59,6 +61,92 @@ def site_ipv6(site):
         raise SystemExit("ipv6.mtu must be 1280 to 1420")
     return {"prefix": str(prefix), "tenants": str(tenants), "endpoint": f"{host}:{port}", "public_key": block["peer"]["public_key"], "mtu": mtu}
 
+# A private site has no CT 101: each node resolves for its own guests at
+# their gateways (#1115), so names keep resolving while the link to the lab
+# is down. The .internal names come from node-agent (PRIVATE_HOSTS), in the
+# format gateway-sync.py writes for CT 101; the rest goes to the node's own
+# resolvers. Only the tenant vnets (t001...) are listened on, never the
+# uplink or tailscale0.
+PRIVATE_HOSTS = "/var/lib/carrel/private-hosts"
+RESOLVER_CONF = "/etc/carrel/resolver.conf"
+
+
+def private_resolver_conf():
+    return "".join(
+        [
+            "port=53\n",
+            "bind-dynamic\n",
+            *[f"interface=t{d}*\n" for d in range(10)],
+            "domain-needed\n",
+            "bogus-priv\n",
+            "local=/internal/\n",
+            f"addn-hosts={PRIVATE_HOSTS}\n",
+        ]
+    )
+
+
+RESOLVER_UNIT = f"""[Unit]
+Description=Carrel tenant resolver of a private site
+After=network-online.target carrel-tenant-host.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+[Service]
+# Inside the tenant VRF: from outside it, dnsmasq cannot bind the guests'
+# gateway addresses (10.O.N.1), which live only in the VRF. Until the SDN
+# makes vrf_tenants, the start fails and is retried.
+ExecStart=/usr/bin/ip vrf exec vrf_tenants /usr/sbin/dnsmasq --keep-in-foreground --conf-file={RESOLVER_CONF}
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def private_snat_nft(uplink):
+    """A private site's egress (#1113): every node masquerades its own tenants'
+    traffic out of its own uplink. Only what leaves the tenant VRF through the
+    SDN exit (xvrf_tenants) to the uplink: the tunnel to the lab (wg-lab, in
+    the VRF) and the node's own traffic are never rewritten."""
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink):
+        raise SystemExit(f"invalid uplink interface {uplink!r}")
+    return f"""add table ip carrel_snat
+flush table ip carrel_snat
+table ip carrel_snat {{
+ chain postrouting {{
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "xvrf_tenants" oifname "{uplink}" counter masquerade
+ }}
+}}
+"""
+
+
+def entry_snat_nft(uplink, networks):
+    """A lab site with no public address (#1252): each exit node sends the
+    tenants out of its own uplink, masqueraded to the node's address. The
+    infra containers already leave that way (bootstrap-platform's infra
+    table). Nothing comes in this way: node-agent's private entry admits only
+    HTTPS and the jump host. networks are the uplink's own prefixes: the
+    hosts there are the operator's, and a tenant masqueraded to the node's
+    address must not reach them, whatever range they use."""
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink):
+        raise SystemExit(f"invalid uplink interface {uplink!r}")
+    nets = ", ".join(str(n) for n in ipaddress.collapse_addresses(ipaddress.IPv4Network(n) for n in networks))
+    drop = f'\n  iifname "xvrf_tenants" ip daddr {{ {nets} }} counter drop' if nets else ""
+    return f"""add table ip carrel_snat
+flush table ip carrel_snat
+table ip carrel_snat {{
+ chain forward {{
+  type filter hook forward priority -30; policy accept;{drop}
+ }}
+ chain postrouting {{
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "xvrf_tenants" oifname "{uplink}" counter masquerade
+ }}
+}}
+"""
+
+
 def underlay_rules(interface, address, peers, peer_macs=None):
     # PLAN 6.3: VXLAN and BGP only on the underlay interface, to this node's own
     # address, from another node. With no peers both stay dropped everywhere.
@@ -82,8 +170,20 @@ def underlay_rules(interface, address, peers, peer_macs=None):
     return rules + ["udp dport 4789 counter drop", "tcp dport 179 counter drop"]
 
 
-def tenant_host_nft(underlay, ipv6=False, mtu6=1420):
+# A private site's node is its guests' gateway for what the lab's infra CTs
+# give a lab guest (#1113, #1115): the readiness relay (carrel-agent, tcp
+# 8080, #1099) and the tenant resolver (53). Answers to the node's own
+# connections into the VRF (node-agent's probe_ssh) come back too.
+PRIVATE_NODE_INPUT = [
+    f'iifname {{ {TENANT_IFACES}, "vrf_tenants" }} ct direction reply ct state established accept',
+    f'iifname {{ {TENANT_IFACES}, "vrf_tenants" }} tcp dport 8080 accept',
+    f'iifname {{ {TENANT_IFACES}, "vrf_tenants" }} meta l4proto {{ tcp, udp }} th dport 53 accept',
+]
+
+
+def tenant_host_nft(underlay, ipv6=False, mtu6=1420, private=False):
     rules = "\n".join("  " + rule for rule in underlay)
+    own = "".join(f"  {r}\n" for r in PRIVATE_NODE_INPUT) if private else ""
     # Neighbour discovery between a guest and its anycast gateway: the drops
     # below would take it, and IPv6 has no ARP to fall back on.
     nd = (
@@ -106,7 +206,7 @@ table inet carrel_tenant_host {{
   # forwarded to a tenant port (issue #48); nothing new from tenants.
   ip saddr 10.200.0.0/16 ct direction reply ct state established accept
   ip saddr 10.200.0.0/16 counter drop
-{nd}  iifname {{ {TENANT_IFACES} }} counter drop
+{nd}{own}  iifname {{ {TENANT_IFACES} }} counter drop
   iifname "vrf_tenants" counter drop
 {rules}
  }}
@@ -116,6 +216,9 @@ table inet carrel_tenant_host {{
   # 1500 (ifupdown2 in a CT, Docker in a VM) advertises MSS 1460 and its
   # peers' full segments are dropped: clamp every forwarded SYN, both ways.
   tcp flags syn / syn,rst tcp option maxseg size > {TENANT_MSS} tcp option maxseg size set {TENANT_MSS}
+  # The private-site tunnels run at 1420, and a lab guest gets no ICMP
+  # back from the far end of one: clamp lower there (staging run, #568).
+  oifname {{ "wg-sites", "wg-lab" }} tcp flags syn / syn,rst tcp option maxseg size > {SITE_MSS} tcp option maxseg size set {SITE_MSS}
 {forward6} }}
 }}
 """
@@ -149,6 +252,8 @@ table inet carrel_public {{
   iifname "{interface}" meta nfproto ipv4 icmp type echo-request limit rate 10/second accept
   # The tenants' client VPN endpoints (PLAN 6.11): WireGuard on 31000 + N.
   iifname "{interface}" udp dport 31001-31254 accept
+  # The private sites' tunnel (PLAN 8.4): WireGuard on 31300 (node-agent SITE_PORT).
+  iifname "{interface}" udp dport 31300 accept
   iifname "{interface}" counter drop
  }}
  chain forward {{
@@ -264,16 +369,43 @@ def site_layout(node, site):
     if node not in addresses:
         raise SystemExit(f"{node} is not in the site file")
     macs = node_macs(site)
-    exits = site["exit_nodes"]
-    if not exits or any(e not in addresses for e in exits):
-        raise SystemExit("exit nodes must be site nodes")
-    cidr = ipaddress.IPv4Interface(site["public"]["address"])
-    if any(cidr.ip in ipaddress.IPv4Network(n) for n in NOT_PUBLIC):
-        raise SystemExit(f"public.address {cidr.ip} is in a private, tenant, loopback or link-local range")
-    public = str(cidr.ip) + "/32"
-    protected = [a + "/32" for a in addresses.values()] + [public]
+    private = site.get("private", False)
+    if type(private) is not bool:
+        raise SystemExit("private in the site file must be true or false")
+    if private:
+        # A private site has no exit nodes and no public address (CT 100 and CT 101 are not installed).
+        # Present at all, even empty: a private site file never names them.
+        # No IPv6 for private sites yet (PLAN 8.4, decided 2026-11-30).
+        if any(k in site for k in ("exit_nodes", "public", "public_entries", "ipv6")):
+            raise SystemExit("a private site must not set exit_nodes, public, public_entries or ipv6")
+        exits, cidr = [], None
+        protected = [a + "/32" for a in addresses.values()]
+        entries = []
+    else:
+        exits = site["exit_nodes"]
+        if not exits or any(e not in addresses for e in exits):
+            raise SystemExit("exit nodes must be site nodes")
+    uplink = site.get("uplink_interface")
+    if uplink is not None and (type(uplink) is not str or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink)):
+        raise SystemExit("uplink_interface must be an interface name")
+    if not private and "public" not in site:
+        # A lab site with no public address (#1252): reached only on the
+        # first exit node's underlay address, inside the operator's network.
+        if any(k in site for k in ("public_entries", "ipv6")):
+            raise SystemExit("a site without public must not set public_entries or ipv6")
+        cidr = None
+        protected = [a + "/32" for a in addresses.values()]
+        # No entry: the guest firewall opens only a public address to
+        # tenants, and the underlay stays closed to them.
+        entries = []
+    elif not private:
+        cidr = ipaddress.IPv4Interface(site["public"]["address"])
+        if any(cidr.ip in ipaddress.IPv4Network(n) for n in NOT_PUBLIC):
+            raise SystemExit(f"public.address {cidr.ip} is in a private, tenant, loopback or link-local range")
+        public = str(cidr.ip) + "/32"
+        protected = [a + "/32" for a in addresses.values()] + [public]
+        entries = [{"address": public, "port": 443}]
     protected += [str(ipaddress.IPv4Network(p)) for p in site.get("protected_addresses", [])]
-    entries = [{"address": public, "port": 443}]
     # Another protected host's public HTTPS (such as the lab host's gateway): the
     # internet reaches it, so tenants may too. Its other ports stay dropped.
     for entry in site.get("public_entries", []):
@@ -288,13 +420,29 @@ def site_layout(node, site):
     return {"address": addresses[node], "peers": [a for n, a in addresses.items() if n != node],
             "peer_macs": {addresses[n]: m for n, m in macs.items() if n != node},
             "all": list(addresses.values()), "exit_nodes": exits, "interface": site["underlay_interface"],
+            # The SDN's exit nodes: the lab's, or on a private site every node
+            # for itself, so each sends its own tenants out of its own uplink
+            # (#1113) and none of them depends on another (#1114).
+            "sdn_exits": list(addresses) if private else exits, "private": private,
+            "uplink": uplink if private or cidr is None else None,
+            # Each exit node of a site without public sends egress out of
+            # its own uplink (#1252), as a private site's nodes do.
+            "entry_snat": not private and cidr is None and node in exits,
+            "no_public": not private and cidr is None,
             "protected": protected, "entries": entries,
             # The first exit node holds the public address and terminates ingress.
             "public": {"interface": f'{site["underlay_interface"]}.{int(site["public"]["vlan"])}',
                        "cidr": str(cidr), "address": str(cidr.ip),
                        "gateway": str(ipaddress.IPv4Address(site["public"]["gateway"]))}
-            if node == exits[0] else None,
+            if cidr is not None and node == exits[0] else None,
             "ipv6": site_ipv6(site)}
+
+
+def rendered_tenant_host(layout):
+    """The tenant-host table text for this node's layout, as install writes it."""
+    return tenant_host_nft(underlay_rules(layout["interface"], layout["address"], layout["peers"], layout["peer_macs"]),
+                           ipv6=bool(layout["ipv6"]), mtu6=layout["ipv6"]["mtu"] if layout["ipv6"] else 1420,
+                           private=layout["private"])
 
 
 def check_underlay(interface, address, node):
@@ -321,6 +469,10 @@ def main():
     node = socket.gethostname().split(".")[0]
     site = json.loads(args.site.read_text())
     layout = site_layout(node, site)
+    if layout["no_public"] and Path("/etc/network/interfaces.d/carrel-public").exists():
+        # Its VLAN, routing rules and bound addresses would outlive it, and
+        # tenant egress would keep leaving through them (#1252).
+        raise SystemExit("this node held the site's public address: a site cannot drop public in place; reinstall the node")
     address = layout["address"]
     # Checked before anything changes: a file every node needs that only one
     # node holds fails each machine placed elsewhere (#569 M10).
@@ -332,7 +484,7 @@ def main():
     # with the same name (issue #48): the site's address must be here.
     check_underlay(layout["interface"], address, node)
     peers = ",".join(layout.get("all", [address]))
-    exits = ",".join(layout["exit_nodes"])
+    exits = ",".join(layout["sdn_exits"])
     # PVE's SDN regeneration hook requires dnsmasq@.service; carrel's private
     # network DHCP also runs dnsmasq, in its own namespace.
     run("systemctl", "mask", "dnsmasq.service")
@@ -346,6 +498,7 @@ def main():
     # the marker survives the failure, and the rerun applies.
     pending = Path("/var/lib/carrel/sdn-pending")
     sdn_changed = pending.exists()
+    zone_exit_args = ["--exitnodes", exits, "--exitnodes-local-routing", "1"] if exits else []
     for path, key, ident, args in [
         ("controllers", "controller", "carrel", ["--type", "evpn", "--asn", str(site.get("evpn_asn", 65009)), "--peers", peers]),
         (
@@ -361,10 +514,7 @@ def main():
                 str(site.get("vrf_vxlan", 99999)),
                 "--mtu",
                 "1450",
-                "--exitnodes",
-                exits,
-                "--exitnodes-local-routing",
-                "1",
+                *zone_exit_args,
                 "--advertise-subnets",
                 "1",
             ],
@@ -401,10 +551,41 @@ def main():
     )
     node_config.write_text(json.dumps(config))
     # A separate owned table, never a flush of Proxmox/staging/edge rules.
-    Path("/etc/carrel/tenant-host.nft").write_text(
-        tenant_host_nft(underlay_rules(layout["interface"], address, layout["peers"], layout["peer_macs"]), ipv6=bool(layout["ipv6"]),
-                        mtu6=layout["ipv6"]["mtu"] if layout["ipv6"] else 1420)
-    )
+    Path("/etc/carrel/tenant-host.nft").write_text(rendered_tenant_host(layout))
+    if layout["private"] or layout["entry_snat"]:
+        # The uplink is the site file's, else the interface of the default route.
+        uplink = layout["uplink"] or json.loads(run("ip", "-j", "route", "show", "default"))[0]["dev"]
+        if layout["private"]:
+            snat = private_snat_nft(uplink)
+        else:
+            # The uplink's networks and the underlay's, which may be another interface.
+            networks = [str(ipaddress.IPv4Interface(f'{a["local"]}/{a["prefixlen"]}').network)
+                        for dev in sorted({uplink, layout["interface"]})
+                        for i in json.loads(run("ip", "-j", "-4", "address", "show", "dev", dev))
+                        for a in i.get("addr_info", [])]
+            snat = entry_snat_nft(uplink, networks)
+        Path("/etc/carrel/snat.nft").write_text(snat)
+        run("nft", "-c", "-f", "/etc/carrel/snat.nft")
+        run("nft", "-f", "/etc/carrel/snat.nft")
+        Path("/etc/systemd/system/carrel-snat.service").write_text("""[Unit]
+Description=Carrel private site egress
+After=network.target
+Before=pve-guests.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/carrel/snat.nft
+ExecReload=/usr/sbin/nft -f /etc/carrel/snat.nft
+[Install]
+WantedBy=multi-user.target
+""")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "carrel-snat")
+    if layout["private"]:
+        Path(RESOLVER_CONF).write_text(private_resolver_conf())
+        Path(PRIVATE_HOSTS).touch()
+        run("dnsmasq", "--test", f"--conf-file={RESOLVER_CONF}")
+        Path("/etc/systemd/system/carrel-resolver.service").write_text(RESOLVER_UNIT)
     public = layout.get("public")
     if public:
         # Load the protection before the address exists, at boot and now.
@@ -470,6 +651,9 @@ WantedBy=multi-user.target
         forward6_mark.unlink()
     Path("/etc/sysctl.d/91-carrel-tenants.conf").write_text(
         "net.ipv4.ip_forward=1\nnet.ipv4.udp_l3mdev_accept=1\nnet.ipv4.conf.all.rp_filter=0\nnet.ipv4.conf.default.rp_filter=0\n"
+        # The resolver and the readiness relay take TCP from the tenant VRF
+        # on a private node; carrel_tenant_host limits what (#1115).
+        + ("net.ipv4.tcp_l3mdev_accept=1\n" if layout["private"] else "")
     )
     Path("/etc/network/if-up.d/carrel-vrf").write_text(
         '#!/bin/sh\n[ "$IFACE" = xvrfp_tenants ] || exit 0\nip route replace vrf vrf_tenants default via 10.255.255.1 dev xvrfp_tenants\n'
@@ -507,6 +691,10 @@ WantedBy=multi-user.target
     )
     # enable --now leaves an already active oneshot unit with its old rules.
     run("systemctl", "reload", "carrel-tenant-host")
+    if layout["private"]:
+        # After carrel_tenant_host, which admits the guests' queries (#1113).
+        run("systemctl", "enable", "carrel-resolver")
+        run("systemctl", "restart", "carrel-resolver")
     storage = json.loads(run("pvesh", "get", "/storage/local", "--output-format", "json"))
     content = set(storage["content"].split(","))
     wanted = local_content(site, content)

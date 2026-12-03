@@ -79,7 +79,12 @@ func readinessState(m D) {
 	}
 }
 
-func (e *Execution) ObserveSSH(m D) {
+func (e *Execution) ObserveSSH(m D) { e.observeSSH(m, m) }
+
+// observeSSH updates view's readiness from probes of stored, the machine's
+// own row: a public view has no node, and without it a private machine was
+// dialed from the control plane, which cannot reach it (staging run, #568).
+func (e *Execution) observeSSH(m, stored D) {
 	r := obj(m["readiness"])
 	if ports := servicePortsOf(m); len(ports) > 0 {
 		// No SSH here (issue #94): ready means the first port answers.
@@ -106,11 +111,8 @@ func (e *Execution) ObserveSSH(m D) {
 		r["ssh_status"] = "unavailable"
 		return
 	}
-	probe := probeSSH
-	if e.P.sshProbe != nil {
-		probe = e.P.sshProbe
-	}
-	ready := probe(e.Ctx, m)
+	probe := e.sshProbe()
+	ready := probe(e.Ctx, stored)
 	m["ssh_ready"], r["ssh_ready"] = ready, ready
 	r["ssh_checked_at"] = now()
 	r["ssh_status"] = "unavailable"

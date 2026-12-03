@@ -38,6 +38,8 @@ type agentNode struct {
 	session string
 	seq     uint64
 	retired map[string]bool
+	// retiredOrder is retired oldest first, so the oldest goes at the cap.
+	retiredOrder []string
 	// seen is when the node's agent last polled.
 	seen time.Time
 	// protocol, release and capabilities are what the agent reported in its
@@ -112,9 +114,49 @@ func (h *AgentHub) node(name string) *agentNode {
 // the same timeout an SSH call has. The answer goes through adapterReply, so
 // a caller sees the same results and failures on both transports.
 func (h *AgentHub) Call(ctx context.Context, request D, node, target string) (any, error) {
+	return h.call(ctx, request, node, target, callTimeout(request, target), 0)
+}
+
+// A private site's node is its owner's computer (PLAN 8.4, #1096): its agent
+// may be off, or may take a job and never answer while the caller holds the
+// writer. Its jobs fail when nobody takes them within privateClaimWithin,
+// and every call to it ends within privateCallCeiling.
+// A create clones a disk on the owner's host, which can outlast the
+// ceiling; it gets privateCreateCeiling, so the caller does not give up
+// while the agent still builds the machine. Moving calls off the writer
+// (#800) is what lifts these bounds.
+var (
+	privateClaimWithin   = 10 * time.Second
+	privateCallCeiling   = 2 * time.Minute
+	privateCreateCeiling = 10 * time.Minute
+)
+
+// CallPrivate is Call for a private site's node, within those bounds.
+func (h *AgentHub) CallPrivate(ctx context.Context, request D, node, target string) (any, error) {
+	ceiling := privateCallCeiling
+	switch request["op"] {
+	case "create":
+		ceiling = privateCreateCeiling
+	case "branch_copy":
+		// A branch copy runs with the writer released (#1260).
+		ceiling = callTimeout(request, target)
+	}
+	return h.call(ctx, request, node, target, min(callTimeout(request, target), ceiling), privateClaimWithin)
+}
+
+// errAgentDidNotClaim fails a private site's job nobody took in time.
+var errAgentDidNotClaim = errors.New("the site's agent did not take the job")
+
+func (h *AgentHub) call(ctx context.Context, request D, node, target string, timeout, claimWithin time.Duration) (any, error) {
 	parent := ctx
-	ctx, cancel := context.WithTimeout(ctx, callTimeout(request, target))
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var claimed <-chan time.Time
+	if claimWithin > 0 {
+		t := time.NewTimer(claimWithin)
+		defer t.Stop()
+		claimed = t.C
+	}
 	started := time.Now()
 	h.mu.Lock()
 	// Unique per dispatch and across restarts: a job sent again is a new job,
@@ -128,19 +170,34 @@ func (h *AgentHub) Call(ctx context.Context, request D, node, target string) (an
 	n.wake = make(chan struct{})
 	h.mu.Unlock()
 	var got agentOutput
-	select {
-	case got = <-job.done:
-	case <-ctx.Done():
-		h.mu.Lock()
-		_, waiting := n.jobs[job.id]
-		delete(n.jobs, job.id)
-		h.mu.Unlock()
-		got = agentOutput{failed: ctx.Err()}
-		if !waiting {
-			// An answer or a loss was taken just before the deadline: its
-			// sender removed the job and is about to send. The node did
-			// the work, so the caller hears what it did.
-			got = <-job.done
+	for waiting := true; waiting; {
+		waiting = false
+		select {
+		case got = <-job.done:
+		case <-claimed:
+			// A job the agent took keeps waiting, within the call's timeout.
+			h.mu.Lock()
+			_, queued := n.jobs[job.id]
+			if queued && !job.taken {
+				delete(n.jobs, job.id)
+				h.mu.Unlock()
+				got = agentOutput{failed: errAgentDidNotClaim}
+				break
+			}
+			h.mu.Unlock()
+			claimed, waiting = nil, true
+		case <-ctx.Done():
+			h.mu.Lock()
+			_, queued := n.jobs[job.id]
+			delete(n.jobs, job.id)
+			h.mu.Unlock()
+			got = agentOutput{failed: ctx.Err()}
+			if !queued {
+				// An answer or a loss was taken just before the deadline: its
+				// sender removed the job and is about to send. The node did
+				// the work, so the caller hears what it did.
+				got = <-job.done
+			}
 		}
 	}
 	return adapterReply(parent, ctx, request, target, started, got.out, got.failed)
@@ -203,6 +260,14 @@ func (h *AgentHub) Claim(ctx context.Context, node, session string, seq uint64, 
 	}
 }
 
+// maxAgentSession bounds a claim's session id; the agent sends 26
+// characters (rand.Text). maxRetiredSessions bounds the sessions a node
+// remembers as replaced.
+const (
+	maxAgentSession    = 64
+	maxRetiredSessions = 256
+)
+
 // accept records a poll: it is from the current process and newer than its
 // last one, or it is refused. It fails what the agent lost and marks the
 // agent alive.
@@ -218,7 +283,16 @@ func (h *AgentHub) accept(node, session string, seq uint64, held []string) bool 
 		return false
 	}
 	if session != n.session && n.session != "" {
+		// Bounded: an agent that restarts in a loop, or a private agent
+		// that sends a new session each poll, cannot grow it without end.
+		// Only the oldest is forgotten: a session retired that long ago
+		// belongs to a process long gone.
+		if len(n.retiredOrder) >= maxRetiredSessions {
+			delete(n.retired, n.retiredOrder[0])
+			n.retiredOrder = n.retiredOrder[1:]
+		}
 		n.retired[n.session] = true
+		n.retiredOrder = append(n.retiredOrder, n.session)
 	}
 	n.session, n.seq, n.seen = session, seq, time.Now()
 	for id, job := range n.jobs {
@@ -280,6 +354,14 @@ func (h *AgentHub) Certificate(node string, expires time.Time) {
 // agentCertificateWarn is how close to its expiry a certificate is shown as
 // running out: the agent renews it with two thirds of its life left.
 const agentCertificateWarn = 48 * time.Hour
+
+// Live reports whether a node's agent polled within agentSilence.
+func (h *AgentHub) Live(node string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := h.nodes[node]
+	return n != nil && !n.seen.IsZero() && now.Sub(n.seen) < agentSilence
+}
 
 // Capable reports whether a node's agent polls now and said it can do
 // something, such as "stream".
@@ -400,13 +482,89 @@ type RoutedBackend struct {
 	SSH Backend
 	Hub *AgentHub
 	// Agents maps a node's SSH target to its name, for nodes whose
-	// transport is agent.
+	// transport is agent. Nodes, when set, replaces it: the routes are read
+	// on every call, so a stored site that is activated or revoked moves
+	// its targets without a restart (#1133).
 	Agents map[string]string
+	Nodes  func() []NodeConfig
+	// StoredKind is the kind ("lab" or "private") of the stored site a
+	// target belongs to, in any state, or "". A stored target with no route
+	// never falls back to SSH: a site that is not active has none.
+	StoredKind func(target string) string
+	// OwnVMIDs are the VMIDs carrel placed on a private site's node: the
+	// only ones its replies may name (#1097).
+	OwnVMIDs func(target string) map[int]bool
 }
 
+// route is the node carrel routes target to now, if any. As with the map
+// it replaces, a target several agent nodes share goes to the last of them;
+// a node on SSH never shadows an agent node.
+func (b *RoutedBackend) route(target string) (NodeConfig, bool) {
+	if b.Nodes == nil {
+		node, ok := b.Agents[target]
+		return NodeConfig{Name: node, Target: target, Transport: "agent"}, ok
+	}
+	var agent, other NodeConfig
+	hasAgent, hasOther := false, false
+	for _, n := range b.Nodes() {
+		switch {
+		case n.Target != target:
+		case n.Transport == "agent":
+			agent, hasAgent = n, true
+		default:
+			other, hasOther = n, true
+		}
+	}
+	if hasAgent {
+		return agent, true
+	}
+	return other, hasOther
+}
+
+// agent is the node that serves target through the hub, if any.
+func (b *RoutedBackend) agent(target string) (string, bool) {
+	n, ok := b.route(target)
+	if !ok || n.Transport != "agent" {
+		return "", false
+	}
+	return n.Name, true
+}
+
+func (b *RoutedBackend) storedKind(target string) string {
+	if b.StoredKind == nil {
+		return ""
+	}
+	return b.StoredKind(target)
+}
+
+// errSiteNotActive refuses a stream to a stored site's node that has no
+// route, or a private site's node whose agent cannot stream.
+var errSiteNotActive = errors.New("the site of this node is not active")
+
+func siteNotActive(target string) Failure {
+	return Failure{D{"ok": false, "error": D{"code": "backend_unavailable", "message": "The site of this node is not active",
+		"component": "node_adapter", "backend_code": "site_not_active", "target": target, "recovery": "retry_infrastructure"}}}
+}
+
+// Call resolves the route once, so a site activated or revoked meanwhile
+// cannot send the call down 2 different paths.
 func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any, error) {
-	if node, ok := b.Agents[target]; ok {
-		return b.Hub.Call(ctx, request, node, target)
+	n, ok := b.route(target)
+	switch {
+	case ok && n.Transport == "agent" && b.storedKind(target) == siteKindPrivate:
+		out, err := b.Hub.CallPrivate(ctx, request, n.Name, target)
+		if err != nil {
+			return out, err
+		}
+		own := map[int]bool{}
+		if b.OwnVMIDs != nil {
+			own = b.OwnVMIDs(target)
+		}
+		return checkPrivateReply(request, out, own)
+	case ok && n.Transport == "agent":
+		return b.Hub.Call(ctx, request, n.Name, target)
+	case !ok && b.storedKind(target) != "":
+		return nil, siteNotActive(target)
 	}
 	return b.SSH.Call(ctx, request, target)
 }
@@ -414,8 +572,17 @@ func (b *RoutedBackend) Call(ctx context.Context, request D, target string) (any
 // Stream opens a console through the node's agent when it can stream, and
 // over SSH otherwise: an agent from before streams, or a node on SSH.
 func (b *RoutedBackend) Stream(ctx context.Context, request D, target string) (io.ReadWriteCloser, error) {
-	if node, ok := b.Agents[target]; ok && b.Hub.Capable(node, "stream", time.Now()) {
-		return b.Hub.Stream(ctx, request, node)
+	n, ok := b.route(target)
+	agent := ok && n.Transport == "agent"
+	if agent && b.Hub.Capable(n.Name, "stream", time.Now()) {
+		return b.Hub.Stream(ctx, request, n.Name)
+	}
+	// A stored node with no route gets no console, nor does a private
+	// site's node over SSH: its host is its owner's. A lab node's older
+	// agent still falls back to SSH.
+	kind := b.storedKind(target)
+	if (!ok && kind != "") || (agent && kind == siteKindPrivate) {
+		return nil, errSiteNotActive
 	}
 	s, ok := b.SSH.(Streamer)
 	if !ok {

@@ -28,7 +28,8 @@ type run struct {
 	// Ambiguous: more than one task could be the run's; a person must look.
 	Ambiguous bool `json:"ambiguous,omitempty"`
 	// Done runs keep their outcome: a later call answers the same.
-	// Phase is where a freeze stands: backup, verify or destroy.
+	// Phase is where a freeze stands: backup, verify, destroy, or remove
+	// while the backup of a freeze that failed is removed.
 	Phase   string `json:"phase,omitempty"`
 	Storage string `json:"storage,omitempty"`
 	// Target is the guest storage a restore puts the disks on.
@@ -37,6 +38,10 @@ type run struct {
 	Note string `json:"note,omitempty"`
 	// VerifyBy is when the wait for the backup's verification ends, in Unix seconds.
 	VerifyBy int64 `json:"verify_by,omitempty"`
+	// Unverified says that the storage gives its backups no verification
+	// state, as the node listed it when the run began. A run saved without
+	// it waits for the verification, as every run did before (#992).
+	Unverified bool `json:"unverified,omitempty"`
 	// Digest and Started prove the machine is what the backup holds: its
 	// config digest and its newest start, taken before the backup was sent.
 	Digest  string `json:"digest,omitempty"`
@@ -48,8 +53,11 @@ type run struct {
 	Size int64 `json:"size,omitempty"`
 	// Discard says that a delete found a cut-off restore to remove first.
 	Discard bool `json:"discard,omitempty"`
-	// Cancelled says that a cancel stopped the restore.
+	// Cancelled says that a cancel stopped the restore, or the freeze.
 	Cancelled bool `json:"cancelled,omitempty"`
+	// Unprotected says that the removal followed in UPID lifted the backup's
+	// protection: a removal that fails puts it back.
+	Unprotected bool `json:"unprotected,omitempty"`
 	// Result is the JSON result a thaw or a delete ended with.
 	Result    string `json:"result,omitempty"`
 	Done      bool   `json:"done,omitempty"`

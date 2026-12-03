@@ -150,7 +150,7 @@ func (p *Platform) ServiceLogAnswer(token, source string, reply D) D {
 
 func (e *Execution) serviceLogs(f D, a D) D {
 	var host *ServiceHostConfig
-	for _, h := range e.P.Config.ServiceHosts {
+	for _, h := range e.P.home().ServiceHosts {
 		if h.Name == str(f["host"]) {
 			host = &h
 			break

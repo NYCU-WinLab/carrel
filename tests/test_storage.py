@@ -1,4 +1,4 @@
-"""Guest storage follows node.json (PLAN 8.2): a ZFS pool."""
+"""Guest storage follows node.json (PLAN 8.2): a ZFS pool or an LVM thin pool."""
 
 import importlib.util
 import json
@@ -38,8 +38,18 @@ def test_storage_definition_reads_each_pool_and_refuses_directories():
         "sparse": "",
         "content": "images,rootdir",
     }
-    for storage in ("local", "local-lvm", "missing"):
-        with pytest.raises(ValueError, match="ZFS pool"):
+    assert module.storage_definition("local-lvm", STORAGE_CFG) == {
+        "type": "lvmthin",
+        "thinpool": "data",
+        "vgname": "pve",
+        "content": "rootdir,images",
+    }
+    # Proxmox also writes a tab between a property and its value.
+    tabbed = STORAGE_CFG.replace("thinpool data", "thinpool\tdata").replace("vgname pve", "vgname\t pve")
+    assert module.storage_definition("local-lvm", tabbed)["vgname"] == "pve"
+    assert module.storage_definition("local-lvm", tabbed)["thinpool"] == "data"
+    for storage in ("local", "missing"):
+        with pytest.raises(ValueError, match="ZFS pool or an LVM thin pool"):
             module.storage_definition(storage, STORAGE_CFG)
 
 

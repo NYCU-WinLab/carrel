@@ -15,6 +15,9 @@ import (
 func importSite(t *testing.T) (*Platform, *fakeBackend, func(guest int) D) {
 	t.Helper()
 	p, b := fixture(t)
+	b.mu.Lock()
+	b.inventory["storage_id"] = "tank"
+	b.mu.Unlock()
 	p.Config.SourceDir = t.TempDir()
 	p.Config.ImportTargetEndpoint = "target.test:8006"
 	p.Config.ImportTargetNode = "carrel01"
@@ -89,7 +92,7 @@ func TestMachineImportConfirmRunningVM(t *testing.T) {
 	if m == nil || m["state"] != "ready" || m["node"] != "carrel01" || m["imported"] != true {
 		t.Fatalf("machine: %v", m)
 	}
-	if num((&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1))["vcpu"]) != 4 {
+	if num((&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1), "")["vcpu"]) != 4 {
 		t.Errorf("quota not charged")
 	}
 	finished := 0
@@ -168,7 +171,7 @@ func TestMachineImportConfirmStoppedVMHop(t *testing.T) {
 }
 
 func importUsage(p *Platform) D {
-	return (&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1))
+	return (&Execution{P: p, S: p.Store, Ctx: context.Background()}).Usage(p.Store.TenantN(1), "")
 }
 
 func TestMachineImportConfirmVMShutdownTimeoutNeverForcesStop(t *testing.T) {
@@ -367,7 +370,37 @@ func TestMachineImportPinsTargetNode(t *testing.T) {
 		t.Errorf("drained node: %v", r)
 	}
 	p.Config.ImportTargetNode = "carrel09"
-	if r := plan(107); obj(r["error"])["code"] != "invalid" {
+	if r := plan(107); obj(r["error"])["code"] != "not_found" {
+		t.Errorf("unknown node: %v", r)
+	}
+}
+
+// With two sites, a target node on the second site places the guest there,
+// and a node no site owns is not_found.
+func TestMachineImportPlacesOnSiteOfTargetNode(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	p.Config.SourceDir = t.TempDir()
+	srv, fp, _ := importFake(t)
+	admin := person("root", true)
+	if r := p.Execute(context.Background(), "source_add", sourceArgs(srv, fp), admin); r["ok"] != true {
+		t.Fatalf("source_add: %v", r)
+	}
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{
+		{Name: "b09", PublicAddress: "140.113.60.184", Nodes: []NodeConfig{{Name: "carrel01", Target: "node-01"}}},
+		{Name: "gpu", PublicAddress: "140.113.1.1", Nodes: []NodeConfig{{Name: "carrel02", Target: "node-02"}}},
+	}
+	plan := func() D {
+		return p.Execute(context.Background(), "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 107, "dry_run": true}, admin)
+	}
+	p.Config.ImportTargetNode = "carrel02"
+	r := plan()
+	node := str(obj(obj(r["plan"])["target"])["node"])
+	if node != "carrel02" || p.siteOfNode(node).Name != "gpu" {
+		t.Errorf("second site: %v", r)
+	}
+	p.Config.ImportTargetNode = "carrel09"
+	if r := plan(); obj(r["error"])["code"] != "not_found" {
 		t.Errorf("unknown node: %v", r)
 	}
 }
@@ -822,5 +855,201 @@ func TestMachineImportExtraNICKeepsStartGate(t *testing.T) {
 	}
 	if b.count("action") != 0 {
 		t.Errorf("the guest was started: %d action calls", b.count("action"))
+	}
+}
+
+// The target storage and its type come from the node, not from a constant.
+func TestMachineImportUsesTargetNodeStorage(t *testing.T) {
+	p, b, run := importSite(t)
+	b.mu.Lock()
+	b.inventory["storage_id"], b.inventory["storage_type"] = "local-lvm", "lvmthin"
+	b.mu.Unlock()
+	r := p.Execute(context.Background(), "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 109, "dry_run": true}, person("root", true))
+	plan := obj(r["plan"])
+	if target := obj(plan["target"]); target["storage"] != "local-lvm" || target["storage_type"] != "lvmthin" || plan["path"] != "directory_hop" {
+		t.Fatalf("a ZFS guest onto a thin pool goes through the hop: %v", plan)
+	}
+	if op := run(109); op["state"] != "succeeded" || !strings.Contains(joined(), "target-storage=local") || strings.Contains(joined(), "target-storage=tank") {
+		t.Fatalf("operation %v:\n%s", op, joined())
+	}
+}
+
+// Grants in the same call (PLAN 10.6, #898): dry_run lists them and writes
+// nothing; a name with records in the zone needs adopt; the confirmed import
+// leaves approved grants and requests the tenant can use.
+func TestMachineImportGrantsNamesAndPorts(t *testing.T) {
+	p, _, _ := importSite(t)
+	dns := &statefulDNS{records: map[string][]D{"old.winlab.tw": {{"id": "x", "type": "A", "name": "old.winlab.tw", "content": "192.0.2.9"}}}, list: true}
+	p.Config.CloudflareAPI = dns.serve(t).URL
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
+	ctx, admin := context.Background(), person("root", true)
+	call := func(extra D) D {
+		return p.Execute(ctx, "machine_import", merge(D{"tenant": "alice", "source": "old-lab", "guest": 104}, extra), admin)
+	}
+	grants := D{"domains": []any{D{"name": "video.winlab.tw"}, D{"name": "old.winlab.tw"}}, "ports": []any{D{"public_port": 25565, "proto": "tcp"}}}
+
+	// A name with someone's records, without adopt: refused before anything.
+	if r := call(D{"dry_run": true, "grants": grants}); obj(r["error"])["code"] != "conflict" {
+		t.Fatalf("no adopt: %s", encoded(r))
+	}
+	obj(arr(grants["domains"])[1])["adopt"] = true
+	r := call(D{"dry_run": true, "grants": grants})
+	shown := arr(obj(r["plan"])["grants"])
+	if r["ok"] == false || len(shown) != 3 || obj(shown[1])["existing_record"] != true {
+		t.Fatalf("dry run: %s", encoded(r))
+	}
+	if len(p.Store.Objects("domain_grants")) != 0 || len(p.Store.Objects("port_grants")) != 0 || len(p.Store.Objects("requests")) != 0 {
+		t.Fatal("a dry run wrote grants")
+	}
+	for _, bad := range []D{
+		{"domains": []any{D{"name": "video.winlab.tw"}, D{"name": "video.winlab.tw"}}},
+		{"ports": []any{D{"public_port": 22}}},
+		{"domains": []any{D{"name": "*.lab.winlab.tw", "kind": "wildcard"}, D{"name": "*.lab.winlab.tw", "kind": "delegated"}}},
+	} {
+		if r := call(D{"dry_run": true, "grants": bad}); r["ok"] != false {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+
+	op := call(D{"confirm": true, "grants": grants})
+	op = p.Operations.Wait(ctx, p.Store.TenantN(1), str(obj(op["operation"])["id"]), 20)
+	for i := 0; i < 400 && !boolean(op["done"]); i++ {
+		time.Sleep(10 * time.Millisecond)
+		op = publicOperation(p.Store.Get("operations", str(op["id"])))
+	}
+	if op["state"] != "succeeded" {
+		t.Fatalf("import: %s", encoded(op))
+	}
+	domains, ports := p.Store.Objects("domain_grants", 1), p.Store.Objects("port_grants", 1)
+	if len(domains) != 2 || len(ports) != 1 {
+		t.Fatalf("grants: %s %s", encoded(domains), encoded(ports))
+	}
+	for _, g := range domains {
+		if (g["name"] == "old.winlab.tw") != boolean(g["adopt"]) {
+			t.Fatalf("adopt: %s", encoded(g))
+		}
+	}
+	for _, r := range p.Store.Objects("requests", 1) {
+		if r["status"] != "approved" || r["grant"] == nil || !strings.Contains(str(r["reason"]), "machine_import of guest 104") {
+			t.Fatalf("request: %s", encoded(r))
+		}
+	}
+	// The tenant uses them as any approval: the port opens on the machine.
+	m := p.Store.Get("machines", "10100")
+	open := p.Execute(ctx, "port_open", D{"machine": m["name"], "port": 25565, "proto": "tcp", "public_port": 25565, "wait_seconds": 20}, person("alice", false))
+	if obj(open["operation"])["state"] != "succeeded" {
+		t.Fatalf("port_open: %s", encoded(open))
+	}
+}
+
+// A grant refused when the import is confirmed (the port went to another
+// tenant since the plan) is refused before a machine is allocated or the
+// source is asked anything.
+func TestMachineImportGrantRefusedAtConfirmLeavesNothing(t *testing.T) {
+	p, _, run := importSite(t)
+	p.Store.Put("port_grants", "other", 2, specialPort{ID: "other", TenantN: 2, PublicPort: 25565, Proto: "tcp", RequestID: "r", GrantedAt: 1}.D())
+	ctx, admin := context.Background(), person("root", true)
+	_ = run
+	r := p.Execute(ctx, "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 104, "confirm": true, "grants": D{"ports": []any{D{"public_port": 25565}}}}, admin)
+	if r["ok"] == true {
+		op := p.Operations.Wait(ctx, p.Store.TenantN(1), str(obj(r["operation"])["id"]), 20)
+		if op["state"] != "failed" {
+			t.Fatalf("import: %s", encoded(op))
+		}
+	}
+	if p.Store.Get("machines", "10100") != nil || len(p.Store.Objects("port_grants", 1)) != 0 || len(seenForms) != 0 {
+		t.Fatalf("left behind: machine %v, grants %d, source calls %v", p.Store.Get("machines", "10100"), len(p.Store.Objects("port_grants", 1)), seenForms)
+	}
+}
+
+// An import that fails before the source is changed removes its record and
+// gives its grants back, so the retry with the same grants goes through and
+// holds them once (#898 review).
+func TestMachineImportEarlyFailureReleasesGrantsAndRetries(t *testing.T) {
+	p, _, _ := importSite(t)
+	ctx, admin, t1 := context.Background(), person("root", true), p.Store.TenantN(1)
+	importRefuse = "403 Permission check failed (/, Sys.Audit)"
+	r := p.Execute(ctx, "machine_import", D{"tenant": "alice", "source": "old-lab", "guest": 107, "confirm": true, "grants": D{"ports": []any{D{"public_port": 25565}}}}, admin)
+	id := str(obj(r["operation"])["id"])
+	wait := func() D {
+		op := p.Operations.Wait(ctx, t1, id, 20)
+		for i := 0; i < 400 && !boolean(op["done"]); i++ {
+			time.Sleep(10 * time.Millisecond)
+			op = publicOperation(p.Store.Get("operations", id))
+		}
+		return op
+	}
+	if op := wait(); op["state"] != "failed" {
+		t.Fatalf("operation: %v", op)
+	}
+	if p.Store.Get("machines", "10100") != nil || len(p.Store.Objects("port_grants", 1)) != 0 {
+		t.Fatalf("left behind: %v, %d grants", p.Store.Get("machines", "10100"), len(p.Store.Objects("port_grants", 1)))
+	}
+	for _, r := range p.Store.Objects("requests", 1) {
+		if r["status"] != "released" {
+			t.Fatalf("request: %s", encoded(r))
+		}
+	}
+	importRefuse = ""
+	p.Operations.Retry(t1, id, admin)
+	if op := wait(); op["state"] != "succeeded" {
+		t.Fatalf("retried operation: %v", op)
+	}
+	if got := p.Store.Objects("port_grants", 1); len(got) != 1 || integer(got[0]["public_port"]) != 25565 {
+		t.Fatalf("grants after retry: %s", encoded(got))
+	}
+}
+
+// A restart after the import's machine, grants and job committed, but before
+// its result was saved, dispatches it again: it resumes from the job instead
+// of refusing its own grants (#898 review).
+func TestMachineImportRedispatchAfterCommitResumes(t *testing.T) {
+	p, _, _ := importSite(t)
+	ctx, admin, t1 := context.Background(), person("root", true), p.Store.TenantN(1)
+	args := D{"tenant": "alice", "source": "old-lab", "guest": 107, "confirm": true, "grants": D{"ports": []any{D{"public_port": 25565}}}}
+	r := p.Execute(ctx, "machine_import", args, admin)
+	id := str(obj(r["operation"])["id"])
+	op := p.Operations.Wait(ctx, t1, id, 20)
+	for i := 0; i < 400 && !boolean(op["done"]); i++ {
+		time.Sleep(10 * time.Millisecond)
+		op = publicOperation(p.Store.Get("operations", id))
+	}
+	if op["state"] != "succeeded" {
+		t.Fatalf("operation: %v", op)
+	}
+	// As the store looks after the commit: the job saved, its machine
+	// importing, its result not yet.
+	saved := p.Store.Get("operations", id)
+	m := p.Store.Get("machines", "10100")
+	m["state"] = "importing"
+	p.Store.Put("machines", "10100", 1, m)
+	e := p.execution(ctx)
+	e.Op = saved
+	var out D
+	err := attempt(func() { out, _ = e.Dispatch("machine_import", args, admin) })
+	if err != nil || out["state"] != "importing" {
+		t.Fatalf("redispatch: %v %v", out, err)
+	}
+	if got := p.Store.Objects("port_grants", 1); len(got) != 1 {
+		t.Fatalf("grants: %s", encoded(got))
+	}
+}
+
+// A grant the tenant used during the import stays when the import fails
+// before the source changed; an unused one goes (#898 review round 2).
+func TestReleaseImportGrantsKeepsGrantsInUse(t *testing.T) {
+	p, _, _ := importSite(t)
+	e := p.execution(context.Background())
+	e.Op = D{"id": "op1"}
+	used := specialPort{ID: "pg1", TenantN: 1, PublicPort: 25565, Proto: "tcp", RequestID: "r1"}
+	unused := specialPort{ID: "pg2", TenantN: 1, PublicPort: 25566, Proto: "tcp", RequestID: "r2"}
+	p.Store.Put("port_grants", used.ID, 1, used.D())
+	p.Store.Put("port_grants", unused.ID, 1, unused.D())
+	p.Store.Put("ports", "1-25565-tcp", 1, D{"id": "1-25565-tcp", "tenant_n": 1, "vmid": 10050, "port": 25565, "proto": "tcp", "public_port": 25565, "special": true, "state": "ready"})
+	published := domainGrant{ID: "dg1", TenantN: 1, Kind: "exact", Name: "old.winlab.tw", RequestID: "r3"}
+	p.Store.Put("domain_grants", published.ID, 1, published.D())
+	e.releaseImportGrants(D{"grants": []any{D{"kind": "port", "grant": "pg1"}, D{"kind": "port", "grant": "pg2"}, D{"kind": "domain", "grant": "dg1"}}})
+	if p.Store.Get("port_grants", "pg1") == nil || p.Store.Get("port_grants", "pg2") != nil || p.Store.Get("domain_grants", "dg1") == nil {
+		t.Fatalf("grants: %s %s", encoded(p.Store.Objects("port_grants", 1)), encoded(p.Store.Objects("domain_grants", 1)))
 	}
 }

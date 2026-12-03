@@ -1,0 +1,14 @@
+{
+  "site": "lab",
+  "storage": "local-lvm",
+  "underlay_interface": "vmbr0",
+  "nodes": [
+    {"name": "pve1", "address": "10.0.10.11"}
+  ],
+  "exit_nodes": ["pve1"],
+  "public": {
+    "address": "192.0.2.10/24",
+    "gateway": "192.0.2.1",
+    "vlan": 100
+  }
+}

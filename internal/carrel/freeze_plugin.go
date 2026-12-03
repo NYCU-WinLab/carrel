@@ -15,12 +15,22 @@ import (
 // freezeNode is the node that runs a freeze plugin operation: prefer when it
 // reports the plugin, else the first undrained node that does, else "".
 func (e *Execution) freezeNode(prefer string) string {
+	nodes := e.P.nodeConfigs()
+	// Only a lab node: a private site's node never runs a freeze, even when
+	// a machine there names it (#1122).
+	if prefer != "" && !slices.ContainsFunc(nodes, func(n NodeConfig) bool { return n.Name == prefer }) {
+		return ""
+	}
 	if prefer != "" {
 		if _, ok := e.P.pluginInfo(prefer, frozenPlugin); ok {
 			return prefer
 		}
 	}
-	for _, n := range e.P.Nodes() {
+	if prefer != "" {
+		// Its backup storage is the site's own.
+		nodes = e.P.siteOfNode(prefer).Nodes
+	}
+	for _, n := range nodes {
 		if _, ok := e.P.pluginInfo(n.Name, frozenPlugin); ok && !e.drained(n.Name) {
 			return n.Name
 		}
@@ -28,12 +38,27 @@ func (e *Execution) freezeNode(prefer string) string {
 	return ""
 }
 
+// siteFreezeNode is the first undrained node of site s that reports the
+// freeze plugin, else the site's first node, for freezeNode to settle.
+func (e *Execution) siteFreezeNode(s site) string {
+	for _, n := range s.Nodes {
+		if _, ok := e.P.pluginInfo(n.Name, frozenPlugin); ok && !e.drained(n.Name) {
+			return n.Name
+		}
+	}
+	return s.first().Name
+}
+
 // freezeProblem says why this site cannot freeze machines now, or "": no
 // node reports the freeze plugin as supported. The reason is the first
 // node's own, from its Probe.
-func (p *Platform) freezeProblem() string {
+func (p *Platform) freezeProblem(s site) string {
+	if s.Kind == siteKindPrivate {
+		// Its backups would sit on its owner's host (#1098).
+		return "A private site does not offer this"
+	}
 	reason := "No node reports the freeze plugin"
-	for _, n := range p.Nodes() {
+	for _, n := range s.Nodes {
 		for _, pl := range p.Hub.Plugins(n.Name, time.Now()) {
 			if pl.Name != frozenPlugin {
 				continue
@@ -59,7 +84,7 @@ var processStart = time.Now()
 // operation has a run already sent. It waits pluginWaitForNode at most. A run
 // already sent then fails backend_unavailable, which a retry resumes.
 func (e *Execution) awaitFreezePlugin(tool string) {
-	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.freezeProblem() == "" {
+	if e.Op == nil || (tool != "machine_freeze" && tool != "machine_thaw") || e.P.anySiteFreezes() {
 		return
 	}
 	pending := pendingFreezeRun(e.Op, "freeze_run") || pendingFreezeRun(e.Op, "thaw_run")
@@ -76,7 +101,7 @@ func (e *Execution) awaitFreezePlugin(tool string) {
 		panic(Waiting{"waiting_for_plugin", now() + pluginRecheck})
 	}
 	if pending {
-		fail("backend_unavailable", "No node reports the freeze plugin", D{"recovery": "retry_infrastructure", "reason": e.P.freezeProblem()})
+		fail("backend_unavailable", "No node reports the freeze plugin", D{"recovery": "retry_infrastructure", "reason": e.P.freezeProblem(e.P.home())})
 	}
 }
 
@@ -90,9 +115,19 @@ func (p *Platform) anyAgentConnected() bool {
 	return false
 }
 
+// anySiteFreezes is whether some site can freeze machines now.
+func (p *Platform) anySiteFreezes() bool {
+	for _, s := range p.Sites() {
+		if p.freezeProblem(s) == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // requireFreeze fails a freeze or a thaw on a site that cannot run one.
-func (e *Execution) requireFreeze() {
-	if problem := e.P.freezeProblem(); problem != "" {
+func (e *Execution) requireFreeze(s site) {
+	if problem := e.P.freezeProblem(s); problem != "" {
 		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": problem})
 	}
 }
@@ -280,7 +315,7 @@ func (e *Execution) heldCall() *Execution {
 func (e *Execution) freezeAdmin(prefer, operation string, params D) D {
 	node := e.freezeNode(prefer)
 	if node == "" {
-		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": e.P.freezeProblem()})
+		fail("backend_unavailable", "Freezing machines is not set up on this site", D{"recovery": "contact_administrator", "reason": e.P.freezeProblem(e.P.home())})
 	}
 	return e.heldCall().freezeCall(node, operation, operation+"-"+randomID(), params, nil, "", func(D) {})
 }

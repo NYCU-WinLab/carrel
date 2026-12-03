@@ -3,6 +3,7 @@ package carrel
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,18 +54,18 @@ func TestValidateNodes(t *testing.T) {
 		{[]NodeConfig{{Name: "../x", Target: "a"}}, false},
 		{[]NodeConfig{{Name: "carrel01", Target: ""}}, false},
 	} {
-		c := Config{Nodes: tc.nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Database: "x.db"}
+		c := Config{Nodes: tc.nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}
 		if err := c.Validate(); (err == nil) != tc.ok {
 			t.Fatalf("%v: %v", tc.nodes, err)
 		}
 	}
 	// A list that is not a list, or an unknown key, is refused at load.
-	for _, text := range []string{`{"nodes": "carrel01"}`, `{"origin": "https://c.test", "issuer": "https://sso.test/realms/x", "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}], "cloudflare_tokne": "x"}`} {
+	for _, text := range []string{`{"nodes": "carrel01"}`, `{"origin": "https://c.test", "domain": "test", "issuer": "https://sso.test/realms/x", "oidc": {"admin_groups": ["a"], "member_groups": ["m"]}, "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}], "cloudflare_tokne": "x"}`} {
 		if _, err := LoadConfig([]byte(text)); err == nil {
 			t.Fatalf("accepted %s", text)
 		}
 	}
-	if c, err := LoadConfig([]byte(`{"origin": "https://carrel.winlab.tw", "issuer": "https://sso.test/realms/x", "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}]}`)); err != nil || c.ZoneDir != defaultZoneDir || c.GuestReadyTimeout != defaultGuestReady {
+	if c, err := LoadConfig([]byte(`{"origin": "https://carrel.winlab.tw", "domain": "winlab.tw", "issuer": "https://sso.test/realms/x", "oidc": {"admin_groups": ["a"], "member_groups": ["m"]}, "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}]}`)); err != nil || c.ZoneDir != defaultZoneDir || c.GuestReadyTimeout != defaultGuestReady {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 }
@@ -72,21 +73,21 @@ func TestValidateNodes(t *testing.T) {
 func TestPlacementPicksTheNodeWithTheMostMemoryThatAdmits(t *testing.T) {
 	p, b, _ := nodeFixture(t)
 	e := p.execution(context.Background())
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel02" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 	// carrel02 cannot hold 128 vCPU (32 CPUs x 4); neither can the others.
-	if err := attempt(func() { e.Place(129, 1024, 10) }); err == nil || obj(failureResult(err)["error"])["code"] != "capacity_exhausted" {
+	if err := attempt(func() { e.Place(p.home(), 129, 1024, 10) }); err == nil || obj(failureResult(err)["error"])["code"] != "capacity_exhausted" {
 		t.Fatalf("expected capacity_exhausted: %v", err)
 	}
 	// Memory admission is (192 - 8) * 0.9 = 165.6 GiB per node. A stopped
 	// 150 GiB machine still holds its memory on carrel02, so carrel03 wins.
 	p.Store.Put("machines", 10199, 1, D{"vmid": 10199, "tenant_n": 1, "name": "big", "node": "carrel02", "cpu": 1, "memory_mb": 150 * 1024, "disk_gb": 10})
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel03" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel03" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 	// 110 GiB fits on no node: 100 + 110 and 60 + 110 exceed 165.6, carrel02 is full.
-	if err := attempt(func() { e.Place(1, 110*1024, 10) }); err == nil {
+	if err := attempt(func() { e.Place(p.home(), 1, 110*1024, 10) }); err == nil {
 		t.Fatal("placed a machine no node admits")
 	}
 	_ = b
@@ -172,7 +173,7 @@ func TestUnknownNodeRecordsAndUnreachableNodesDoNotStopObservations(t *testing.T
 	p, b, _ := nodeFixture(t)
 	p.Store.Put("machines", 10150, 1, D{"vmid": 10150, "tenant_n": 1, "name": "gone", "node": "carrel09", "cpu": 1, "memory_mb": 1024, "disk_gb": 10})
 	e := p.execution(context.Background())
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel02" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 	if err := attempt(func() { p.nodeOf(D{"node": "carrel09"}) }); err == nil {
@@ -193,7 +194,7 @@ func TestUnknownNodeRecordsAndUnreachableNodesDoNotStopObservations(t *testing.T
 	if err := attempt(func() { e.Capacity(nil, false) }); err == nil {
 		t.Fatal("a fresh read skipped an unreachable node")
 	}
-	if node, _ := e.Place(1, 1024, 10); node.Name != "carrel02" {
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
 		t.Fatalf("placed on %s", node.Name)
 	}
 }
@@ -275,6 +276,9 @@ func TestReconcileContinuesPastAnUnreachableNode(t *testing.T) {
 	if !equal(r["unreachable_nodes"], []any{"carrel02"}) {
 		t.Fatal(encoded(r))
 	}
+	// The first pass hands the gateway sync to a background sender. Let it
+	// finish before swapping the backend it reads.
+	settleGateway(t, p)
 	b.call = func(r D, target string) (any, error) {
 		if r["op"] == "reconcile" && target == "node-01" {
 			return nil, Failure{D{"ok": false, "error": D{"code": "backend_unavailable"}}}
@@ -286,12 +290,23 @@ func TestReconcileContinuesPastAnUnreachableNode(t *testing.T) {
 	}
 }
 
-func TestValidateNodesNeedsTheSiteAddressAndOrigin(t *testing.T) {
+// A site may have no public address (#1252), and an origin defaults to
+// carrel.<domain>; a public address that is set must be IPv4.
+func TestValidateNodesChecksTheSiteAddressAndOrigin(t *testing.T) {
 	nodes := []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}
-	if err := (Config{Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Database: "x.db"}).Validate(); err != nil {
+	if err := (Config{Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []Config{{Nodes: nodes, Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {
+	if err := (Config{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db", SSHJump: true}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Config{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err == nil || !strings.Contains(err.Error(), "ssh_jump") {
+		t.Fatalf("no public address and no jump host: %v", err)
+	}
+	if c := (Config{Nodes: nodes, Domain: defaultDomain, Database: "x.db", SSHJump: true}).WithDefaults(); c.Origin != "https://carrel."+defaultDomain || c.Validate() != nil {
+		t.Fatalf("no origin: %q %v", c.Origin, c.Validate())
+	}
+	for _, c := range []Config{{Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("accepted %+v", c)
 		}
@@ -366,7 +381,7 @@ func TestPlacementReadsEveryNodeAtOnceAndSkipsADownNode(t *testing.T) {
 		}
 		return inner(r, target)
 	}
-	node, admission := p.execution(context.Background()).Place(1, 1024, 10)
+	node, admission := p.execution(context.Background()).Place(p.home(), 1, 1024, 10)
 	if most < 2 || node.Name == "carrel02" || !boolean(admission["accepted"]) {
 		t.Fatalf("most in flight %d, placed on %s", most, node.Name)
 	}
@@ -390,11 +405,11 @@ func TestPlacementSkipsANodeThatCannotRouteTenantTraffic(t *testing.T) {
 		return v, err
 	}
 	// node-02 has the most memory left, but its guests could not get out.
-	if node, _ := p.execution(context.Background()).Place(1, 1024, 10); node.Name == "carrel02" {
+	if node, _ := p.execution(context.Background()).Place(p.home(), 1, 1024, 10); node.Name == "carrel02" {
 		t.Fatal("placed a machine on a node without a tenant route")
 	}
 	route["node-01"], route["node-03"] = false, false
-	if attempt(func() { p.execution(context.Background()).Place(1, 1024, 10) }) == nil {
+	if attempt(func() { p.execution(context.Background()).Place(p.home(), 1, 1024, 10) }) == nil {
 		t.Fatal("placed a machine although no node routes tenant traffic")
 	}
 }
@@ -408,10 +423,10 @@ func TestNodeRefusalsAndNamesAreChecked(t *testing.T) {
 	if code(moreTelling(moreTelling(nil, full), outage)) != "capacity_exhausted" || code(moreTelling(moreTelling(nil, outage), full)) != "capacity_exhausted" {
 		t.Fatal("an outage hid a capacity refusal")
 	}
-	if checkInventoryNode(D{"node": "carrel02"}, nodeRef{"carrel01", "carrel-node"}) == nil {
+	if checkInventoryNode(D{"node": "carrel02"}, nodeRef{Name: "carrel01", Target: "carrel-node"}) == nil {
 		t.Fatal("a node under another name was accepted")
 	}
-	if checkInventoryNode(D{"node": "carrel01"}, nodeRef{"carrel01", "carrel-node"}) != nil {
+	if checkInventoryNode(D{"node": "carrel01"}, nodeRef{Name: "carrel01", Target: "carrel-node"}) != nil {
 		t.Fatal(nil)
 	}
 }
@@ -565,5 +580,69 @@ func TestABadGatewayPairStillReconcilesTheOtherNodes(t *testing.T) {
 	}
 	if gateway != 0 {
 		t.Fatal("a config that failed to build reached the gateway")
+	}
+}
+
+// Placement only looks at the nodes of the site it is given, even when
+// another site has more memory free.
+func TestPlacementStaysInItsSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	sites := p.Sites()
+	// carrel02 has the most memory free, but it belongs to the first site.
+	if node, _ := e.Place(p.home(), 1, 1024, 10); node.Name != "carrel02" {
+		t.Fatalf("first site placed on %s", node.Name)
+	}
+	if node, _ := e.Place(sites[1], 1, 1024, 10); node.Name != "carrel03" {
+		t.Fatalf("second site placed on %s", node.Name)
+	}
+	// A request the second site's only node cannot hold does not spill over.
+	if err := attempt(func() { e.Place(sites[1], 129, 1024, 10) }); err == nil {
+		t.Fatal("placed outside the site")
+	}
+	// Capacity counts only the sites it is given.
+	if c := e.Capacity(nil, false, sites[1]); c["node_count"] != nil || !strings.HasPrefix(str(c["scope"]), "carrel03;") {
+		t.Fatalf("second site capacity %v", c["scope"])
+	}
+	if n := num(e.Capacity(nil, false)["node_count"]); n != 3 {
+		t.Fatalf("node_count %v", n)
+	}
+}
+
+// A site with no nodes is refused by the config, and its capacity is empty
+// rather than every node's (#1077).
+func TestEmptySiteHasNoNodes(t *testing.T) {
+	c := Config{Sites: []SiteConfig{{Name: "b09"}}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "site b09: nodes must list at least one node") {
+		t.Fatalf("empty site: %v", err)
+	}
+	p, _, _ := nodeFixture(t)
+	e := p.execution(context.Background())
+	if caps, unavailable := e.nodeCapacities(site{Name: "empty"}, nil, false); len(caps) != 0 || unavailable != 0 {
+		t.Fatalf("empty site capacities = %v, %d", caps, unavailable)
+	}
+}
+
+// carrel -check-config reads the file before the upgrade renames the keys
+// of functions (#1268): it reads them under their new names, and a key
+// already under the new name wins. Serving still refuses the old name.
+func TestCheckConfigReadsUpgradedKeys(t *testing.T) {
+	const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	text := `{"origin": "https://carrel.winlab.tw", "domain": "winlab.tw", "issuer": "https://sso.test/realms/x", "oidc": {"admin_groups": ["a"], "member_groups": ["m"]}, "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}], "function_env_key": "` + key + `"}`
+	if _, err := LoadConfig([]byte(text)); err == nil || !strings.Contains(err.Error(), "function_env_key") {
+		t.Fatalf("serving took the old key: %v", err)
+	}
+	CheckingConfig = true
+	defer func() { CheckingConfig = false }()
+	c, err := LoadConfig([]byte(text))
+	if err != nil || c.ServiceEnvKey != key {
+		t.Fatalf("check-config: %v %q", err, c.ServiceEnvKey)
+	}
+	if string(renameUpgradedKeys([]byte(`{"function_env_key": "old", "service_env_key": "new"}`))) != `{"service_env_key":"new"}` {
+		t.Fatal("the new name did not win")
+	}
+	if string(renameUpgradedKeys([]byte(`[1]`))) != `[1]` {
+		t.Fatal("non-object content changed")
 	}
 }

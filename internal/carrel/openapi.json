@@ -1384,6 +1384,53 @@
         }
       }
     },
+    "/sites/v1/pair": {
+      "post": {
+        "x-carrel-audience": "agent",
+        "security": [],
+        "summary": "A private site's agent redeems its single-use pairing token, on the public pairing listener only",
+        "description": "Served on pairing_listen, never on the gateway or the agent listener. The token is in the body and is spent only when the request is filed; a bad body, CSR or node, a second site or a suspended tenant leaves it. Every token that does not pair gets the same 403. 5 requests per address (an IPv6 /64) at once, then 1 every 12 seconds; past that, 429 with Retry-After.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "token",
+                  "csr",
+                  "node"
+                ],
+                "maxProperties": 3,
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "description": "The cpt_ token site_pair showed"
+                  },
+                  "csr": {
+                    "type": "string",
+                    "description": "1 PEM certificate request for an ECDSA P-256 or Ed25519 key. The names it asks for are ignored."
+                  },
+                  "node": {
+                    "type": "string",
+                    "description": "The Proxmox node name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "$ref": "#/components/responses/Ok"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/sites/v1/agent/claim": {
       "post": {
         "x-carrel-audience": "internal",
@@ -1530,6 +1577,69 @@
               "schema": {
                 "type": "string",
                 "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/sites/v1/agent/guest/{kind}": {
+      "post": {
+        "x-carrel-audience": "internal",
+        "security": [
+          {
+            "agentToken": []
+          }
+        ],
+        "summary": "A private site's agent relays one guest request: kind status (a readiness report) or keys (a key pull), with the guest address it saw",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status",
+                "keys"
+              ]
+            }
+          },
+          {
+            "name": "node",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "body"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "object"
+                  }
+                }
               }
             }
           }

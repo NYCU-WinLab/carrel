@@ -113,12 +113,22 @@ func pluginSchemaProblem(op PluginOperation) string {
 	return ""
 }
 
-// pluginRegistry is every plugin tool some node reports supported now, by
-// name, and why each other reported operation is not a tool.
+// pluginRegistry is every plugin tool some node of any site reports
+// supported now, by name, and why each other reported operation is not a
+// tool. It is the one registry; a tool records the nodes that serve it, and
+// so the sites (#1052).
 func (p *Platform) pluginRegistry() (map[string]*pluginTool, map[string]string) {
+	tools, left := p.pluginRegistryOf(p.nodeConfigs())
+	p.rememberPluginTools(tools, p.reportedQuota(time.Now()))
+	return tools, left
+}
+
+// pluginRegistryOf is the registry as the given nodes report it: the view of
+// one site. It does not write the remembered tools.
+func (p *Platform) pluginRegistryOf(nodes []NodeConfig) (map[string]*pluginTool, map[string]string) {
 	tools, left := map[string]*pluginTool{}, map[string]string{}
 	now := time.Now()
-	for _, n := range p.Config.Nodes {
+	for _, n := range nodes {
 		for _, pl := range p.Hub.Plugins(n.Name, now) {
 			// carrel runs the freeze plugin under its own machine_freeze and
 			// machine_thaw (#720): none of its operations is a tool.
@@ -157,7 +167,6 @@ func (p *Platform) pluginRegistry() (map[string]*pluginTool, map[string]string) 
 			}
 		}
 	}
-	p.rememberPluginTools(tools, p.reportedQuota(now))
 	return tools, left
 }
 
@@ -182,16 +191,26 @@ func (p *Platform) pluginOperation(node, plugin, operation string) (PluginOperat
 }
 
 // pluginCatalog is what catalog_get shows of plugins: the tools, and the
-// reported operations left out with the reason.
-func (p *Platform) pluginCatalog() D {
-	tools, left := p.pluginRegistry()
+// reported operations left out with the reason, as the site's own nodes
+// report them.
+func (p *Platform) pluginCatalog(s site) D {
+	tools, left := p.pluginRegistryOf(s.Nodes)
 	list := []D{}
 	for _, t := range tools {
+		nodes := []string{}
+		for _, n := range t.Nodes {
+			if s.has(n) {
+				nodes = append(nodes, n)
+			}
+		}
+		if len(nodes) == 0 {
+			continue
+		}
 		access := "admin"
 		if t.Member {
 			access = "member"
 		}
-		entry := D{"tool": t.Name, "plugin": t.Plugin, "operation": t.Operation, "access": access, "read_only": t.ReadOnly, "nodes": t.Nodes}
+		entry := D{"tool": t.Name, "plugin": t.Plugin, "operation": t.Operation, "access": access, "read_only": t.ReadOnly, "nodes": nodes}
 		if t.ObjectKind != "" {
 			entry["object"] = D{"kind": t.ObjectKind, "effect": t.ObjectEffect}
 		}
@@ -284,7 +303,7 @@ func checkPluginArgs(schema json.RawMessage, a D) {
 func (e *Execution) submitPlugin(pt *pluginTool, a, w D) D {
 	p := e.P
 	if !pt.Member && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	sel, _ := e.Ctx.Value(selectionKey{}).(selection)
 	if sel.readOnly && !pt.ReadOnly {
@@ -436,7 +455,7 @@ func (e *Execution) pluginInline(pt *pluginTool, a, w, t D) D {
 	}
 	sel, _ := e.Ctx.Value(selectionKey{}).(selection)
 	if !op.Member && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	if sel.readOnly && !op.ReadOnly {
 		fail("forbidden", "This tool changes state; call it on /mcp")
@@ -499,16 +518,18 @@ func (e *Execution) pluginInline(pt *pluginTool, a, w, t D) D {
 			if row != nil {
 				object["state"], view = row.State, pluginObjectView(*row)
 			}
+			// On the machine's site, as planPluginObject checks it.
+			site := e.P.siteOf(m).Name
 			if dry {
-				before = e.Quota(t)
+				before = e.Quota(t, site)
 				planned["quota_after"] = before
 			}
 			switch {
 			case charge != nil:
 				object["charge"] = charge
-				planned["quota_after"] = e.Quota(t, e.pluginDelta(n, charge))
+				planned["quota_after"] = e.Quota(t, site, e.pluginDelta(n, charge))
 			case dry && op.ObjectEffect == "delete":
-				planned["quota_after"] = e.Quota(t, e.pluginFreed(n, []pluginObject{*row}))
+				planned["quota_after"] = e.Quota(t, site, e.pluginFreed(n, []pluginObject{*row}))
 			}
 			planned["object"], planned[op.ObjectKind] = object, view
 		}
@@ -569,7 +590,7 @@ func (e *Execution) dispatchPlugin(a, w D) D {
 	node := ""
 	if pt != nil {
 		if !pt.Member && !boolean(w["admin"]) {
-			fail("forbidden", "winlab-admin membership required")
+			fail("forbidden", "admin membership required")
 		}
 		if id := obj(e.Op["machine_target"])["vmid"]; id != nil {
 			if n := e.P.nodeOf(e.S.Get("machines", str(id))).Name; contains(pt.Nodes, n) {
@@ -594,7 +615,7 @@ func (e *Execution) dispatchPlugin(a, w D) D {
 	op, _ := e.P.pluginOperation(node, str(plug["plugin"]), str(plug["operation"]))
 	// The node that runs it decides the access, whatever another node reports.
 	if !op.Member && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	if boolean(plug["caller_read_only"]) && !op.ReadOnly {
 		fail("forbidden", "This tool changes state; call it on /mcp")
@@ -656,7 +677,7 @@ func (e *Execution) prepareRun(node string, op PluginOperation, a D) {
 }
 
 func (p *Platform) nodeTarget(name string) string {
-	for _, n := range p.Config.Nodes {
+	for _, n := range p.nodeConfigs() {
 		if n.Name == name {
 			return n.Target
 		}
@@ -870,7 +891,7 @@ func (e *Execution) FinishPlugin() D {
 			r[kind+"_storage"] = s
 		}
 		if before := obj(plug["quota_before"]); len(before) > 0 {
-			r = mutationResult(before, merge(r, D{"quota_after": e.Quota(t)}), false)
+			r = mutationResult(before, merge(r, D{"quota_after": e.Quota(t, "")}), false)
 		}
 	}
 	return r

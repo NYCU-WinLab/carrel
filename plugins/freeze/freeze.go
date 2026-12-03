@@ -13,8 +13,9 @@
 //	CARREL_PVE_NODE       the PVE node name, which can differ from the host name
 //	CARREL_PVE_CA         /etc/carrel/plugins/freeze-ca.pem unless set
 //	CARREL_BACKUP_STORAGE the backup storage; with none the site cannot freeze
-//	CARREL_FREEZE_VERIFY_WAIT seconds to wait for a backup's verification, 1800 unless set
+//	CARREL_FREEZE_VERIFY_WAIT seconds to wait for a backup's verification on a Proxmox Backup Server, 1800 unless set
 //	CARREL_GUEST_STORAGE  the site's guest storage, where a thaw restores the disks
+//	CARREL_TENANT_POOL    the PVE pool a thaw restores the machine into; with none a restore names no pool
 package freeze
 
 import (
@@ -23,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -48,6 +50,10 @@ type server struct {
 	pve *pve
 	// storage is the backup storage, from CARREL_BACKUP_STORAGE.
 	storage string
+	// former are backup storages the site used before, from
+	// CARREL_FORMER_BACKUP_STORAGES: a machine frozen there still thaws from
+	// there, and its backup is deleted there; nothing new goes to them.
+	former []string
 	// guestStorage is the site's guest storage, from CARREL_GUEST_STORAGE:
 	// a thaw restores the disks there, as the node agent does.
 	guestStorage string
@@ -77,7 +83,7 @@ func Describe() *pluginpb.DescribeResponse {
 		Operations: []*pluginpb.OperationType{
 			{Name: "freeze", Member: true, Toolset: "machines", DryRun: true, Idempotent: true,
 				ObjectKind: "frozen", ObjectEffect: "create", ObjectParam: "machine", Stopped: true, Confirm: true,
-				Description: "Park a stopped machine: carrel backs it up to the Proxmox Backup Server, verifies the backup and only then removes it from the cluster. " +
+				Description: "Park a stopped machine: carrel backs it up to the site's backup storage and only then removes it from the cluster; on a Proxmox Backup Server it first waits for the backup's verification. " +
 					"While frozen it releases vcpu, memory_mb, disk_gb and machines and charges its disk size to frozen_gb; its name, internal address, domains, ports and peers stay. " +
 					"Refused unless the machine is shut down, has no disk snapshots, and has released any public IP, fixed public port or special domain it holds. " +
 					"A failed or unverified backup leaves the machine untouched. The backup is the only copy: freezing is not an off-site backup. " +
@@ -115,7 +121,84 @@ func (s *server) Probe(ctx context.Context, _ *pluginpb.ProbeRequest) (*pluginpb
 	if len(missing) > 0 {
 		return &pluginpb.ProbeResponse{Reason: "the token lacks " + strings.Join(missing, ", ")}, nil
 	}
-	return &pluginpb.ProbeResponse{Supported: true}, nil
+	st, problem, err := s.backupStore(ctx)
+	if err != nil {
+		return &pluginpb.ProbeResponse{Reason: "the backup storage cannot be read: " + err.Error()}, nil
+	}
+	if problem != "" {
+		return &pluginpb.ProbeResponse{Reason: problem}, nil
+	}
+	if st.Shared == 0 {
+		// carrel places a thaw on any node that runs the plugin, and the
+		// sweep and a delete run on one too: each must find the backup.
+		nodes, err := s.pve.nodeCount(ctx)
+		if err != nil {
+			return &pluginpb.ProbeResponse{Reason: "the cluster's nodes cannot be listed: " + err.Error()}, nil
+		}
+		if nodes > 1 {
+			return &pluginpb.ProbeResponse{Reason: fmt.Sprintf("the backup storage %s is local to each node and the cluster has %d nodes: "+
+				"a thaw on another node would not find the backup; freeze to a shared storage", s.storage, nodes)}, nil
+		}
+	}
+	if slow := s.listsLate(ctx); slow != "" {
+		return &pluginpb.ProbeResponse{Reason: slow}, nil
+	}
+	// A supported plugin says here which of the 2 a freeze does (#992).
+	how := fmt.Sprintf("a freeze waits for the verification of its backup on %s (%s)", s.storage, st.Type)
+	if !st.verifies() {
+		how = fmt.Sprintf("%s (%s) verifies no backup: a freeze goes on once the backup task ended well and the backup is on the storage", s.storage, st.Type)
+	}
+	return &pluginpb.ProbeResponse{Supported: true, Reason: how}, nil
+}
+
+// listWait is how long this node may take to list the backups on the
+// storage. A run reads that list inside one call from the agent, which gives
+// a plugin 5 seconds: on a node that needs longer a freeze would start and
+// never end (#992).
+var listWait = 3 * time.Second
+
+// noGuest is the highest VMID PVE takes: the list Probe asks for is the
+// backups of a guest no site has, so it costs the storage's check and no more.
+const noGuest = "999999999"
+
+// listsLate is why this node cannot follow a backup on the storage, or "".
+// Before PVE lists a storage's content it checks the storage, and a slow
+// check is the node's, not the cluster's: an NFS server that drops port 111
+// costs 10 seconds each time.
+func (s *server) listsLate(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(ctx, listWait)
+	defer cancel()
+	_, err := s.pve.backupList(ctx, s.storage, url.Values{"content": {"backup"}, "vmid": {noGuest}})
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.DeadlineExceeded):
+		return fmt.Sprintf("node %s needs more than %s to list the backups on %s, and a freeze reads that list as it goes: "+
+			"PVE's check of the storage is slow (on NFS, let the node reach port 111 of the server)", s.pve.node, listWait, s.storage)
+	}
+	return fmt.Sprintf("node %s cannot list the backups on %s: %v", s.pve.node, s.storage, err)
+}
+
+// backupStore is the site's backup storage as the cluster configures it,
+// or why a freeze cannot go to it.
+func (s *server) backupStore(ctx context.Context) (*backupStore, string, error) {
+	return s.backupStoreOf(ctx, s.storage)
+}
+
+// backupStoreOf reads a backup storage: the site's, or one it used before.
+func (s *server) backupStoreOf(ctx context.Context, storage string) (*backupStore, string, error) {
+	st, err := s.pve.storageOf(ctx, storage)
+	switch {
+	case err != nil:
+		return nil, "", err
+	case st == nil:
+		return nil, fmt.Sprintf("the backup storage %s is not on node %s", storage, s.pve.node), nil
+	case st.Disable != 0:
+		return nil, fmt.Sprintf("the backup storage %s is disabled", storage), nil
+	case !st.holdsBackups():
+		return nil, fmt.Sprintf("the storage %s does not hold backups: add the content type backup to it", storage), nil
+	}
+	return st, "", nil
 }
 
 // taskWindow is how far before a request, in seconds, the tasks it may be
@@ -220,11 +303,21 @@ func (s *server) StartOperation(ctx context.Context, req *pluginpb.StartRequest)
 	if snaps > 0 {
 		return nil, refuse(codes.FailedPrecondition, "the machine has disk snapshots; a machine with snapshots does not freeze")
 	}
+	// The storage's type says whether a backup on it is ever verified. It is
+	// read before the backup and kept with the run: a type that cannot be
+	// read never counts as "verifies nothing" (#992).
+	st, problem, err := s.backupStore(ctx)
+	if err != nil {
+		return nil, refuse(codes.Unavailable, "read the backup storage: %v", err)
+	}
+	if problem != "" {
+		return nil, refuse(codes.FailedPrecondition, "%s", problem)
+	}
 	if req.DryRun {
 		return done(req.IdempotencyKey, "succeeded"), nil
 	}
 	r := &run{Key: req.IdempotencyKey, Operation: req.Operation, Kind: kind, VMID: vmid,
-		Phase: "backup", Storage: s.storage, Note: s.notePrefix() + req.IdempotencyKey}
+		Phase: "backup", Storage: s.storage, Note: s.notePrefix() + req.IdempotencyKey, Unverified: !st.verifies()}
 	if err := s.prove(ctx, r); err != nil {
 		return nil, refuse(codes.Unavailable, "%v", err)
 	}
@@ -321,7 +414,7 @@ func (s *server) unchanged(ctx context.Context, r *run) (bool, error) {
 }
 
 // changed is the message of a run whose machine changed after the backup.
-const changed = "the machine changed while it was backed up; the backup was removed"
+const changed = "the machine changed while it was backed up"
 
 func (s *server) fail(r *run, message string) {
 	r.Done, r.State, r.Error = true, "failed", message
@@ -347,7 +440,13 @@ func (s *server) answer(ctx context.Context, r *run) *pluginpb.Operation {
 			op.Result = r.Result
 		} else if r.State == "succeeded" {
 			// The machine is gone from the cluster; the backup is its only copy.
-			res, _ := json.Marshal(map[string]any{"gone": true, "backup": map[string]any{"volid": r.Volid, "size": r.Size, "note": r.Note, "verification": "ok"}})
+			// "none" is a storage that verifies no backup, never a backup
+			// that went unverified: that one ends the run as failed.
+			verification := "ok"
+			if r.Unverified {
+				verification = "none"
+			}
+			res, _ := json.Marshal(map[string]any{"gone": true, "backup": map[string]any{"volid": r.Volid, "size": r.Size, "note": r.Note, "verification": verification}})
 			op.Result = string(res)
 		}
 	}
@@ -379,6 +478,8 @@ func (s *server) follow(ctx context.Context, r *run) {
 			again = s.followVerify(ctx, r)
 		case "destroy":
 			again = s.followDestroy(ctx, r)
+		case "remove":
+			again = s.followUnwind(ctx, r)
 		default:
 			s.fail(r, "the run is in no known phase")
 		}
@@ -444,7 +545,9 @@ func (s *server) followBackup(ctx context.Context, r *run) bool {
 }
 
 // followVerify waits for the backup server to verify the backup, protects
-// it, and starts the removal of the machine.
+// it if the backup task did not, and starts the removal of the machine. On a storage that verifies no
+// backup there is no state to wait for: the backup task ended well
+// (followBackup) and the backup is listed here with its size.
 func (s *server) followVerify(ctx context.Context, r *run) bool {
 	b, err := s.pve.backupOf(ctx, r.Storage, r.VMID, r.Note)
 	if err != nil {
@@ -455,17 +558,26 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 		s.abort(ctx, r, "the backup is not on the storage; the machine is unchanged")
 		return false
 	}
+	// The run skips the wait because the storage kept files when it began. A
+	// backup that is no file says the storage is another one now, such as a
+	// Proxmox Backup Server under the same name: nothing vouches for it.
+	if r.Unverified && !fileBackup(b.Volid) {
+		s.abort(ctx, r, "the backup "+b.Volid+" is not a file on the storage, so the storage is not what it was when the freeze began; the machine is unchanged")
+		return false
+	}
 	overdue := s.now().Unix() >= r.VerifyBy
-	switch b.Verification.State {
-	case "failed":
-		s.abort(ctx, r, "the backup failed its verification and was removed; the machine is unchanged")
-		return false
-	case "ok":
-	default:
-		if overdue {
-			s.abort(ctx, r, "the backup was not verified in time; it was removed and the machine is unchanged")
+	if !r.Unverified {
+		switch b.Verification.State {
+		case "failed":
+			s.abort(ctx, r, "the backup failed its verification; the machine is unchanged")
+			return false
+		case "ok":
+		default:
+			if overdue {
+				s.abort(ctx, r, "the backup was not verified in time; the machine is unchanged")
+			}
+			return false
 		}
-		return false
 	}
 	// The wait can take minutes: the machine must be what the backup holds.
 	// A start and a stop in the wait leave it stopped, so power is not enough.
@@ -479,7 +591,7 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 		if err := s.pve.protect(ctx, r.Storage, b.Volid, true); err != nil {
 			slog.Warn("freeze_protect_failed", "key", r.Key, "error", err)
 			if overdue {
-				s.abort(ctx, r, "the backup could not be protected; it was removed and the machine is unchanged")
+				s.abort(ctx, r, "the backup could not be protected; the machine is unchanged")
 			}
 			return false
 		}
@@ -491,8 +603,10 @@ func (s *server) followVerify(ctx context.Context, r *run) bool {
 			return false
 		}
 	}
-	if b.Size <= 0 || !backupVolume.MatchString(b.Volid) {
-		s.abort(ctx, r, "the backup could not be verified; the machine is unchanged")
+	// A thaw and a delete find the backup by the machine's VMID in its volume:
+	// one they would refuse must not be the machine's only copy.
+	if b.Size <= 0 || !backupVolume.MatchString(b.Volid) || volidVMID(b.Volid) != r.VMID {
+		s.abort(ctx, r, "the backup has no size or no volume the plugin knows; the machine is unchanged")
 		return false
 	}
 	r.Volid, r.Size = b.Volid, b.Size
@@ -512,7 +626,20 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 			r.Done, r.State = true, "succeeded"
 			return false
 		}
-		// Nothing is removed yet: the last chance to see a change.
+		// Nothing is removed yet. The backup must still be there, whole and
+		// protected: a storage that keeps files protects a backup by a marker
+		// beside it, and writes one for a file that is gone.
+		b, err := s.pve.backupVolid(ctx, r.Storage, r.VMID, r.Volid)
+		if err != nil {
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
+		}
+		if b == nil || b.Size <= 0 || b.Protected == 0 || !s.ownBackup(b, r.Note) {
+			s.abort(ctx, r, "the backup "+r.Volid+" is no longer whole and protected on the storage; the machine is unchanged")
+			return false
+		}
+		// The machine last: the look at the storage takes time, and a start
+		// in it would be a change the backup does not hold.
 		if same, err := s.unchanged(ctx, r); err != nil {
 			return false
 		} else if !same {
@@ -544,16 +671,47 @@ func (s *server) followDestroy(ctx context.Context, r *run) bool {
 }
 
 // abort ends the run as failed and removes the backup it made, if any: the
-// machine is as it was.
+// machine is as it was. The removal is a PVE task, so the run stays open in
+// phase remove until the task has ended.
 func (s *server) abort(ctx context.Context, r *run, message string) {
-	if b, err := s.pve.backupOf(ctx, r.Storage, r.VMID, r.Note); err != nil {
-		message += "; the backup could not be looked up"
-	} else if b != nil {
-		if err := s.pve.removeBackup(ctx, r.Storage, b); err != nil {
-			message += "; the backup " + b.Volid + " could not be removed: " + err.Error()
+	r.Phase, r.UPID, r.Before, r.SentAt, r.Error = "remove", "", nil, 0, message
+	s.followUnwind(ctx, r)
+}
+
+// followUnwind removes the backup of a freeze that failed or was cancelled,
+// and ends the run once the removal has ended. r.Error holds the message.
+// A backup that cannot be looked up leaves the run open.
+func (s *server) followUnwind(ctx context.Context, r *run) bool {
+	end := func(message string) {
+		s.fail(r, message)
+		if r.Cancelled {
+			r.State = "cancelled"
 		}
 	}
-	s.fail(r, message)
+	var b *backup
+	if r.UPID == "" {
+		var err error
+		if b, err = s.pve.backupOf(ctx, r.Storage, r.VMID, r.Note); err != nil {
+			// Unknown either way: the next look asks again.
+			slog.Warn("freeze_backup_unreadable", "key", r.Key, "error", err)
+			return false
+		}
+	}
+	removing := r.UPID != "" || b != nil
+	ended, kept, cause := s.removeStep(ctx, r, b)
+	if !ended {
+		return false
+	}
+	// The message says what happened to the backup only once it has.
+	message := r.Error
+	switch {
+	case kept != nil:
+		message += "; the backup " + kept.Volid + " could not be removed: " + cause
+	case removing:
+		message += "; the backup was removed"
+	}
+	end(message)
+	return false
 }
 
 func (s *server) GetOperation(ctx context.Context, req *pluginpb.GetRequest) (*pluginpb.Operation, error) {
@@ -609,7 +767,7 @@ func (s *server) Cancel(ctx context.Context, req *pluginpb.CancelRequest) (*plug
 				return nil, refuse(codes.Unavailable, "save the run: %v", err)
 			}
 		}
-	} else if !r.Done && r.Phase != "destroy" {
+	} else if !r.Done && r.Phase != "destroy" && r.Phase != "remove" {
 		if r.UPID != "" {
 			if ended, _, err := s.pve.taskStatus(ctx, r.UPID); err == nil && !ended {
 				if err := s.pve.stopTask(ctx, r.UPID); err != nil {
@@ -617,8 +775,8 @@ func (s *server) Cancel(ctx context.Context, req *pluginpb.CancelRequest) (*plug
 				}
 			}
 		}
+		r.Cancelled = true
 		s.abort(ctx, r, "cancelled")
-		r.State = "cancelled"
 		if err := s.runs.save(r); err != nil {
 			return nil, refuse(codes.Unavailable, "save the run: %v", err)
 		}
@@ -635,6 +793,11 @@ func newServer() *server {
 		storage:      strings.TrimSpace(os.Getenv("CARREL_BACKUP_STORAGE")),
 		guestStorage: strings.TrimSpace(os.Getenv("CARREL_GUEST_STORAGE")), site: strings.TrimSpace(os.Getenv("CARREL_SITE")),
 		verifyWait: defaultVerifyWait}
+	for _, f := range strings.Split(os.Getenv("CARREL_FORMER_BACKUP_STORAGES"), ",") {
+		if f = strings.TrimSpace(f); f != "" && f != s.storage {
+			s.former = append(s.former, f)
+		}
+	}
 	if v := strings.TrimSpace(os.Getenv("CARREL_FREEZE_VERIFY_WAIT")); v != "" {
 		// Seconds; at most an hour, as the node agent bounded it.
 		n, err := strconv.Atoi(v)
@@ -670,6 +833,12 @@ func newServer() *server {
 		if err != nil {
 			s.problem = err.Error()
 		}
+		if p != nil {
+			// The pool a restored guest joins (#984). Only configure-freeze-plugin.py
+			// writes it, after it creates the pool: naming a pool PVE does not have
+			// fails every restore, so a site that never ran the script sends none.
+			p.pool = strings.TrimSpace(os.Getenv("CARREL_TENANT_POOL"))
+		}
 		s.pve = p
 	}
 	return s
@@ -689,4 +858,4 @@ var sitePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 // notePrefix starts the notes of every backup a freeze of this site makes.
 func (s *server) notePrefix() string { return freezeNote + s.site + " " }
 
-var backupVolume = regexp.MustCompile(`^[a-z][a-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)
+var backupVolume = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]*:backup/[A-Za-z0-9_./:+-]+$`)

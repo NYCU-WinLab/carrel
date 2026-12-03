@@ -27,10 +27,15 @@ type thawNode struct {
 	restoreExit       string // exit status of the restore task, "OK" unless set
 	restoreLeavesHalf bool   // a failed restore leaves the guest locked
 	removeFails       bool   // the backup cannot be removed
+	imgdelExit        string // exit status of the removal task, OK unless set
+	imgdelPolls       int    // looks at the removal task's state that find it running
+	imgdelOf          string // the backup the removal task removes
 	discardExit       string
-	running           bool // the restore task has not ended
-	refuseLocked      bool // PVE refuses to destroy a locked guest, as it does for a token
-	refuseLockedNow   bool // the same, but before a task starts, as for a container
+	running           bool   // the restore task has not ended
+	refuseLocked      bool   // PVE refuses to destroy a locked guest, as it does for a token
+	refuseLockedNow   bool   // the same, but before a task starts, as for a container
+	storeType         string // "pbs" unless set
+	storeFails        bool   // the storage configuration answers 500
 	calls             []string
 	backups           map[string]*thawBackup
 	tasks             []taskEntry
@@ -94,7 +99,7 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(c)
 	case r.Method == "POST" && path == "/nodes/pve/qemu":
 		n.restoreForm = r.Form
-		if r.Form.Get("vmid") != "10100" || r.Form.Get("archive") != volid || r.Form.Get("storage") != "tank" {
+		if r.Form.Get("vmid") != "10100" || n.backups[r.Form.Get("archive")] == nil || r.Form.Get("storage") != "tank" {
 			http.Error(w, "bad request", 400)
 			return
 		}
@@ -136,19 +141,41 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					reply(map[string]any{"status": "running"})
 					return
 				}
+				if t.typ == "imgdel" && n.imgdelPolls > 0 {
+					n.imgdelPolls--
+					reply(map[string]any{"status": "running"})
+					return
+				}
+				if t.typ == "imgdel" && t.exit == "OK" {
+					delete(n.backups, n.imgdelOf)
+				}
 				reply(map[string]any{"status": "stopped", "exitstatus": t.exit})
 				return
 			}
 		}
 		http.NotFound(w, r)
+	case r.Method == "GET" && path == "/storage/pbs":
+		typ := n.storeType
+		if typ == "" {
+			typ = "pbs"
+		}
+		var stores []map[string]any
+		if !n.storeFails {
+			stores = []map[string]any{{"storage": "pbs", "type": typ, "content": "backup", "shared": 1}}
+		}
+		storeConfig(w, "pbs", stores)
 	case r.Method == "GET" && path == content:
 		list := []map[string]any{}
 		for id, b := range n.backups {
-			if v := r.Form.Get("vmid"); v != "" && !strings.Contains(id, "/"+v+"/") {
+			if v := r.Form.Get("vmid"); v != "" && !strings.Contains(id, "/"+v+"/") && !strings.Contains(id, "-"+v+"-") {
 				continue
 			}
-			list = append(list, map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected, "ctime": b.ctime,
-				"verification": map[string]any{"state": b.verified}})
+			entry := map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected, "ctime": b.ctime}
+			// Only a Proxmox Backup Server lists a verification state.
+			if b.verified != "" {
+				entry["verification"] = map[string]any{"state": b.verified}
+			}
+			list = append(list, entry)
 		}
 		reply(list)
 	case r.Method == "PUT" && strings.HasPrefix(path, content+"/"):
@@ -165,8 +192,9 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "storage error", 500)
 			return
 		}
-		delete(n.backups, id)
-		reply(nil)
+		// PVE removes the backup in the task, when it ends.
+		n.imgdelOf = id
+		reply(n.task("imgdel", n.imgdelExit))
 	default:
 		http.NotFound(w, r)
 	}
@@ -314,6 +342,7 @@ func TestALockedHalfRefusedAtOnceSaysHowToRemoveIt(t *testing.T) {
 // its mount points on "local".
 func TestAContainerRestoreNamesTheGuestStorage(t *testing.T) {
 	var form url.Values
+	t.Setenv("CARREL_TENANT_POOL", "")
 	s := fixtureWith(t, "pbs", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		form = r.Form
@@ -324,6 +353,29 @@ func TestAContainerRestoreNamesTheGuestStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if form.Get("storage") != "tank" || form.Get("ostemplate") != ct || form.Get("restore") != "1" {
+		t.Fatalf("form %v", form)
+	}
+	// No CARREL_TENANT_POOL: the configure script never ran, the pool may not
+	// exist, and naming it would fail the restore.
+	if _, ok := form["pool"]; ok {
+		t.Fatalf("a restore without CARREL_TENANT_POOL must name no pool: %v", form)
+	}
+}
+
+// With CARREL_TENANT_POOL set, a restore names that pool.
+func TestAVMRestoreNamesThePool(t *testing.T) {
+	var form url.Values
+	t.Setenv("CARREL_TENANT_POOL", "carrel-tenants")
+	s := fixtureWith(t, "pbs", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		form = r.Form
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": "UPID:pve:1:1:1:qmrestore:10100:root@pam!carrel-freeze:"})
+	})
+	vm := "pbs:backup/vm/10100/2026-11-27T00:00:00Z"
+	if _, err := s.pve.start(context.Background(), &run{Phase: "restore", Kind: "vm", VMID: 10100, Volid: vm, Target: s.guestStorage}); err != nil {
+		t.Fatal(err)
+	}
+	if form.Get("pool") != "carrel-tenants" || form.Get("archive") != vm {
 		t.Fatalf("form %v", form)
 	}
 }
@@ -429,6 +481,85 @@ func TestDeleteFrozenReportsABackupThatStays(t *testing.T) {
 	}
 }
 
+func TestDeleteFrozenReportsAFailedRemovalTask(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "proxmox-backup-client failed: permission check failed - missing Datastore.Prune"
+	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
+	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || !strings.Contains(op.Error, "Datastore.Prune") || n.backups[volid] == nil {
+		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestDeleteFrozenPutsTheProtectionBackWhenTheRemovalTaskFails(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "permission check failed"
+	op := finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey)
+	if op.State != "failed" || n.backups[volid] == nil || n.backups[volid].protected != 1 {
+		t.Fatalf("op %+v backup %+v", op, n.backups[volid])
+	}
+}
+
+func TestDeleteFrozenFollowsARunningRemovalTaskAcrossCalls(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelPolls = 3
+	key := start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey
+	for i := 0; i < 3; i++ {
+		if op := get(t, s, key); op.Done || op.State != "running" || n.backups[volid] == nil {
+			t.Fatalf("look %d: op %+v", i, op)
+		}
+	}
+	op := finish(t, s, key)
+	if op.State != "succeeded" || len(n.backups) != 0 || n.called("DELETE /nodes/pve/storage") != 1 {
+		t.Fatalf("op %+v calls %v", op, n.calls)
+	}
+}
+
+func TestDeleteFrozenStaysRunningWhenTheCallEndsMidTask(t *testing.T) {
+	for _, exit := range []string{"OK", "permission check failed"} {
+		s, n := thawSite(t)
+		n.imgdelPolls, n.imgdelExit = 1, exit
+		key := start(t, s, deleteReq("d1", `{"volid":"`+volid+`"}`)).IdempotencyKey
+		// The agent's deadline for the call has passed: nothing can be read.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		op, err := s.GetOperation(ctx, &pluginpb.GetRequest{IdempotencyKey: key})
+		if err != nil || op.Done || op.State != "running" || op.Task == "" {
+			t.Fatalf("%s: op %+v %v", exit, op, err)
+		}
+		op = finish(t, s, key)
+		if exit == "OK" && (op.State != "succeeded" || len(n.backups) != 0) {
+			t.Fatalf("%s: op %+v", exit, op)
+		}
+		if exit != "OK" && (op.State != "failed" || !strings.Contains(op.Error, exit) || n.backups[volid] == nil) {
+			t.Fatalf("%s: op %+v", exit, op)
+		}
+		if n.called("DELETE /nodes/pve/storage") != 1 {
+			t.Fatalf("%s: calls %v", exit, n.calls)
+		}
+	}
+}
+
+func TestSweepReportsARemovalStillRunningAsPending(t *testing.T) {
+	s, n := thawSite(t)
+	old := time.Now().Add(-30 * 24 * time.Hour).Unix()
+	n.backups = map[string]*thawBackup{"pbs:backup/vm/3/a": {notes: "carrel-freeze b09 orphan", ctime: old, verified: "ok"}}
+	n.imgdelPolls = 5
+	op := start(t, s, &pluginpb.StartRequest{Operation: "backup-sweep", Params: `{"older_than":604800}`})
+	res := resultOf(t, op)
+	if pending, _ := res["pending"].([]any); len(pending) != 1 || pending[0] != "pbs:backup/vm/3/a" || len(res["removed"].([]any)) != 0 || len(res["failed"].([]any)) != 0 {
+		t.Fatalf("result %v", res)
+	}
+}
+
+func TestAThawKeepsABackupWhoseRemovalTaskFailed(t *testing.T) {
+	s, n := thawSite(t)
+	n.imgdelExit = "permission check failed"
+	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
+	if op.State != "succeeded" || n.backups[volid] == nil || !strings.Contains(op.Result, `"backup_removed":false`) {
+		t.Fatalf("op %+v", op)
+	}
+}
+
 func TestDeleteFrozenNeverRemovesAnotherBackup(t *testing.T) {
 	s, n := thawSite(t)
 	n.backups[volid].notes = "nightly"
@@ -505,5 +636,75 @@ func TestSweepListsOnlyBackupsNoRecordOwns(t *testing.T) {
 	op = start(t, s, req)
 	if removed := resultOf(t, op)["removed"].([]any); len(removed) != 1 || removed[0] != "pbs:backup/vm/3/a" || len(n.backups) != 8 {
 		t.Fatalf("op %+v backups %v", op, n.backups)
+	}
+}
+
+// A backup on a storage that verifies nothing has no state, and is restored;
+// on a Proxmox Backup Server the same backup is still refused (#992).
+func TestThawFromAStorageThatVerifiesNothing(t *testing.T) {
+	s, n := thawSite(t)
+	n.backups[volid].verified = ""
+	if _, err := s.StartOperation(context.Background(), thawReq("t0")); status.Code(err) != codes.FailedPrecondition || n.called("POST") != 0 {
+		t.Fatalf("a PBS backup with no state: %v, calls %v", err, n.calls)
+	}
+	// The type that cannot be read is not taken for "verifies nothing".
+	n.storeFails = true
+	if _, err := s.StartOperation(context.Background(), thawReq("t0")); status.Code(err) != codes.Unavailable || n.called("POST") != 0 {
+		t.Fatalf("an unreadable storage: %v, calls %v", err, n.calls)
+	}
+	// A storage that keeps files lists a file, with no state.
+	n.storeFails, n.storeType = false, "dir"
+	delete(n.backups, volid)
+	n.backups[fileVolid] = &thawBackup{notes: frozenNote, protected: 1, ctime: time.Now().Unix()}
+	req := thawReq("t1")
+	req.Machine = strings.ReplaceAll(req.Machine, volid, fileVolid)
+	// A backup that carries a state is judged by it whatever the storage says.
+	n.backups[fileVolid].verified = "failed"
+	if _, err := s.StartOperation(context.Background(), req); status.Code(err) != codes.FailedPrecondition || n.called("POST") != 0 {
+		t.Fatalf("a failed backup: %v, calls %v", err, n.calls)
+	}
+	n.backups[fileVolid].verified = ""
+	op := finish(t, s, start(t, s, req).IdempotencyKey)
+	if op.State != "succeeded" || n.guest == nil || n.restoreForm.Get("archive") != fileVolid {
+		t.Fatalf("op %+v guest %+v backups %+v", op, n.guest, n.backups)
+	}
+	// The removal of the file, which carrel asks for once the machine is back.
+	op = finish(t, s, start(t, s, deleteReq("d1", `{"volid":"`+fileVolid+`","note":"`+frozenNote+`"}`)).IdempotencyKey)
+	if op.State != "succeeded" || n.backups[fileVolid] != nil {
+		t.Fatalf("delete %+v backups %+v", op, n.backups)
+	}
+}
+
+func TestVolidVMID(t *testing.T) {
+	for volid, want := range map[string]int{
+		"pbs:backup/vm/10100/2026-11-27T00:00:00Z":                       10100,
+		"pbs:backup/ct/10101/2026-11-27T00:00:00Z":                       10101,
+		"local:backup/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst":     10100,
+		"shared:backup/vzdump-lxc-10101-2026_11_27-00_00_00.tar.zst":     10101,
+		"local:backup/vzdump-lxc-x-2026_11_27-00_00_00.tar.zst":          0,
+		"local:backup/other-10100.tar":                                   0,
+		"local:backup/sub/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst": 0,
+	} {
+		if got := volidVMID(volid); got != want {
+			t.Errorf("%s: %d, want %d", volid, got, want)
+		}
+	}
+}
+
+// A site that moved its backups to another storage still thaws, and
+// deletes, a machine frozen on the one it used before.
+func TestAMachineFrozenOnAFormerStorageThaws(t *testing.T) {
+	n := newThawNode()
+	t.Setenv("CARREL_FORMER_BACKUP_STORAGES", "pbs, other")
+	s := fixtureWith(t, "pbs-new", n.ServeHTTP)
+	op := finish(t, s, start(t, s, thawReq("t1")).IdempotencyKey)
+	if op.State != "succeeded" || n.restoreForm.Get("archive") != volid {
+		t.Fatalf("op %+v calls %v", op, n.calls)
+	}
+	// A storage the site never used is refused before anything is sent.
+	t.Setenv("CARREL_FORMER_BACKUP_STORAGES", "")
+	s2 := fixtureWith(t, "pbs-new", newThawNode().ServeHTTP)
+	if _, err := s2.StartOperation(context.Background(), thawReq("t2")); err == nil || !strings.Contains(err.Error(), "not on the site's backup storage") {
+		t.Fatalf("unknown storage: %v", err)
 	}
 }

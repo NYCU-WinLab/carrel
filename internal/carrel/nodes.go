@@ -6,13 +6,19 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
 
 // Nodes come from config "nodes" (PLAN 15.15): each entry names a PVE node and
 // the SSH alias of its node adapter. Every machine record names its node.
-type nodeRef struct{ Name, Target string }
+type nodeRef struct {
+	Name, Target string
+	// Private marks a node of a private site: its host is the owner's, often
+	// small, so admission scales the memory reserve to it (#1200).
+	Private bool
+}
 
 var nodeName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
@@ -23,6 +29,15 @@ func UnplacedMachines(s *Store, c Config) []string {
 	names := map[string]bool{}
 	for _, n := range c.Nodes {
 		names[n.Name] = true
+	}
+	// A paired site's nodes live in the database, not the configuration: its
+	// machines are placed, in any state of the site, a revoked one included,
+	// whose machine records stay (#1103). Without this a single private
+	// machine stopped carrel from starting.
+	for _, v := range s.pairedSites() {
+		for _, n := range v.Nodes {
+			names[pairedNodeName(v.ID, n.Name)] = true
+		}
 	}
 	out := []string{}
 	for _, m := range s.Objects("machines") {
@@ -35,8 +50,8 @@ func UnplacedMachines(s *Store, c Config) []string {
 
 func (p *Platform) Nodes() []nodeRef {
 	out := []nodeRef{}
-	for _, n := range p.Config.Nodes {
-		out = append(out, nodeRef{n.Name, n.Target})
+	for _, n := range p.nodeConfigs() {
+		out = append(out, nodeRef{Name: n.Name, Target: n.Target})
 	}
 	return out
 }
@@ -45,9 +60,34 @@ func (p *Platform) Nodes() []nodeRef {
 func (p *Platform) nodeOf(m D) nodeRef {
 	n, ok := p.lookupNode(m)
 	if !ok {
+		// A machine kept on a revoked or pending private site is not an
+		// infrastructure fault: name the site (#1198).
+		for _, s := range p.privateSites(sitePending, siteRevoked) {
+			if s.Owner == integer(m["tenant_n"]) && s.has(str(m["node"])) {
+				msg := "The private site of this machine is revoked; its machine records are kept (machines_kept)"
+				if s.State == sitePending {
+					msg = "The private site of this machine is not active yet"
+				}
+				fail("backend_unavailable", msg, D{"site": s.Name, "site_state": s.State, "recovery": "contact_administrator"})
+			}
+		}
 		fail("backend_unavailable", "The machine's node is not configured", D{"recovery": "retry_infrastructure"})
 	}
 	return n
+}
+
+// revokedSiteOf finds the revoked private site that keeps a machine record,
+// when the machine's node no longer resolves (#1201).
+func (p *Platform) revokedSiteOf(m D) (site, bool) {
+	if _, ok := p.lookupNode(m); ok {
+		return site{}, false
+	}
+	for _, s := range p.privateSites(siteRevoked) {
+		if s.Owner == integer(m["tenant_n"]) && s.has(str(m["node"])) {
+			return s, true
+		}
+	}
+	return site{}, false
 }
 
 // nodeNameOf names the node behind an SSH target, or the target itself.
@@ -60,11 +100,23 @@ func (p *Platform) nodeNameOf(target string) string {
 	return target
 }
 
+// lookupNode finds the node that holds a machine: a lab node, or a node of
+// an active private site that belongs to the machine's tenant (#1098). A
+// pending or revoked site's node has no route, so its machines have none.
 func (p *Platform) lookupNode(m D) (nodeRef, bool) {
 	name := str(m["node"])
 	for _, n := range p.Nodes() {
 		if n.Name == name {
 			return n, true
+		}
+	}
+	for _, s := range p.privateSites(siteActive) {
+		if s.Owner == integer(m["tenant_n"]) && s.has(name) {
+			for _, n := range s.refs() {
+				if n.Name == name {
+					return n, true
+				}
+			}
 		}
 	}
 	return nodeRef{}, false
@@ -100,7 +152,7 @@ func fetchInventory(ctx context.Context, b Backend, n nodeRef) (any, error) {
 }
 
 func checkInventoryNode(v any, n nodeRef) error {
-	if name, ok := obj(v)["node"]; ok && name != n.Name {
+	if name, ok := obj(v)["node"]; ok && name != n.Name && !storedNodeOf(n.Name, str(name)) {
 		slog.Error("node_name_mismatch", "configured", n.Name, "reported", name)
 		return Failure{D{"ok": false, "error": D{"code": "backend_unavailable", "message": "A node answers under another name; operators must fix the site configuration", "recovery": "retry_infrastructure"}}}
 	}
@@ -121,7 +173,7 @@ func (e *Execution) nodeCapacity(node nodeRef, proposed D, cached bool) D {
 		inventory = e.Call(D{"op": "inventory"}, node.Target)
 		must(checkInventoryNode(inventory, node))
 	}
-	return summarize(obj(inventory), reservations, snapshots, at)
+	return summarize(obj(inventory), reservations, snapshots, at, node.Private)
 }
 
 // nodeLoad lists what admission counts against a node: its machines, with
@@ -141,8 +193,9 @@ func (e *Execution) nodeLoad(node nodeRef, proposed D) ([]D, []diskHold) {
 	// A plugin object that holds disk space counts as a snapshot does.
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows) {
 		m := e.S.Get("machines", str(o.VMID))
-		if o.DiskGB > 0 && (m == nil && node == e.P.Nodes()[0] || m != nil && on(m)) {
-			holds = append(holds, diskHold{DiskGB: o.DiskGB, State: o.State})
+		// One whose machine left is held on the first node of its own site.
+		if o.DiskGB > 0 && (m == nil && node == e.objectSite(o).first() || m != nil && on(m)) {
+			holds = append(holds, diskHold{DiskGB: o.DiskGB, State: o.State, VMID: o.VMID, Name: o.Name})
 		}
 	}
 	return reservations, holds
@@ -182,8 +235,12 @@ func (e *Execution) inventories(nodes []nodeRef, cached bool) ([]any, []time.Tim
 	return inventories, times, failures
 }
 
-func (e *Execution) nodeCapacities(proposed D, cached bool) ([]D, int) {
-	nodes := e.P.Nodes()
+func (e *Execution) nodeCapacities(s site, proposed D, cached bool) ([]D, int) {
+	nodes := s.refs()
+	// A site with no nodes has no capacity; it never stands for every node.
+	if len(nodes) == 0 {
+		return []D{}, 0
+	}
 	if len(nodes) == 1 {
 		return []D{e.nodeCapacity(nodes[0], proposed, cached)}, 0
 	}
@@ -196,7 +253,7 @@ func (e *Execution) nodeCapacities(proposed D, cached bool) ([]D, int) {
 			continue
 		}
 		reservations, snapshots := e.nodeLoad(n, proposed)
-		out = append(out, summarize(obj(inventories[i]), reservations, snapshots, times[i]))
+		out = append(out, summarize(obj(inventories[i]), reservations, snapshots, times[i], n.Private))
 	}
 	// Observations skip an unreachable node; fresh reads fail closed.
 	if failure != nil && (!cached || len(out) == 0) {
@@ -247,6 +304,17 @@ func combine(nodes []D) D {
 	for _, k := range []string{"total", "used", "free", "snapshot_gib", "snapshot_declared_gib"} {
 		disk[k] = sum("physical", "disk", k)
 	}
+	// The fullest thin pool's metadata, like the watermark below.
+	for _, c := range nodes {
+		if r := at(c, "physical", "disk")["thin_metadata_readable"]; r != nil {
+			if r == false || disk["thin_metadata_readable"] == nil {
+				disk["thin_metadata_readable"] = r
+			}
+		}
+		if v := at(c, "physical", "disk")["thin_metadata_used"]; v != nil && num(v) >= num(disk["thin_metadata_used"]) {
+			disk["thin_metadata_used"] = v
+		}
+	}
 	for _, dim := range []string{"vcpu", "memory_gib", "disk_gib"} {
 		a := at(out, "allocatable", dim)
 		largest := 0.0
@@ -296,7 +364,15 @@ func (e *Execution) admits(c D, cpu, memory, disk float64, proposed D, snapshot 
 		k, amount := r.k, r.amount
 		allocation := obj(obj(c["allocatable"])[k])
 		if amount+num(allocation["committed"]) > num(allocation["limit"]) {
-			fail("capacity_exhausted", "Node admission limit", D{"dimension": k, "requested": amount, "remaining": allocation["remaining"]})
+			detail := D{"dimension": k, "requested": amount, "remaining": allocation["remaining"]}
+			message := "Node admission limit"
+			if k == "memory_gib" {
+				// Say why a small host admits little (#1200).
+				reserve := num(obj(c["policy"])["memory_reserve_gib"])
+				detail["memory_reserve_gib"] = reserve
+				message = fmt.Sprintf("Node admission limit: %.2f GiB of the node's RAM is kept as a reserve", reserve)
+			}
+			fail("capacity_exhausted", message, detail)
 		}
 	}
 	policy := obj(c["policy"])
@@ -307,6 +383,8 @@ func (e *Execution) admits(c D, cpu, memory, disk float64, proposed D, snapshot 
 	if proposed != nil {
 		old := e.S.Get("machines", str(proposed["vmid"]))
 		growing = growing || num(proposed["disk_gb"]) > num(old["disk_gb"])
+		// A machine that moves writes its whole disk into the new node's pool.
+		growing = growing || (len(old) > 0 && proposed["node"] != nil && str(proposed["node"]) != str(old["node"]))
 	}
 	if growing && boolean(policy["storage_admission_blocked"]) {
 		fail("capacity_exhausted", "Storage usage exceeds admission ceiling")
@@ -314,20 +392,21 @@ func (e *Execution) admits(c D, cpu, memory, disk float64, proposed D, snapshot 
 	return D{"accepted": true, "checked_at": c["checked_at"], "reserved": false}
 }
 
-// Place picks the node for new machines: among the nodes that admit the whole
-// request, the one with the most memory left after it. Nothing is reserved;
-// apply places again inside its own admission check.
-func (e *Execution) Place(cpu, memory, disk float64, skip ...string) (nodeRef, D) {
+// Place picks the node for new machines on site s: among its nodes that
+// admit the whole request, the one with the most memory left after it.
+// Nothing is reserved; apply places again inside its own admission check.
+// A machine never leaves its site (PLAN 8.4).
+func (e *Execution) Place(s site, cpu, memory, disk float64, skip ...string) (nodeRef, D) {
 	nodes := []nodeRef{}
-	for _, n := range e.P.Nodes() {
+	for _, n := range s.refs() {
 		if !e.drained(n.Name) && !contains(skip, n.Name) {
 			nodes = append(nodes, n)
 		}
 	}
 	if len(nodes) == 0 {
-		fail("capacity_exhausted", "No node accepts new machines", D{"recovery": "retry_infrastructure"})
+		fail("capacity_exhausted", "No node of site "+s.Name+" accepts new machines", D{"recovery": "retry_infrastructure", "site": s.Name})
 	}
-	if len(nodes) == 1 && len(e.P.Nodes()) == 1 {
+	if len(nodes) == 1 && len(s.Nodes) == 1 {
 		admission, _ := e.admitOn(nodes[0], cpu, memory, disk, nil, false)
 		return nodes[0], admission
 	}
@@ -357,7 +436,7 @@ func (e *Execution) Place(cpu, memory, disk float64, skip ...string) (nodeRef, D
 		}
 		if f := attempt(func() {
 			reservations, snapshots := e.nodeLoad(n, nil)
-			c = summarize(obj(inventories[i]), reservations, snapshots, times[i])
+			c = summarize(obj(inventories[i]), reservations, snapshots, times[i], n.Private)
 			accepted = e.admits(c, cpu, memory, disk, nil, false)
 		}); f != nil {
 			if _, ok := f.(Failure); !ok {
@@ -398,3 +477,19 @@ func (e *Execution) drained(name string) bool {
 
 // record stores the node on a machine.
 func (n nodeRef) record(spec D) D { return merge(spec, D{"node": n.Name}) }
+
+// storedNodeOf reports whether carrel name is a stored site's name for the
+// Proxmox node reported: s<id>-<node> (pairedNodeName). A stored site's
+// node answers under its own name, which carrel prefixes to keep every
+// site's node names apart (#1088, #1098).
+func storedNodeOf(name, reported string) bool {
+	rest, ok := strings.CutPrefix(name, "s")
+	if !ok {
+		return false
+	}
+	id, node, ok := strings.Cut(rest, "-")
+	if !ok || id == "" || strings.Trim(id, "0123456789") != "" {
+		return false
+	}
+	return reported != "" && node == reported
+}

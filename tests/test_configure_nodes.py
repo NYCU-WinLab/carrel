@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tarfile
+import types
 from pathlib import Path
 
 import pytest
@@ -89,6 +90,23 @@ def test_infra_firewall_lets_the_control_plane_reach_peer_ssh():
     assert module.peer_ssh(SITE, "carrel01") == [
         'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr { 192.168.19.102, 192.168.19.103, 192.168.19.104 } tcp dport 22 accept'
     ]
+
+
+def test_infra_firewall_lets_the_control_plane_reach_import_sources_only():
+    module = load("bootstrap-platform.py")
+    assert module.import_sources(SITE) == []
+    site = {**SITE, "import_sources": ["192.168.20.5", "10.10.11.114:8007"]}
+    assert module.import_sources(site) == [
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 192.168.20.5 tcp dport 8006 accept',
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 10.10.11.114 tcp dport 8007 accept',
+    ]
+    rules = module.infra_nft(site, "carrel01")
+    # Before the private-range drop, which would take them otherwise.
+    assert rules.index("ip daddr 192.168.20.5 tcp dport 8006 accept") < rules.index("ip daddr { 10.0.0.0/8,")
+    assert "IMPORT_SOURCES" not in module.infra_nft(SITE, "carrel01")
+    for bad in (["not-an-address"], ["10.0.0.1:0"], ["10.0.0.1/24"]):
+        with pytest.raises((SystemExit, ValueError)):
+            module.import_sources({**SITE, "import_sources": bad})
 
 
 def test_authorized_keys_are_replaced_by_rename(tmp_path):
@@ -206,6 +224,20 @@ def test_the_pinned_caddy_replaces_the_running_package_caddy(monkeypatch, tmp_pa
     steps = [a[4:] for a in calls if a[:2] == ("pct", "exec")]
     assert ("mv", "-f", "/usr/local/bin/caddy.carrel-next", "/usr/local/bin/caddy") in steps
     assert steps.index(("systemctl", "daemon-reload")) < steps.index(("systemctl", "restart", "caddy"))
+    # Issue #1006: a unit the operator disabled comes back across a reboot.
+    assert steps.index(("systemctl", "enable", "caddy")) < steps.index(("systemctl", "restart", "caddy"))
+
+
+def test_has_caddy_tells_a_missing_file_from_a_command_that_did_not_run(monkeypatch):
+    module = load("bootstrap-platform.py")
+    for code, want in ((0, True), (1, False)):
+        monkeypatch.setattr(
+            module.subprocess, "run", lambda *a, _c=code, **k: types.SimpleNamespace(returncode=_c)
+        )
+        assert module.has_caddy(101) is want
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=255))
+    with pytest.raises(SystemExit, match="pct exec exited 255"):
+        module.has_caddy(101)
 
 
 def test_infra_cts_keep_mtu_1450_and_reruns_repair_existing_ones(monkeypatch, tmp_path):
@@ -623,6 +655,88 @@ def test_ssh_config_gives_the_gateway_jump_and_backup_the_service_key():
     assert module.ssh_config(config, [*nodes, module.GATEWAY, module.JUMP, module.BACKUP]) == config
 
 
+def test_the_site_file_places_the_backup_target():
+    module = load("configure-nodes.py")
+    nodes = module.targets(SITE, "carrel01")
+    host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDfi0jmLoWN6gbNVlwexNr2qYZo5rUmEXa1EXQZFX79x comment"
+    bare = {k: v for k, v in SITE.items() if k != "backup_target"}
+    assert module.backup_target(bare) == (module.BACKUP, None)
+    # B09's site file names its target.
+    assert module.backup_target(SITE)[0]["port"] == 1121
+    site = {**SITE, "backup_target": {"address": "140.113.194.229", "port": 1121, "host_key": host_key}}
+    backup, pinned = module.backup_target(site)
+    # Pinned under the alias alone: a node at the same address keeps its own line.
+    assert pinned == (
+        "carrel-backup",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDfi0jmLoWN6gbNVlwexNr2qYZo5rUmEXa1EXQZFX79x",
+    )
+    stanza = (
+        "Host carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n  HostKeyAlias carrel-backup\n"
+        "  StrictHostKeyChecking yes\n  UserKnownHostsFile /etc/carrel/known_hosts\n  IdentityFile /etc/carrel/service_key\n"
+    )
+    # Hand-written backup entries go, above and below the block; everything else stays.
+    legacy = (
+        "Host *\n  User root\nHost carrel-backup\n  HostName 192.0.2.9\n  Port 2222\n"
+        "host carrel-backup mirror\n  User mirror\n"
+        "Match originalhost audit\n  HostName 192.0.2.7\n"
+    )
+    first = module.ssh_config(legacy, [*nodes, module.GATEWAY, module.BACKUP])
+    # A hand-written entry for another managed target above the block stays as it was.
+    first = first.replace(module.BEGIN, "Host carrel-gateway\n  User admin\n" + module.BEGIN)
+    first += "Host=carrel-backup\n  Port 2222\nMatch originalhost late\n  HostName 192.0.2.8\n"
+    config = module.ssh_config(first, [*nodes, module.GATEWAY, backup])
+    assert (
+        config.count("Host carrel-backup\n") == 1
+        and stanza in config
+        and "2222" not in config
+        and "192.0.2.9" not in config
+    )
+    for kept in (
+        "Host carrel-gateway\n  User admin\n",
+        "Host mirror\n  User mirror\n",
+        "Match originalhost audit\n  HostName 192.0.2.7\n",
+        "Match originalhost late\n  HostName 192.0.2.8\n",
+    ):
+        assert kept in config, kept
+    assert module.ssh_config(config, [*nodes, module.GATEWAY, backup]) == config
+    # A file with no managed block yet keeps the other patterns of a shared Host line too.
+    fresh = module.ssh_config(
+        "Host *\n  User root\nHost carrel-backup mirror\n  User mirror\n", [*nodes, backup]
+    )
+    assert "Host mirror\n  User mirror\n" in fresh and fresh.count("Host carrel-backup\n") == 1
+    for bad in (
+        {"address": "backup.example", "host_key": host_key},
+        {"address": "2001:db8::1", "host_key": host_key},
+        {"address": "10.0.0.1", "port": 0, "host_key": host_key},
+        {"address": "10.0.0.1", "port": True, "host_key": host_key},
+        {"address": "10.0.0.1", "port": "22", "host_key": host_key},
+        {"address": "10.0.0.1", "host_key": "ssh-rsa AAAA"},
+        {"address": "10.0.0.1", "host_key": "ssh-ed25519 AAAAnot-a-key"},
+        {"address": "10.0.0.1"},
+    ):
+        with pytest.raises(SystemExit):
+            module.backup_target({**SITE, "backup_target": bad})
+
+
+def test_infra_firewall_lets_the_control_plane_reach_a_private_backup_target():
+    module = load("bootstrap-platform.py")
+    # B09's target has a public address: no opening.
+    assert module.backup_target(SITE) == []
+    site = {**SITE, "backup_target": {"address": "10.10.11.112"}}
+    assert module.backup_target(site) == [
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 10.10.11.112 tcp dport 22 accept'
+    ]
+    rules = module.infra_nft(site, "carrel01")
+    assert rules.index("ip daddr 10.10.11.112 tcp dport 22 accept") < rules.index("ip daddr { 10.0.0.0/8,")
+    # Every range the infra firewall drops, the tailnet's too.
+    assert module.backup_target({**SITE, "backup_target": {"address": "100.64.1.10", "port": 2222}}) == [
+        'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr 100.64.1.10 tcp dport 2222 accept'
+    ]
+    for bad in ({"address": "2001:db8::1"}, {"address": "10.0.0.1", "port": True}):
+        with pytest.raises((SystemExit, ValueError)):
+            module.backup_target({**SITE, "backup_target": bad})
+
+
 def test_the_jump_host_takes_both_keys_as_a_forced_command(monkeypatch):
     module = load("configure-nodes.py")
     calls = []
@@ -876,6 +990,7 @@ IDENTITY = {
     "lab_root": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
     "provisioner": "5Ys6ZRy1hvsI-FHi_831uQptxvkKQ3vtGxyz-TzbwGw",
     "certificate_nodes": ["carrel02"],
+    "domain": "agent.carrel.winlab.tw",
 }
 
 
@@ -899,6 +1014,7 @@ def test_agent_identity_is_checked_before_anything_changes():
         ({**IDENTITY, "certificate_nodes": ["carrel03"]}, "not in agent_nodes"),
         ({**IDENTITY, "token": "x"}, "takes ca_url"),
         ({**IDENTITY, "certificate_nodes": "carrel02"}, "must be a list"),
+        ({k: v for k, v in IDENTITY.items() if k != "domain"}, "domain is required"),
     ]:
         try:
             module.agent_identity({**SITE, "agent_identity": bad}, nodes, agents)
@@ -1457,3 +1573,157 @@ def test_a_failed_check_after_the_drop_puts_the_lines_back(monkeypatch, tmp_path
         module.retire_node_key()
     assert (state["101"], state["102"]) == before
     assert state["key"] and KEY in module.AUTHORIZED.read_text()
+
+
+def bootstrap_calls(monkeypatch, tmp_path, site, has_caddy=False):
+    """What bootstrap-platform.py does on the first exit node of site."""
+    module = load("bootstrap-platform.py")
+    (tmp_path / "site.json").write_text(json.dumps(site))
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    monkeypatch.setattr(module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: site["exit_nodes"][0])
+    calls = []
+    for name in ("ct", "packages", "caddy", "dns", "infra_firewall"):
+        monkeypatch.setattr(
+            module, name, lambda *args, _name=name, **kwargs: calls.append((_name, *args[:2]))
+        )
+    monkeypatch.setattr(module, "has_caddy", lambda vmid: has_caddy)
+    monkeypatch.setattr(module, "write", lambda *args, **kwargs: False)
+    monkeypatch.setattr(module, "ct_template_file", lambda *args: "local:vztmpl/t")
+    monkeypatch.setattr(sys, "argv", ["bootstrap-platform.py", "--admin-key", "k"])
+    module.main()
+    return calls
+
+
+def test_bootstrap_installs_caddy_only_where_the_site_has_a_gateway(monkeypatch, tmp_path):
+    # Issue #991: with no_gateway CT 101 is the tenant resolver alone.
+    site = {k: v for k, v in SITE.items() if k not in ("ssh_jump", "fetch")}
+    for no_gateway in (True, False):
+        calls = bootstrap_calls(monkeypatch, tmp_path, {**site, "no_gateway": True} if no_gateway else site)
+        assert (("caddy", 101) in calls) == (not no_gateway)
+        assert ("packages", 101, "resolver" if no_gateway else "gateway") in calls
+        assert ("ct", 101, "carrel-gateway") in calls
+        assert [c[:2] for c in calls if c[0] == "dns"] == [("dns", 101)]
+    # A gateway from an earlier run: the sync script would refuse the hosts
+    # alone, so bootstrap stops and says how to remove it.
+    with pytest.raises(SystemExit, match="rm /usr/local/bin/caddy"):
+        bootstrap_calls(monkeypatch, tmp_path, {**site, "no_gateway": True}, has_caddy=True)
+    assert ("caddy", 101) in bootstrap_calls(monkeypatch, tmp_path, site, has_caddy=True)
+
+
+def run_sh(script):
+    subprocess.run(["sh", "-c", script], check=True, capture_output=True)
+
+
+def openssl_text(path):
+    return subprocess.run(
+        ["openssl", "x509", "-in", path, "-noout", "-text"], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def test_the_pairing_certificate_names_the_public_address_and_chains_to_the_agent_ca(tmp_path, monkeypatch):
+    # #1147: the private site pins the agent CA and dials the public address.
+    module = load("configure-nodes.py")
+    d = tmp_path / "ca"
+    run_sh(module.AGENT_CERTIFICATES.replace(str(module.AGENT_CA), str(d)))
+    monkeypatch.setattr(module, "AGENT_CA", d)
+    run_sh(module.pairing_certificate("140.113.60.184"))
+    subprocess.run(
+        ["openssl", "verify", "-CAfile", d / "ca.pem", d / "pairing.pem"], check=True, capture_output=True
+    )
+    text = openssl_text(d / "pairing.pem")
+    assert "IP Address:140.113.60.184" in text and "TLS Web Server Authentication" in text
+    assert "CA:FALSE" in text and "IP Address:10.200.0.3" not in text
+    assert (d / "pairing.key").stat().st_mode & 0o777 == 0o600
+    kept = (d / "pairing.pem").read_bytes()
+    run_sh(module.pairing_certificate("140.113.60.184"))
+    assert (d / "pairing.pem").read_bytes() == kept
+    assert not any(p.name.endswith((".csr", ".ext", ".next")) for p in d.iterdir())
+    # Another address gets a certificate of its own.
+    run_sh(module.pairing_certificate("140.113.60.185"))
+    assert "IP Address:140.113.60.185" in openssl_text(d / "pairing.pem")
+    with pytest.raises(ValueError):
+        module.pairing_certificate("140.113.60.184; rm -rf /")
+
+
+def test_the_private_site_ca_is_made_once_and_is_not_the_agent_ca(tmp_path):
+    module = load("configure-nodes.py")
+    d = tmp_path / "private"
+    script = module.PRIVATE_SITE_CA_CERTIFICATE.replace(module.PRIVATE_SITE_CA, str(d))
+    run_sh(script)
+    text = openssl_text(d / "ca.pem")
+    assert "CA:TRUE, pathlen:0" in text and "Certificate Sign" in text
+    assert (d / "ca.key").stat().st_mode & 0o777 == 0o600 and (d / "ca.pem").stat().st_mode & 0o777 == 0o644
+    kept = {n: (d / n).read_bytes() for n in ("ca.key", "ca.pem")}
+    run_sh(script)
+    assert {n: (d / n).read_bytes() for n in kept} == kept
+    agent = tmp_path / "agent"
+    run_sh(module.AGENT_CERTIFICATES.replace(str(module.AGENT_CA), str(agent)))
+    assert (agent / "ca.pem").read_bytes() != kept["ca.pem"]
+
+
+def test_the_pairing_listener_sets_its_keys_only_when_the_site_turns_it_on(monkeypatch):
+    module = load("configure-nodes.py")
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **kw: calls.append(a) or "")
+    off = module.pairing_listener({**SITE, "pairing_listener": False})
+    assert off == {k: None for k in module.PAIRING_KEYS} and len(off) == 7 and calls == []
+    on = module.pairing_listener({**SITE, "pairing_listener": True})
+    assert on == {
+        "pairing_listen": "10.200.0.3:8444",
+        "pairing_url": "https://140.113.60.184:8444",
+        "pairing_cert_file": "/etc/carrel/agent/pairing.pem",
+        "pairing_key_file": "/etc/carrel/agent/pairing.key",
+        "pairing_ca_file": "/etc/carrel/agent/pairing-ca.pem",
+        "private_site_ca_cert_file": "/etc/carrel/private-site-ca/ca.pem",
+        "private_site_ca_key_file": "/etc/carrel/private-site-ca/ca.key",
+    }
+    pushes = [a for a in calls if a[:2] == ("pct", "push")]
+    assert [(str(a[3]).rsplit("/", 1)[1], a[4], a[6]) for a in pushes] == [
+        ("pairing.pem", "/etc/carrel/agent/pairing.pem.next", "644"),
+        ("pairing.key", "/etc/carrel/agent/pairing.key.next", "600"),
+        ("ca.pem", "/etc/carrel/agent/pairing-ca.pem.next", "644"),
+    ]
+    # The agent CA's key never goes to CT 100.
+    assert not any("ca.key" in str(x) for a in pushes for x in a)
+    assert any(a[-1] == module.PRIVATE_SITE_CA_CERTIFICATE for a in calls)
+    assert (
+        "pct",
+        "exec",
+        "100",
+        "--",
+        "chown",
+        "-R",
+        "carrel:carrel",
+        "/etc/carrel/private-site-ca",
+    ) in calls
+
+
+def test_the_infra_firewall_admits_the_pairing_dnat_to_the_control_plane_only(monkeypatch):
+    module = load("bootstrap-platform.py")
+    written = {}
+    monkeypatch.setattr(
+        module, "write", lambda path, data, mode=0o644: written.__setitem__(path, data) or True
+    )
+    monkeypatch.setattr(module, "run", lambda *a, **k: None)
+    module.infra_firewall(SITE, "carrel01")
+    rules = [line.strip() for line in written["/etc/carrel/infra.nft"].splitlines()]
+    rule = 'oifname "vmbr98" ct status dnat ip daddr 10.200.0.3 tcp dport 8444 accept'
+    assert [r for r in rules if "8444" in r] == [rule]
+    assert rules.index(rule) < rules.index('oifname "vmbr98" counter drop')
+
+
+def test_a_private_site_takes_no_ssh_push(monkeypatch, tmp_path, capsys):
+    # #1116: install.sh and carrel-agent -pair set a private node up; nothing
+    # goes to it over SSH, and no command runs at all.
+    module = load("configure-nodes.py")
+    (tmp_path / "site.json").write_text(
+        json.dumps({"private": True, "nodes": [{"name": "n1", "address": "10.9.0.1"}]})
+    )
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: calls.append(a))
+    module.main()
+    assert calls == []
+    assert json.loads(capsys.readouterr().out) == {"private": True, "pushed": []}

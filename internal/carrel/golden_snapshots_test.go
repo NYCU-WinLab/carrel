@@ -54,7 +54,7 @@ func snapshotSetup(t *testing.T) (*goldenRun, *flakyBackend, *fakeBackend) {
 	t.Cleanup(func() { randomSource = saved })
 	p, b, _ := originFixture(t)
 	p.sshProbe = func(context.Context, D) bool { return true }
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	crt, key := testPair(t, "*.alice.winlab.tw")
 	p.execution(context.Background()).storeCertificate("alice", crt, key)
 	p.Store.Put("certificates", "1", 1, D{"id": "1", "tenant_n": 1, "slug": "alice"})
@@ -117,8 +117,8 @@ func snapshotScenario(g *goldenRun, fb *flakyBackend, b *fakeBackend) {
 		call(step, "usage_report", D{}, admin)
 		e := g.p.execution(context.Background())
 		g.lines = append(g.lines, step+" capacity-fresh "+normalize(encoded(e.Capacity(nil, false))))
-		g.lines = append(g.lines, step+" usage1 "+normalize(encoded(e.Usage(g.p.Store.TenantN(1)))))
-		g.lines = append(g.lines, step+" usage2 "+normalize(encoded(e.Usage(g.p.Store.TenantN(2)))))
+		g.lines = append(g.lines, step+" usage1 "+normalize(encoded(e.Usage(g.p.Store.TenantN(1), ""))))
+		g.lines = append(g.lines, step+" usage2 "+normalize(encoded(e.Usage(g.p.Store.TenantN(2), ""))))
 	}
 
 	call("s", "ssh_key_add", D{"key": key}, alice)
@@ -193,7 +193,7 @@ func snapshotScenario(g *goldenRun, fb *flakyBackend, b *fakeBackend) {
 	// without those rows the move goes through.
 	migrate := func(step string) {
 		g.p.Store.SiteRemove("migration", snapshotMigration)
-		result, err := MigrateSnapshots(g.p.Store)
+		result, err := MigrateSnapshots(g.p.Store, "")
 		g.lines = append(g.lines, fmt.Sprintf("%s migrate %s %v", step, normalize(encoded(result)), err))
 	}
 	migrate("l")
@@ -291,7 +291,7 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 	snap(10999, 1, "orphan", 77)
 	e := p.execution(context.Background())
 	record := func(step string) {
-		caps, unavailable := e.nodeCapacities(nil, false)
+		caps, unavailable := e.nodeCapacities(p.home(), nil, false)
 		for i, c := range caps {
 			lines = append(lines, fmt.Sprintf("%s node%d %s", step, i, normalize(encoded(c))))
 		}
@@ -300,7 +300,7 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 		for _, req := range [][3]float64{{1, 1024, 10}, {1, 1024, 300}, {1, 1024, 1500}} {
 			var node nodeRef
 			var adm D
-			if f := attempt(func() { node, adm = e.Place(req[0], req[1], req[2]) }); f != nil {
+			if f := attempt(func() { node, adm = e.Place(p.home(), req[0], req[1], req[2]) }); f != nil {
 				lines = append(lines, fmt.Sprintf("%s place %v failure %s", step, req, normalize(encoded(failureResult(f)))))
 				continue
 			}
@@ -312,13 +312,13 @@ func TestGoldenSnapshotNodes(t *testing.T) {
 					continue
 				}
 				for _, gb := range []float64{10, 500} {
-					f := attempt(func() { e.Admission(n, 0, 0, gb, nil, true) })
+					f := attempt(func() { e.Admission(p.home(), n, 0, 0, gb, nil, true) })
 					lines = append(lines, fmt.Sprintf("%s snapshot-admission %s %v %s", step, name, gb, normalize(encoded(failureResult(f)))))
 				}
 			}
 		}
 		for _, n := range []int{1, 2} {
-			lines = append(lines, fmt.Sprintf("%s usage%d %s", step, n, normalize(encoded(e.Usage(p.Store.TenantN(n))))))
+			lines = append(lines, fmt.Sprintf("%s usage%d %s", step, n, normalize(encoded(e.Usage(p.Store.TenantN(n), "")))))
 		}
 	}
 	record("n")

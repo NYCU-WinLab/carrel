@@ -15,7 +15,7 @@ func TestEnsureCertificateIssuesAndBundlesTheLivePair(t *testing.T) {
 	p, _ := fixture(t)
 	cf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"success":true,"result":[]}`)) }))
 	defer cf.Close()
-	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CertificateDir = cf.URL, "test", t.TempDir()
+	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CloudflareToken, p.Config.CertificateDir = cf.URL, "test", "test", t.TempDir()
 	crt, key := testPair(t)
 	domains := []string{}
 	p.issue = func(_ context.Context, domain string) ([]byte, []byte, error) {
@@ -58,7 +58,7 @@ func TestCertificatePreparationDoesNotBlockUnrelatedPower(t *testing.T) {
 		w.Write([]byte(`{"success":true,"result":[]}`))
 	}))
 	defer cf.Close()
-	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CertificateDir = cf.URL, "test", t.TempDir()
+	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CloudflareToken, p.Config.CertificateDir = cf.URL, "test", "test", t.TempDir()
 	// The stub below stands in for issuance; the gateway still needs the pair.
 	crt, key := testPair(t, "*.alice.winlab.tw")
 	p.execution(context.Background()).storeCertificate("alice", crt, key)

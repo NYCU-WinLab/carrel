@@ -21,5 +21,8 @@ table inet carrel_tenant_host {
   # 1500 (ifupdown2 in a CT, Docker in a VM) advertises MSS 1460 and its
   # peers' full segments are dropped: clamp every forwarded SYN, both ways.
   tcp flags syn / syn,rst tcp option maxseg size > 1410 tcp option maxseg size set 1410
+  # The private-site tunnels run at 1420, and a lab guest gets no ICMP
+  # back from the far end of one: clamp lower there (staging run, #568).
+  oifname { "wg-sites", "wg-lab" } tcp flags syn / syn,rst tcp option maxseg size > 1380 tcp option maxseg size set 1380
  }
 }

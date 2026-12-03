@@ -115,7 +115,7 @@ func TestGoldenDomainEdges(t *testing.T) {
 	dns := &statefulDNS{records: map[string][]D{}}
 	p.Config.CloudflareAPI = dns.serve(t).URL
 	p.sshProbe = func(context.Context, D) bool { return true }
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	for _, slug := range []string{"alice", "bob"} {
 		crt, key := testPair(t, "*."+slug+".winlab.tw")
 		p.execution(context.Background()).storeCertificate(slug, crt, key)

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -52,13 +53,18 @@ func (f *fakeDNS) server(t *testing.T) *httptest.Server {
 // default) and its key, as PEM.
 func testPair(t *testing.T, names ...string) ([]byte, []byte) {
 	t.Helper()
+	return testPairUntil(t, time.Now().Add(90*24*time.Hour), names...)
+}
+
+func testPairUntil(t *testing.T, notAfter time.Time, names ...string) ([]byte, []byte) {
+	t.Helper()
 	if len(names) == 0 {
 		names = []string{"carrel.winlab.tw"}
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must(err)
 	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), DNSNames: names,
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(90 * 24 * time.Hour)}
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	must(err)
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
@@ -70,8 +76,8 @@ func originFixture(t *testing.T) (*Platform, *fakeBackend, *fakeDNS) {
 	p, b := fixture(t)
 	dns := &fakeDNS{records: map[string][]D{}}
 	cf := dns.server(t)
-	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CertificateDir = cf.URL, "test", t.TempDir()
-	p.Config.Origin = "https://carrel.winlab.tw"
+	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CloudflareToken, p.Config.CertificateDir = cf.URL, "test", "test", t.TempDir()
+	p.Config.Origin, p.Config.Domain = "https://carrel.winlab.tw", defaultDomain
 	crt, key := testPair(t)
 	p.issue = func(context.Context, string) ([]byte, []byte, error) { return crt, key, nil }
 	p.execution(context.Background()).storeCertificate(originLineage, crt, key)
@@ -238,6 +244,77 @@ func TestACurrentOriginIsNotOrderedAgain(t *testing.T) {
 	e := p.execution(context.Background())
 	if e.EnsureOriginCertificate()["state"] != "ready" || orders != 0 {
 		t.Fatal("ordered a certificate that is not due")
+	}
+}
+
+// A new origin pair starts the next maintenance pass at once, which sends
+// it to the gateway; one that is current does not (#1253).
+// A site with no public address still gets carrel's certificate through
+// DNS-01, and carrel writes no record for it: the operator's DNS points the
+// name at the private entry (#1252).
+func TestOriginWithoutAPublicAddressGetsItsCertificateAndNoRecord(t *testing.T) {
+	p, _, dns := originFixture(t)
+	p.Config.PublicAddress = ""
+	must(os.Remove(filepath.Join(p.Config.CertificateDir, "live", originLineage)))
+	e := p.execution(context.Background())
+	if e.EnsureOriginCertificate()["state"] != "ready" {
+		t.Fatal("no origin certificate without a public address")
+	}
+	if _, _, ok := e.originFiles(); !ok {
+		t.Fatal("the origin pair was not stored")
+	}
+	p.delivered.Store(map[string]any{})
+	e.MaintainOrigin()
+	if len(dns.writes) != 0 {
+		t.Fatalf("wrote a record with no public address: %v", dns.writes)
+	}
+}
+
+func TestANewOriginPairKicksMaintenance(t *testing.T) {
+	p, _, _ := originFixture(t)
+	kicked := func() bool {
+		select {
+		case <-p.maintainKick:
+			return true
+		default:
+			return false
+		}
+	}
+	e := p.execution(context.Background())
+	kicked()
+	e.EnsureOriginCertificate()
+	if kicked() {
+		t.Fatal("a current pair started a pass")
+	}
+	must(os.Remove(filepath.Join(p.Config.CertificateDir, "live", originLineage)))
+	if e.EnsureOriginCertificate()["state"] != "ready" || !kicked() {
+		t.Fatal("a new pair did not start the next pass")
+	}
+}
+
+// A pair the gateway takes for the first time starts the pass that writes
+// the origin's record; the same pair sent again does not (#1253).
+func TestTheGatewayTakingTheOriginPairKicksMaintenance(t *testing.T) {
+	p, b, _ := originFixture(t)
+	b.call = func(r D, target string) (any, error) { return D{}, nil }
+	kicked := func() bool {
+		select {
+		case <-p.maintainKick:
+			return true
+		default:
+			return false
+		}
+	}
+	e := p.execution(context.Background())
+	e.Reconcile()
+	settleGateway(t, p)
+	if !kicked() {
+		t.Fatal("the first origin pair the gateway took started no pass")
+	}
+	e.Reconcile()
+	settleGateway(t, p)
+	if kicked() {
+		t.Fatal("the same pair sent again started a pass")
 	}
 }
 
@@ -416,19 +493,22 @@ func TestReconcileGateAcceptsTheAcknowledgedAndThePendingRevision(t *testing.T) 
 	p.Store.Exec("DELETE FROM objects")
 	p.Store.Exec("DELETE FROM tenants")
 	e := p.execution(context.Background())
-	held := any(nil)
+	var heldMu sync.Mutex
+	heldRev := any(nil)
+	held := func() any { heldMu.Lock(); defer heldMu.Unlock(); return heldRev }
+	setHeld := func(v any) { heldMu.Lock(); heldRev = v; heldMu.Unlock() }
 	// How the node answers a reconcile: apply then reply, fail before
 	// applying, or apply and lose the reply.
 	mode := "ok"
 	b.call = func(r D, target string) (any, error) {
 		switch {
 		case r["op"] == "inventory":
-			return D{"desired": D{"revision": held}}, nil
+			return D{"desired": D{"revision": held()}}, nil
 		case r["op"] == "reconcile" && target == p.Nodes()[0].Target:
 			if mode == "refused" {
 				return nil, errors.New("connection refused")
 			}
-			held = r["revision"]
+			setHeld(r["revision"])
 			if mode == "lost" {
 				return nil, errors.New("reply lost")
 			}
@@ -438,23 +518,26 @@ func TestReconcileGateAcceptsTheAcknowledgedAndThePendingRevision(t *testing.T) 
 	}
 	sent := func() D { return obj(p.Store.SiteGet("reconcile", "sent")) }
 	e.Reconcile()
-	a := held
+	a := held()
 	if a == nil || sent()["revision"] != a || sent()["previous"] != nil {
 		t.Fatal("an acknowledged reconcile must record only its revision: " + string(encoded(sent())))
 	}
 	// (a) The state changes and the send fails before the node applies it.
+	settleGateway(t, p)
 	p.Config.Fetch = true
 	mode = "refused"
 	attempt(func() { e.Reconcile() })
-	if held != a || sent()["revision"] == a || sent()["previous"] != a {
+	if held() != a || sent()["revision"] == a || sent()["previous"] != a {
 		t.Fatal("a failed send must keep the acknowledged revision: " + string(encoded(sent())))
 	}
 	if !e.maintenanceReconciles() {
 		t.Fatal("a failed send blocked the gate")
 	}
 	// A second failed send keeps the revision the node acknowledged.
+	settleGateway(t, p)
 	p.Config.Fetch = false
 	attempt(func() { e.Reconcile() })
+	settleGateway(t, p)
 	p.Config.Fetch = true
 	attempt(func() { e.Reconcile() })
 	if sent()["previous"] != a || !e.maintenanceReconciles() {
@@ -463,21 +546,180 @@ func TestReconcileGateAcceptsTheAcknowledgedAndThePendingRevision(t *testing.T) 
 	// (b) The node applies the new state and the reply is lost.
 	mode = "lost"
 	attempt(func() { e.Reconcile() })
-	if held == a || held != sent()["revision"] {
+	if held() == a || held() != sent()["revision"] {
 		t.Fatal("the node did not apply the new state")
 	}
 	if !e.maintenanceReconciles() {
 		t.Fatal("a lost reply blocked the gate")
 	}
 	// (c) A revision this database never sent stays refused.
-	held = "f00d"
+	setHeld("f00d")
 	if e.maintenanceReconciles() {
 		t.Fatal("reconciled over nodes this database did not configure")
 	}
 	// A later acknowledged reconcile drops the pending marker.
 	mode = "ok"
 	e.Reconcile()
-	if _, pending := sent()["previous"]; pending || sent()["revision"] != held {
+	if _, pending := sent()["previous"]; pending || sent()["revision"] != held() {
 		t.Fatal("an acknowledged reconcile kept the previous revision: " + string(encoded(sent())))
+	}
+}
+
+// Each site keeps its own sent revision, previous revision and first node
+// (#1118): a failed send to one site leaves the other site's record alone.
+func TestReconcileTracksEachSiteApart(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	firsts := map[string]string{}
+	for _, s := range p.Sites() {
+		firsts[s.Name] = s.first().Target
+	}
+	if firsts["b09"] == firsts["gpu"] {
+		t.Fatal("the sites share a first node")
+	}
+	// The gateway sync runs beside the test, so the fake guards what it shares.
+	var mu sync.Mutex
+	sentTo := map[string]D{}
+	var gpuDown atomic.Bool
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			if target == firsts["gpu"] && gpuDown.Load() {
+				return nil, errors.New("connection refused")
+			}
+			if r["first"] != false {
+				mu.Lock()
+				sentTo[target] = r
+				mu.Unlock()
+			}
+		}
+		return D{}, nil
+	}
+	e.Reconcile()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sentTo) != 2 || sentTo[firsts["b09"]] == nil || sentTo[firsts["gpu"]] == nil {
+		t.Fatalf("each site's first node must get the state: %v", sentTo)
+	}
+	home, gpu := obj(p.Store.SiteGet("reconcile", "sent")), obj(p.Store.SiteGet("reconcile", "sent:gpu"))
+	if home["revision"] == nil || home["revision"] != gpu["revision"] || home["previous"] != nil || gpu["previous"] != nil {
+		t.Fatalf("both sites must hold the acknowledged revision: %v %v", home, gpu)
+	}
+	acknowledged := home["revision"]
+	// The config changes only once the gateway sync has read it.
+	settleGateway(t, p)
+	p.Config.Sites[0].Fetch = true
+	gpuDown.Store(true)
+	mu.Unlock()
+	attempt(func() { e.Reconcile() })
+	mu.Lock()
+	home, gpu = obj(p.Store.SiteGet("reconcile", "sent")), obj(p.Store.SiteGet("reconcile", "sent:gpu"))
+	if home["revision"] == acknowledged || home["previous"] != nil {
+		t.Fatalf("the healthy site must move to the new revision: %v", home)
+	}
+	if gpu["previous"] != acknowledged || gpu["revision"] == acknowledged {
+		t.Fatalf("the failed site must keep its acknowledged revision as previous: %v", gpu)
+	}
+}
+
+// A site whose first node fails does not hold up the others: the home
+// site's followers, gateway and jump host still get the new state, the
+// failed site's followers get nothing, and the failure is raised (#1118).
+func TestAFailedSiteDoesNotHoldUpTheOthers(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	twoSites(p)
+	e := p.execution(context.Background())
+	sites := p.Sites()
+	homeFirst, follower, gpuFirst := sites[0].Nodes[0].Target, sites[0].Nodes[1].Target, sites[1].Nodes[0].Target
+	var mu sync.Mutex
+	got := map[string]D{}
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			if target == gpuFirst {
+				return nil, errors.New("connection refused")
+			}
+			mu.Lock()
+			got[target] = r
+			mu.Unlock()
+		}
+		return D{}, nil
+	}
+	if attempt(func() { e.Reconcile() }) == nil {
+		t.Fatal("the failed site's send must be raised")
+	}
+	if got[homeFirst] == nil || got[homeFirst]["first"] == false {
+		t.Fatalf("the home site's first node must get the state as first: %v", got)
+	}
+	if got[follower] == nil || got[follower]["first"] != false {
+		t.Fatalf("the home site's follower must still get the state: %v", got)
+	}
+	for target := range got {
+		if target != homeFirst && target != follower {
+			t.Fatalf("a node of the failed site got the state: %s", target)
+		}
+	}
+}
+
+// A home first node that fails holds back only what follows it (gateway,
+// jump host, IPv6): another site's first node and followers still get the
+// state, and the home site's followers do not (#1118).
+func TestAFailedHomeSiteHoldsBackOnlyItsOwn(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	twoSites(p)
+	p.Config.Sites[1].Nodes = append(p.Config.Sites[1].Nodes, NodeConfig{Name: "gpu02", Target: "gpu02"})
+	e := p.execution(context.Background())
+	sites := p.Sites()
+	homeFirst, homeFollower := sites[0].Nodes[0].Target, sites[0].Nodes[1].Target
+	var mu sync.Mutex
+	got := map[string]D{}
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			if target == homeFirst {
+				return nil, errors.New("connection refused")
+			}
+			mu.Lock()
+			got[target] = r
+			mu.Unlock()
+		}
+		return D{}, nil
+	}
+	if attempt(func() { e.Reconcile() }) == nil {
+		t.Fatal("the home site's failed send must be raised")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got[sites[1].Nodes[0].Target] == nil || got["gpu02"] == nil || got["gpu02"]["first"] != false {
+		t.Fatalf("the healthy site must get its state: %v", got)
+	}
+	if got[homeFollower] != nil {
+		t.Fatal("a follower of the failed home site got the state")
+	}
+}
+
+// An empty database asks every site's first node: a site another database
+// configured is not overwritten, even when the home site is new (#1118).
+func TestAnEmptyDatabaseChecksEverySite(t *testing.T) {
+	p, b, _ := originFixture(t)
+	home := p.Config.Nodes
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{{Name: "b09", PublicAddress: "140.113.60.184", Nodes: home},
+		{Name: "gpu", PublicAddress: "140.113.1.1", Nodes: []NodeConfig{{Name: "gpu01", Target: "gpu01"}}}}
+	p.Store.Exec("DELETE FROM objects")
+	p.Store.Exec("DELETE FROM tenants")
+	gpuFirst := p.Sites()[1].Nodes[0].Target
+	held := map[string]any{}
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" {
+			return D{"desired": D{"revision": held[target]}}, nil
+		}
+		return D{}, nil
+	}
+	e := p.execution(context.Background())
+	if !e.maintenanceReconciles() {
+		t.Fatal("new sites must reconcile to send the gateway its origin pair")
+	}
+	held[gpuFirst] = "f00d"
+	if e.maintenanceReconciles() {
+		t.Fatal("reconciled over a site this database did not configure")
 	}
 }

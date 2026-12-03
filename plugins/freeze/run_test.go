@@ -20,6 +20,21 @@ import (
 
 const volid = "pbs:backup/vm/10100/2026-11-27T00:00:00Z"
 
+// fileVolid is the backup a storage that keeps files lists.
+const fileVolid = "pbs:backup/vzdump-qemu-10100-2026_11_27-00_00_00.vma.zst"
+
+// made is the volume a backup task leaves: a snapshot on a Proxmox Backup
+// Server, a file on any other storage.
+func (n *node) made() string {
+	switch {
+	case n.dumpVolid != "":
+		return n.dumpVolid
+	case n.storeType == "" || n.storeType == "pbs":
+		return volid
+	}
+	return fileVolid
+}
+
 // node is a fake PVE node with one machine, VMID 10100, and a backup storage.
 type node struct {
 	mu sync.Mutex
@@ -30,10 +45,26 @@ type node struct {
 	digest string
 	onboot int
 	// what the node does
-	dumpExit, destroyExit string // exit status of the task, "OK" unless set
-	verification          string // "ok" unless set
-	loseDumpAnswer        bool   // do the work, answer 504
+	dumpExit, destroyExit string               // exit status of the task, "OK" unless set
+	verification          string               // "ok" unless set
+	storeType             string               // "pbs" unless set; any other type lists no verification
+	storeContent          string               // "backup" unless set
+	storeFails            bool                 // the storage configuration answers 500
+	dumpVolid             string               // the volume the backup task leaves, whatever the type says
+	dumpEmpty             bool                 // the backup is listed with no size
+	onList                func(n *node, i int) // called with the count of each list of the backups, before its answer
+	noStore               bool                 // the cluster does not have the storage
+	dumpLeavesNothing     bool                 // the backup task ends well and the storage lists no backup
+	startDuringDump       bool                 // someone starts and stops the machine while it is backed up
+	loseDumpAnswer        bool                 // do the work, answer 504
+	// imgdelTask: a backup is removed in an imgdel task, which runs for
+	// imgdelPolls looks at its state and ends with imgdelExit ("OK" unless set).
+	imgdelTask  bool
+	imgdelPolls int
+	imgdelExit  string
+	imgdelOf    string // the backup the running imgdel task removes
 	// what happened
+	lists   int // lists of the backups so far
 	calls   []string
 	destroy url.Values // the query of the last guest removal
 	backups map[string]*backupEntry
@@ -116,13 +147,17 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(list)
 	case r.Method == "POST" && path == "/nodes/pve/vzdump":
-		if r.Form.Get("mode") != "stop" || r.Form.Get("storage") != "pbs" || r.Form.Get("vmid") != "10100" {
+		if r.Form.Get("mode") != "stop" || r.Form.Get("storage") != "pbs" || r.Form.Get("vmid") != "10100" || r.Form.Get("remove") != "0" {
 			http.Error(w, "bad request", 400)
 			return
 		}
 		upid := n.task("vzdump", n.dumpExit)
-		if n.dumpExit == "" || n.dumpExit == "OK" {
-			n.backups[volid] = &backupEntry{notes: r.Form.Get("notes-template")}
+		if (n.dumpExit == "" || n.dumpExit == "OK") && !n.dumpLeavesNothing {
+			n.backups[n.made()] = &backupEntry{notes: r.Form.Get("notes-template"), protected: map[string]int{"1": 1}[r.Form.Get("protected")]}
+		}
+		if n.startDuringDump {
+			start := fmt.Sprintf("UPID:pve:%08X:%08X:%08X:qmstart:10100:alice@pve:", len(n.tasks)+1, 1, time.Now().Unix())
+			n.tasks = append(n.tasks, taskEntry{start, "qmstart", "OK", time.Now().Unix() + 1})
 		}
 		if n.loseDumpAnswer {
 			http.Error(w, "gateway timeout", 504)
@@ -138,24 +173,62 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && strings.HasSuffix(path, "/status") && strings.HasPrefix(path, "/nodes/pve/tasks/"):
 		for _, t := range n.tasks {
 			if strings.HasSuffix(strings.TrimSuffix(path, "/status"), t.upid) {
+				if t.typ == "imgdel" && n.imgdelPolls > 0 {
+					n.imgdelPolls--
+					reply(map[string]any{"status": "running"})
+					return
+				}
+				if t.typ == "imgdel" && t.exit == "OK" {
+					delete(n.backups, n.imgdelOf)
+				}
 				reply(map[string]any{"status": "stopped", "exitstatus": t.exit})
 				return
 			}
 		}
 		http.NotFound(w, r)
+	case r.Method == "GET" && path == "/storage/pbs":
+		var stores []map[string]any
+		if !n.storeFails {
+			stores = []map[string]any{}
+			if !n.noStore {
+				typ, content := n.storeType, n.storeContent
+				if typ == "" {
+					typ = "pbs"
+				}
+				if content == "" {
+					content = "backup"
+				}
+				stores = append(stores, map[string]any{"storage": "pbs", "type": typ, "content": content, "shared": 1})
+			}
+		}
+		storeConfig(w, "pbs", stores)
 	case r.Method == "GET" && path == "/nodes/pve/storage/pbs/content":
+		n.lists++
+		if n.onList != nil {
+			n.onList(n, n.lists)
+		}
 		list := []map[string]any{}
 		for id, b := range n.backups {
-			v := n.verification
-			if v == "" {
-				v = "ok"
+			entry := map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected}
+			if n.dumpEmpty {
+				entry["size"] = 0
 			}
-			list = append(list, map[string]any{"volid": id, "notes": b.notes + "\n", "size": 1 << 30, "protected": b.protected,
-				"verification": map[string]any{"state": v}})
+			// Only a Proxmox Backup Server lists a verification state.
+			if n.storeType == "" || n.storeType == "pbs" {
+				v := n.verification
+				if v == "" {
+					v = "ok"
+				}
+				if v != "absent" {
+					entry["verification"] = map[string]any{"state": v}
+				}
+			}
+			list = append(list, entry)
 		}
 		reply(list)
 	case r.Method == "PUT" && strings.HasPrefix(path, "/nodes/pve/storage/pbs/content/"):
-		b := n.backups[strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")]
+		id := strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")
+		b := n.backups[id]
 		if b == nil {
 			http.NotFound(w, r)
 			return
@@ -166,6 +239,11 @@ func (n *node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(path, "/nodes/pve/storage/pbs/content/")
 		if b := n.backups[id]; b == nil || b.protected != 0 {
 			http.Error(w, "protected", 400)
+			return
+		}
+		if n.imgdelTask {
+			n.imgdelOf = id
+			reply(n.task("imgdel", n.imgdelExit))
 			return
 		}
 		delete(n.backups, id)
@@ -240,7 +318,9 @@ func TestFreezeBacksUpVerifiesAndRemovesTheMachine(t *testing.T) {
 	if err := json.Unmarshal([]byte(op.Result), &res); err != nil || !res.Gone || res.Backup.Volid != volid || res.Backup.Verification != "ok" || res.Backup.Size <= 0 {
 		t.Fatalf("result %s: %v", op.Result, err)
 	}
-	if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 || n.backups[volid].notes != "carrel-freeze b09 k1" {
+	// The backup task protects the backup itself: no call of its own does.
+	if n.exists || n.backups[volid] == nil || n.backups[volid].protected != 1 || n.backups[volid].notes != "carrel-freeze b09 k1" ||
+		n.called("PUT /nodes/pve/storage") != 0 {
 		t.Fatalf("node: exists=%v backups=%+v", n.exists, n.backups)
 	}
 	// Only the disks of the config, which the backup holds, are removed.
@@ -440,6 +520,11 @@ func TestFreezeRefusals(t *testing.T) {
 		"no reservation": {edit: func(r *pluginpb.StartRequest) { r.Reservation = "" }, code: codes.InvalidArgument},
 		"other machine":  {edit: func(r *pluginpb.StartRequest) { r.Params = `{"machine":"10101"}` }, code: codes.InvalidArgument},
 		"bad key":        {edit: func(r *pluginpb.StartRequest) { r.IdempotencyKey = "a b" }, code: codes.InvalidArgument},
+		// The storage's type decides whether a backup is waited for: one that
+		// cannot be read is never taken for "verifies nothing".
+		"storage unreadable": {setup: func(n *node) { n.storeFails = true }, code: codes.Unavailable},
+		"storage not there":  {setup: func(n *node) { n.noStore = true }, code: codes.FailedPrecondition},
+		"storage holds none": {setup: func(n *node) { n.storeContent = "iso,vztmpl" }, code: codes.FailedPrecondition},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, n := site(t)
@@ -488,5 +573,175 @@ func TestTheVerifyWaitComesFromTheEnvironment(t *testing.T) {
 	t.Setenv("CARREL_FREEZE_VERIFY_WAIT", "")
 	if s, _ := site(t); s.verifyWait != 1800*time.Second {
 		t.Fatalf("default %v", s.verifyWait)
+	}
+}
+
+// A storage that is no Proxmox Backup Server verifies no backup: the freeze
+// goes on once the backup task ended well and the backup is listed (#992).
+func TestFreezeOnAStorageThatVerifiesNothing(t *testing.T) {
+	for _, typ := range []string{"dir", "nfs"} {
+		t.Run(typ, func(t *testing.T) {
+			s, n := site(t)
+			n.storeType = typ
+			// No wait at all: the old rule aborted here at once.
+			s.verifyWait = 0
+			op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey)
+			res := resultOf(t, op)
+			b, _ := res["backup"].(map[string]any)
+			if op.State != "succeeded" || res["gone"] != true || b["verification"] != "none" || b["volid"] != fileVolid {
+				t.Fatalf("op %+v", op)
+			}
+			if n.exists || n.backups[fileVolid] == nil || n.backups[fileVolid].protected != 1 {
+				t.Fatalf("node: exists=%v backups=%+v", n.exists, n.backups)
+			}
+			if r, _ := s.runs.load("k1"); r == nil || !r.Unverified {
+				t.Fatalf("run %+v", r)
+			}
+		})
+	}
+}
+
+// The checks that need no verification still hold on such a storage.
+func TestAStorageThatVerifiesNothingKeepsTheOtherChecks(t *testing.T) {
+	// A failed backup task.
+	s, n := site(t)
+	n.storeType, n.dumpExit = "dir", "job errors"
+	if op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey); op.State != "failed" || !n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+		t.Fatalf("failed task: %+v", op)
+	}
+	// A task that ended well with no backup on the storage.
+	s, n = site(t)
+	n.storeType, n.dumpLeavesNothing = "dir", true
+	if op := finish(t, s, start(t, s, freezeReq("k2")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "not on the storage") || !n.exists {
+		t.Fatalf("no backup: %+v", op)
+	}
+	// A machine that ran during the backup.
+	s, n = site(t)
+	n.storeType, n.startDuringDump = "dir", true
+	if op := finish(t, s, start(t, s, freezeReq("k3")).IdempotencyKey); op.State != "failed" || !n.exists || len(n.backups) != 0 {
+		t.Fatalf("started: %+v backups %+v", op, n.backups)
+	}
+	// A backup that went after the run listed it: the last look before the
+	// removal finds it gone.
+	s, n = site(t)
+	n.storeType = "dir"
+	n.onList = func(n *node, i int) {
+		if i == 2 {
+			n.backups = map[string]*backupEntry{}
+		}
+	}
+	if op := finish(t, s, start(t, s, freezeReq("k4")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "no longer whole") ||
+		!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+		t.Fatalf("lost backup: %+v", op)
+	}
+	// A machine that ran during that last look: the look at the machine comes
+	// after it.
+	s, n = site(t)
+	n.storeType = "dir"
+	n.onList = func(n *node, i int) {
+		if i == 2 {
+			start := fmt.Sprintf("UPID:pve:%08X:%08X:%08X:qmstart:10100:alice@pve:", len(n.tasks)+1, 1, time.Now().Unix())
+			n.tasks = append(n.tasks, taskEntry{start, "qmstart", "OK", time.Now().Unix() + 1})
+		}
+	}
+	if op := finish(t, s, start(t, s, freezeReq("k8")).IdempotencyKey); op.State != "failed" || !n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+		t.Fatalf("started during the last look: %+v", op)
+	}
+	// A storage that became a Proxmox Backup Server under the same name after
+	// the freeze began: its backup has no state, and nothing vouches for it.
+	s, n = site(t)
+	n.storeType, n.dumpVolid, n.verification = "dir", volid, "absent"
+	if op := finish(t, s, start(t, s, freezeReq("k5")).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "is not a file on the storage") ||
+		!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 || len(n.backups) != 0 {
+		t.Fatalf("storage replaced: %+v backups %+v", op, n.backups)
+	}
+	// A backup with no size, and one a thaw would not find by the machine's VMID.
+	for key, setup := range map[string]func(*node){
+		"k6": func(n *node) { n.dumpEmpty = true },
+		"k7": func(n *node) { n.dumpVolid = strings.Replace(fileVolid, "-10100-", "-10101-", 1) },
+	} {
+		s, n = site(t)
+		n.storeType = "dir"
+		setup(n)
+		if op := finish(t, s, start(t, s, freezeReq(key)).IdempotencyKey); op.State != "failed" || !strings.Contains(op.Error, "no size or no volume") ||
+			!n.exists || n.called("DELETE /nodes/pve/qemu") != 0 {
+			t.Fatalf("%s: %+v", key, op)
+		}
+	}
+}
+
+// On a Proxmox Backup Server nothing changes: a backup with no state is one
+// that is not verified yet, and a run the old plugin saved still waits.
+func TestAPBSBackupWithNoStateStillWaits(t *testing.T) {
+	s, n := site(t)
+	n.verification = "absent"
+	start(t, s, freezeReq("k1"))
+	if op := get(t, s, "k1"); op.Done || op.Message != "verify" || !n.exists {
+		t.Fatalf("op: %+v", op)
+	}
+	r, _ := s.runs.load("k1")
+	if r == nil || r.Unverified {
+		t.Fatalf("run %+v", r)
+	}
+	// The type the cluster gives later does not change a run that began on a PBS.
+	n.mu.Lock()
+	n.storeType = "dir"
+	n.mu.Unlock()
+	if op := get(t, s, "k1"); op.Done || !n.exists {
+		t.Fatalf("the run stopped waiting: %+v", op)
+	}
+	s.now = func() time.Time { return time.Now().Add(s.verifyWait + time.Second) }
+	if op := get(t, s, "k1"); op.State != "failed" || !strings.Contains(op.Error, "not verified in time") || !n.exists {
+		t.Fatalf("op %+v", op)
+	}
+}
+
+func TestAFailedFreezeFollowsTheRemovalTaskOfItsBackup(t *testing.T) {
+	s, n := site(t)
+	n.verification, n.imgdelTask, n.imgdelPolls = "failed", true, 3
+	key := start(t, s, freezeReq("k1")).IdempotencyKey
+	var op *pluginpb.Operation
+	for i := 0; i < 3; i++ {
+		op = get(t, s, key)
+	}
+	// The removal task still runs: the run stays open and the backup is there.
+	if op.Done || op.State != "running" || op.Message != "remove" || len(n.backups) != 1 {
+		t.Fatalf("op %+v backups %+v", op, n.backups)
+	}
+	op = finish(t, s, key)
+	if op.State != "failed" || !strings.Contains(op.Error, "verification") || strings.Contains(op.Error, "could not be removed") ||
+		!strings.Contains(op.Error, "the backup was removed") || len(n.backups) != 0 {
+		t.Fatalf("op %+v backups %+v", op, n.backups)
+	}
+	if n.called("DELETE /nodes/pve/storage") != 1 {
+		t.Fatalf("calls %v", n.calls)
+	}
+}
+
+func TestAFailedFreezeReportsABackupWhoseRemovalTaskFailed(t *testing.T) {
+	s, n := site(t)
+	n.verification, n.imgdelTask, n.imgdelExit = "failed", true, "permission check failed - missing Datastore.Prune"
+	op := finish(t, s, start(t, s, freezeReq("k1")).IdempotencyKey)
+	if op.State != "failed" || !strings.Contains(op.Error, "could not be removed") || !strings.Contains(op.Error, "Datastore.Prune") ||
+		strings.Contains(op.Error, "was removed") || len(n.backups) != 1 {
+		t.Fatalf("op %+v backups %+v", op, n.backups)
+	}
+}
+
+func TestACancelledFreezeStaysCancelledWhileItsBackupIsRemoved(t *testing.T) {
+	s, n := site(t)
+	n.verification, n.imgdelTask, n.imgdelPolls = "pending", true, 2
+	start(t, s, freezeReq("k1"))
+	op, err := s.Cancel(context.Background(), &pluginpb.CancelRequest{IdempotencyKey: "k1"})
+	if err != nil || op.Done || op.Message != "remove" {
+		t.Fatalf("cancel: %+v %v", op, err)
+	}
+	// A second cancel does not start another removal.
+	if _, err := s.Cancel(context.Background(), &pluginpb.CancelRequest{IdempotencyKey: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	op = finish(t, s, "k1")
+	if op.State != "cancelled" || len(n.backups) != 0 || n.called("DELETE /nodes/pve/storage") != 1 {
+		t.Fatalf("op %+v calls %v", op, n.calls)
 	}
 }

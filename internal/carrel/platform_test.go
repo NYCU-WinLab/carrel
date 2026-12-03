@@ -62,7 +62,7 @@ func (b *fakeBackend) count(op string) int {
 	return n
 }
 func baseInventory() D {
-	return D{"status": D{"cpuinfo": D{"cpus": 32, "cores": 16, "sockets": 2}, "memory": D{"total": 192 * GiB, "used": 20 * GiB}}, "storage": D{"total": 1500 * GiB, "used": 10 * GiB}, "resources": []D{}, "disk_committed_bytes": 20 * GiB, "node": "carrel01", "storage_id": "local-zfs"}
+	return D{"status": D{"cpuinfo": D{"cpus": 32, "cores": 16, "sockets": 2}, "memory": D{"total": 192 * GiB, "used": 20 * GiB}}, "storage": D{"total": 1500 * GiB, "used": 10 * GiB}, "resources": []D{}, "disk_committed_bytes": 20 * GiB, "node": "carrel01", "storage_id": "local-zfs", "storage_type": "zfspool"}
 }
 func person(name string, admin bool) D {
 	return D{"sub": name, "username": name, "admin": admin, "projects": []string{}}
@@ -78,11 +78,11 @@ func fixture(t *testing.T) (*Platform, *fakeBackend) {
 	s.Register("winlab-projects/shared", "shared")
 	// As every site after #663: the snapshot plugin's dimensions and tools
 	// are known before any node reports it.
-	if _, err := MigrateSnapshots(s); err != nil {
+	if _, err := MigrateSnapshots(s, ""); err != nil {
 		t.Fatal(err)
 	}
 	b := &fakeBackend{inventory: baseInventory()}
-	p := NewPlatform(s, b, Config{Origin: "https://carrel.test", Issuer: "https://issuer.test", GuestPollInterval: 1, GuestReadyTimeout: 3,
+	p := NewPlatform(s, b, Config{Origin: "https://carrel.test", Issuer: "https://issuer.test", OIDC: testOIDC, GuestPollInterval: 1, GuestReadyTimeout: 3,
 		PublicAddress: "140.113.60.184", Nodes: []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}}.WithDefaults())
 	p.sshProbe = func(context.Context, D) bool { return false }
 	t.Cleanup(func() { p.Close(); s.DB.Close() })
@@ -132,7 +132,7 @@ func TestCapacityCacheNeverAdmitsFromStaleData(t *testing.T) {
 	b.mu.Lock()
 	obj(b.inventory["storage"])["used"] = 1490 * GiB
 	b.mu.Unlock()
-	err := attempt(func() { e.Admission(p.Nodes()[0], 1, 1024, 20, nil, false) })
+	err := attempt(func() { e.Admission(p.home(), p.Nodes()[0], 1, 1024, 20, nil, false) })
 	if err == nil || obj(failureResult(err)["error"])["code"] != "capacity_exhausted" {
 		t.Fatalf("stale admission: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestCapacityAccountsStoppedUnmanagedAndAllVolumes(t *testing.T) {
 	inventory := baseInventory()
 	inventory["disk_committed_bytes"] = 125 * GiB
 	inventory["resources"] = []D{{"type": "qemu", "vmid": 1, "node": "carrel01", "status": "running", "maxcpu": 4, "maxmem": 4 * GiB, "maxdisk": 20 * GiB}, {"type": "qemu", "vmid": 10100, "node": "carrel01", "status": "stopped", "maxcpu": 2, "maxmem": 2 * GiB, "maxdisk": 20 * GiB}}
-	c := summarize(inventory, []D{{"vmid": 10100, "cpu": 2, "memory_mb": 2048, "disk_gb": 20}, {"vmid": 10101, "cpu": 2, "memory_mb": 2048, "disk_gb": 20}}, []diskHold{{DiskGB: 20}}, time.Now())
+	c := summarize(inventory, []D{{"vmid": 10100, "cpu": 2, "memory_mb": 2048, "disk_gb": 20}, {"vmid": 10101, "cpu": 2, "memory_mb": 2048, "disk_gb": 20}}, []diskHold{{DiskGB: 20}}, time.Now(), false)
 	a := obj(c["allocatable"])
 	if num(obj(a["vcpu"])["committed"]) != 8 || num(obj(a["disk_gib"])["committed"]) != 165 {
 		t.Fatal(c)

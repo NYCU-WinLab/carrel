@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,16 +31,24 @@ const maxPendingDomainRequests = 3
 
 // domainGrant is one approved special name.
 type domainGrant struct {
-	Adopt       bool    `json:"adopt,omitempty"`
-	GrantedAt   int64   `json:"granted_at"`
-	ID          string  `json:"id"`
-	IssuedAt    int64   `json:"issued_at,omitempty"`
-	Kind        string  `json:"kind"`
-	Name        string  `json:"name"`
-	Proxied     bool    `json:"proxied,omitempty"`
-	RequestID   string  `json:"request_id"`
-	TenantN     int     `json:"tenant_n"`
+	Adopt     bool   `json:"adopt,omitempty"`
+	GrantedAt int64  `json:"granted_at"`
+	ID        string `json:"id"`
+	IssuedAt  int64  `json:"issued_at,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Proxied   bool   `json:"proxied,omitempty"`
+	RequestID string `json:"request_id"`
+	// Target is the allocation of the private site's machine the name is
+	// approved for, with TargetPort and VMID (#1102); empty, any target.
+	Target     string `json:"target,omitempty"`
+	TargetPort int    `json:"target_port,omitempty"`
+	TenantN    int    `json:"tenant_n"`
+	// Importing is the machine_import operation the name came with (#898):
+	// no record is written for it while the guest is still on the source.
+	Importing   string  `json:"importing,omitempty"`
 	UnusedSince float64 `json:"unused_since,omitempty"`
+	VMID        int     `json:"vmid,omitempty"`
 	Zone        string  `json:"zone,omitempty"`
 }
 
@@ -51,9 +60,6 @@ func (g domainGrant) zone() string { return or(g.Zone, specialZone) }
 
 // lineage is the certificate name of the grant. "_" starts no tenant slug.
 func (g domainGrant) lineage() string { return "_grant-" + g.ID }
-
-// owner is the comment carrel writes on the grant's DNS record.
-func (g domainGrant) owner() string { return "carrel:b09:grant:" + g.ID }
 
 // base is the name a wildcard covers one label under; an exact grant is its
 // own base.
@@ -98,10 +104,11 @@ func (e *Execution) grantCovering(n int, name string) domainGrant {
 // specialZone is the site's own zone (config "domain"). Tenant slugs and
 // platform names live in it; other zones are added with zone_add
 // (zones.go). publicHost is the control plane's public name (config
-// "public_host"). NewPlatform sets both once, before anything reads them.
+// "public_host"). NewPlatform sets both once, before anything reads them;
+// there is no default zone (#1251).
 var (
-	specialZone = defaultDomain
-	publicHost  = "carrel." + defaultDomain
+	specialZone string
+	publicHost  string
 )
 
 // siteHost is the lab website. Its label stays reserved for tenant slugs,
@@ -156,6 +163,32 @@ func (e *Execution) zoneRecords(z zoneAccess) []D {
 	return dicts(data["result"])
 }
 
+// recordOfOwn reports whether a DNS record is one carrel keeps apart from
+// any grant: an ACME challenge, the origin record or a zone probe; or one
+// that carries this site's tag for one of its tenants or grants as they are
+// now, at the name carrel writes for it.
+func (e *Execution) recordOfOwn(r D) bool {
+	comment, name := str(r["comment"]), str(r["name"])
+	if comment == acmeOwner || comment == zoneProbeOwner {
+		return true
+	}
+	// The origin record is this site's only at its own host: in a zone shared
+	// with another site, that site's origin record is someone else's.
+	if comment == originOwner {
+		return name == e.P.Config.OriginHost()
+	}
+	if id, ok := strings.CutPrefix(comment, e.P.dnsOwner("grant", "")); ok {
+		g, held := rowOf[domainGrant](e.S, "domain_grants", id)
+		return held && g.Name == name
+	}
+	if id, ok := strings.CutPrefix(comment, e.P.dnsOwner("tenant", "")); ok {
+		n, err := strconv.Atoi(id)
+		t := e.S.TenantN(n)
+		return err == nil && t != nil && name == "*."+str(t["slug"])+"."+specialZone
+	}
+	return false
+}
+
 // addressRecord reports whether a record answers for a name the gateway
 // would serve. TXT, MX and the rest of a name stay as they are.
 func addressRecord(r D) bool {
@@ -177,6 +210,9 @@ func (e *Execution) checkName(t D, kind, name, ignore, ignoreGrant string) (stri
 	zone, managed := e.zoneOf(name)
 	if !managed {
 		fail("invalid", "This name is in no zone carrel manages", D{"recovery": "revise_request"})
+	}
+	if zone == specialZone {
+		e.requireSiteNames()
 	}
 	if !e.zoneOpen(zone, integer(t["n"])) {
 		fail("forbidden", "This zone is not open to this tenant", D{"recovery": "revise_request"})
@@ -263,7 +299,12 @@ func (e *Execution) checkGrantOverlap(t D, kind, name, ignore, ignoreGrant, zone
 	}
 	existing := false
 	for _, r := range e.zoneRecords(e.zoneNamed(zone)) {
-		if strings.HasPrefix(str(r["comment"]), "carrel:") {
+		// Carrel's own challenge, origin and probe records stay out of the
+		// way, and a record of one of this site's tenants or grants is
+		// checked through them above. Any other record is someone else's:
+		// another site's, or one a removed grant left behind, which
+		// publication would refuse as foreign too (#828).
+		if e.recordOfOwn(r) {
 			continue
 		}
 		recorded := str(r["name"])
@@ -273,6 +314,18 @@ func (e *Execution) checkGrantOverlap(t D, kind, name, ignore, ignoreGrant, zone
 		}
 		if recorded == name && (addressRecord(r) && kind != "srv" || r["type"] == "SRV" && kind == "srv") {
 			existing = true
+		}
+		// Someone else's wildcard address record already answers for an exact
+		// name (or an SRV base) under it; an exact record would shadow it, so
+		// it needs adopt like any existing record.
+		if !covering(kind) && addressRecord(r) && strings.HasPrefix(recorded, "*.") {
+			target := name
+			if kind == "srv" {
+				target = srvBase(name)
+			}
+			if under(target, strings.TrimPrefix(recorded, "*.")) && target != strings.TrimPrefix(recorded, "*.") {
+				existing = true
+			}
 		}
 		// Someone else's address at the name an SRV record would speak for
 		// is taken over only with adopt.
@@ -287,12 +340,21 @@ func (e *Execution) checkGrantOverlap(t D, kind, name, ignore, ignoreGrant, zone
 var domainRequestKind = requestKind{
 	name: "domain", noun: "domain", quotaAfter: true,
 	fingerprint: func(a D) D {
-		return D{"kind": str(fallback(a, "kind", "exact")), "name": requestedName(a), "reason": a["reason"]}
+		f := D{"kind": str(fallback(a, "kind", "exact")), "name": requestedName(a), "reason": a["reason"]}
+		if a["machine"] != nil || a["target_port"] != nil {
+			// A private site's target (#1102); absent, the old fingerprint holds.
+			f["machine"], f["target_port"] = a["machine"], integer(a["target_port"])
+		}
+		return f
 	},
 	check: func(e *Execution, a, t D) D {
 		kind, name := str(fallback(a, "kind", "exact")), requestedName(a)
+		var target D
+		if a["machine"] != nil || a["target_port"] != nil {
+			target = e.checkNameTarget(a, t, kind)
+		}
 		zone, existing := e.checkSpecialName(t, kind, name, "")
-		return D{"domain_kind": kind, "name": name, "zone": zone, "existing_record": existing}
+		return merge(target, D{"domain_kind": kind, "name": name, "zone": zone, "existing_record": existing})
 	},
 }
 
@@ -306,6 +368,8 @@ func (e *Execution) DomainRequest(a, w, t D) D { return e.FileRequest(domainRequ
 func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 	dry := boolean(a["dry_run"])
 	if tool == "request_approve" {
+		// A grant is a name to serve. A rejection stays open (#991).
+		e.P.requireNamed("domains")
 		zone, existing := e.checkSpecialName(t, str(r["domain_kind"]), str(r["name"]), str(r["id"]))
 		r["zone"] = zone
 		if existing && !boolean(a["adopt"]) {
@@ -317,6 +381,14 @@ func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 	}
 	n := integer(t["n"])
 	g := domainGrant{ID: randomID()[:16], TenantN: n, Kind: str(r["domain_kind"]), Name: str(r["name"]), RequestID: str(r["id"]), Adopt: boolean(a["adopt"]), GrantedAt: time.Now().Unix(), UnusedSince: now()}
+	if r["vmid"] != nil && tool == "request_approve" {
+		// The machine may have gone, or another taken its VMID, since.
+		m := e.S.Get("machines", str(r["vmid"]))
+		if m == nil || str(m["allocation_id"]) != str(r["target"]) || e.P.siteOf(m).Kind != siteKindPrivate {
+			fail("conflict", "The machine this name was asked for is gone", D{"recovery": "revise_request"})
+		}
+		g.Target, g.VMID, g.TargetPort = str(r["target"]), integer(r["vmid"]), integer(r["target_port"])
+	}
 	if zone := str(r["zone"]); zone != specialZone {
 		g.Zone = zone
 	}
@@ -324,7 +396,7 @@ func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 		tx.Put("domain_grants", g.ID, n, g)
 		r["grant"] = g.ID
 	})
-	return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t)}
+	return D{"request": without(r, "idempotency_key", "fingerprint"), "dry_run": dry, "quota_after": e.Quota(t, "")}
 }
 
 // EnsureGrantCertificate issues or renews the grant's certificate. A first
@@ -373,15 +445,21 @@ func (e *Execution) grantCertificateHeld(g domainGrant) bool {
 // certificate, or removes the record carrel wrote. Address records someone
 // else wrote are replaced only for a grant approved with adopt.
 func (e *Execution) GrantRecord(g domainGrant, remove bool) {
+	// With no DNS provider a record in the site's zone is not carrel's to
+	// remove, and a grant can still be given back.
+	if remove && g.zone() == specialZone && e.P.Config.dnsOff() {
+		return
+	}
 	if g.Kind == "srv" {
 		e.srvRecord(g, remove)
 		return
 	}
 	z := e.zoneNamed(g.zone())
+	owner := e.P.dnsOwner("grant", g.ID)
 	records := dicts(e.cfIn(z, "GET", "?name="+url.QueryEscape(g.Name), nil)["result"])
 	ours, foreign := []D{}, []D{}
 	for _, r := range records {
-		if r["comment"] == g.owner() {
+		if r["comment"] == owner {
 			ours = append(ours, r)
 		} else if addressRecord(r) {
 			foreign = append(foreign, r)
@@ -393,7 +471,7 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 		}
 		return
 	}
-	address := e.P.Config.PublicAddress
+	address := e.P.home().PublicAddress
 	if len(ours) == 1 && len(foreign) == 0 && ours[0]["type"] == "A" && ours[0]["content"] == address && boolean(ours[0]["proxied"]) == g.Proxied {
 		return
 	}
@@ -413,7 +491,7 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 	// One A record of someone else's changes in place, so the name never
 	// stops resolving; anything else is replaced.
 	if len(ours) == 0 && len(foreign) == 1 && foreign[0]["type"] == "A" {
-		e.cfIn(z, "PATCH", "/"+str(foreign[0]["id"]), D{"content": address, "ttl": ttl, "proxied": g.Proxied, "comment": g.owner()})
+		e.cfIn(z, "PATCH", "/"+str(foreign[0]["id"]), D{"content": address, "ttl": ttl, "proxied": g.Proxied, "comment": owner})
 		slog.Info("grant_record_adopted", "grant", g.ID, "name", g.Name, "previous", foreign[0]["content"])
 		return
 	}
@@ -431,7 +509,7 @@ func (e *Execution) GrantRecord(g domainGrant, remove bool) {
 		e.cfIn(z, "DELETE", "/"+str(r["id"]), nil)
 	}
 	if len(ours) == 0 || ours[0]["type"] != "A" {
-		e.cfIn(z, "POST", "", D{"type": "A", "name": g.Name, "content": address, "ttl": ttl, "proxied": g.Proxied, "comment": g.owner()})
+		e.cfIn(z, "POST", "", D{"type": "A", "name": g.Name, "content": address, "ttl": ttl, "proxied": g.Proxied, "comment": owner})
 	}
 }
 
@@ -451,6 +529,11 @@ func (e *Execution) grantDomains(g domainGrant) []domainRecord {
 // grantUnusedDays. It runs without the writer, like MaintainDomains.
 func (e *Execution) MaintainGrants() {
 	for _, original := range e.grants() {
+		// A grant in the site's zone waits while the site has no DNS
+		// provider: its certificate and record cannot be kept (#990).
+		if original.zone() == specialZone && e.P.Config.dnsOff() {
+			continue
+		}
 		err := attempt(func() {
 			live := e.grantDomains(original)
 			if len(live) > 0 {
@@ -474,6 +557,19 @@ func (e *Execution) MaintainGrants() {
 				e.S.Put("domain_grants", g.ID, g.TenantN, g.D())
 			case len(live) == 0 && now()-g.UnusedSince > grantUnusedDays*86400:
 				e.releaseGrant(g, "unused")
+				return
+			}
+			// A name an import brought keeps the old host's records until
+			// the guest runs here (#898 review).
+			if g.Importing != "" {
+				return
+			}
+			// With no gateway an address record would point at nothing
+			// that serves the name (#991), so one carrel wrote is removed
+			// (#1006). An SRV record names a public port, and with no live
+			// domain its pass only removes.
+			if e.P.home().NoGateway && g.Kind != "srv" {
+				e.GrantRecord(g, true)
 				return
 			}
 			if _, _, held := e.livePair(g.lineage()); held || g.Kind == "srv" || g.Kind == "delegated" {
@@ -539,6 +635,9 @@ func (e *Execution) DomainTransfer(a, w D) D {
 	}
 	if !found {
 		fail("not_found", "No special domain grant has this name")
+	}
+	if g.Target != "" {
+		fail("conflict", "A name approved for a private site's machine stays with that machine", D{"recovery": "revise_request"})
 	}
 	n := integer(to["n"])
 	if g.TenantN == n {
@@ -663,10 +762,11 @@ func (e *Execution) openPortFor(n, vmid int, vip string, port int, proto string)
 // wrote once no port forwards there.
 func (e *Execution) srvRecord(g domainGrant, remove bool) {
 	z := e.zoneNamed(g.zone())
+	owner := e.P.dnsOwner("grant", g.ID)
 	records := dicts(e.cfIn(z, "GET", "?name="+url.QueryEscape(g.Name), nil)["result"])
 	ours, foreign := []D{}, []D{}
 	for _, r := range records {
-		if r["comment"] == g.owner() {
+		if r["comment"] == owner {
 			ours = append(ours, r)
 		} else if r["type"] == "SRV" {
 			foreign = append(foreign, r)
@@ -702,7 +802,7 @@ func (e *Execution) srvRecord(g domainGrant, remove bool) {
 		e.cfIn(z, "DELETE", "/"+str(r["id"]), nil)
 	}
 	if len(ours) == 0 {
-		e.cfIn(z, "POST", "", D{"type": "SRV", "name": g.Name, "data": data, "ttl": 120, "proxied": false, "comment": g.owner()})
+		e.cfIn(z, "POST", "", D{"type": "SRV", "name": g.Name, "data": data, "ttl": 120, "proxied": false, "comment": owner})
 	}
 }
 

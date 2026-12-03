@@ -296,7 +296,7 @@ func TestTelemetryOffByDefault(t *testing.T) {
 }
 
 func TestTelemetryConfig(t *testing.T) {
-	base := Config{Origin: "https://carrel.winlab.tw", Database: "x", PublicAddress: "140.113.60.184", Nodes: []NodeConfig{{Name: "carrel01", Target: "node"}}}
+	base := Config{Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x", PublicAddress: "140.113.60.184", Nodes: []NodeConfig{{Name: "carrel01", Target: "node"}}}
 	for _, c := range []struct {
 		url, file string
 		ok        bool
@@ -342,6 +342,11 @@ func TestCapacityReportNamesEveryNode(t *testing.T) {
 			inv["storage"] = D{"total": 1000 * GiB, "used": 750 * GiB}
 			inv["snapshot_bytes"] = 2 * GiB
 		}
+		// A thin pool with room for data but almost no metadata left (#993).
+		if inv, ok := v.(D); ok && r["op"] == "inventory" && target == "node-03" {
+			inv["storage"] = D{"total": 1000 * GiB, "used": 100 * GiB}
+			inv["thin_metadata_fraction"] = 0.92
+		}
 		return v, err
 	}
 	p.reportCapacity()
@@ -358,6 +363,7 @@ func TestCapacityReportNamesEveryNode(t *testing.T) {
 		"carrel.node.reachable/carrel02":           0,
 		"carrel.node.reachable/carrel03":           1,
 		"carrel.node.storage.utilization/carrel01": 0.75,
+		"carrel.node.storage.utilization/carrel03": 0.92,
 		"carrel.node.snapshot.counted/carrel01":    2 * GiB,
 		"carrel.node.snapshot.declared/carrel01":   40 * GiB,
 		"carrel.node.disk.limit/carrel01":          1500 * GiB,
@@ -554,5 +560,28 @@ func TestSkillGetSpanAndUsageReport(t *testing.T) {
 	// An unknown skill is a refusal of caller input: status OK, outcome kept.
 	if code := integer(walk(spans[3], "status", "code")); code != 1 || attr(spans[3], "carrel.outcome") != "not_found" {
 		t.Fatal(spans[3])
+	}
+}
+
+// An unreadable thin metadata reading blocks growth but no longer shows as a
+// full pool, so its own gauge must be documented and have an alert in both
+// alert tables, or admission blocks with nothing raised (#1028).
+func TestMetadataUnreadableGaugeIsDocumentedAndAlerted(t *testing.T) {
+	const gauge = "`carrel.node.storage.metadata_unreadable`"
+	read := func(path string) string {
+		b, err := os.ReadFile(filepath.Join("..", "..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	plan, handbook := read("PLAN.md"), read("docs/operator-handbook.md")
+	if !strings.Contains(plan, "| "+gauge+" | ") {
+		t.Fatal("PLAN 9.1 does not list the metadata_unreadable gauge")
+	}
+	for name, doc := range map[string]string{"PLAN.md": plan, "docs/operator-handbook.md": handbook} {
+		if !strings.Contains(doc, "| Thin metadata unreadable | "+gauge+" equal to 1") {
+			t.Fatalf("%s has no alert row for the metadata_unreadable gauge", name)
+		}
 	}
 }

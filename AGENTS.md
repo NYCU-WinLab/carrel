@@ -39,7 +39,7 @@ diff.
 5. Squash merge once every check passes. Delete the branch.
 
 Release Please keeps one release pull request open with the next version and `CHANGELOG.md`.
-Merging it tags `vX.Y.Z` and bumps `Version` in `internal/carrel/value.go`; never edit that line
+Merging it tags `vX.Y.Z` and bumps `Version` in `internal/carrel/version.go`; never edit that line
 by hand. A release does not deploy.
 
 ## High risk changes

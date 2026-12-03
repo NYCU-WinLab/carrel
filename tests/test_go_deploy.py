@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sqlite3
@@ -37,7 +38,9 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
     monkeypatch.setattr(
         deploy,
         "run",
-        lambda args, **kw: calls.append(args) or SimpleNamespace(stdout=site_file(args) or "rev\n"),
+        lambda args, **kw: (
+            calls.append(args) or SimpleNamespace(stdout=site_file(args) or "rev\n", returncode=0)
+        ),
     )
     monkeypatch.setattr(
         sys, "argv", ["deploy-go.py", "--host", "root@192.168.19.101", "--artifacts", str(tmp_path)]
@@ -58,6 +61,9 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
         "gateway-sync.py",
         "jump-sync.py",
         "jump-cert.py",
+        "firewall-drift.py",
+        "install-network.py",
+        "bootstrap-platform.py",
         "hashes.json",
     } == names
     assert copied[-1].startswith("root@192.168.19.101:/var/lib/carrel/go-upgrade-")
@@ -117,7 +123,7 @@ def deploy_release(tmp_path, monkeypatch, **archive):
         calls.append(args)
         if args[:3] == ["gh", "release", "download"]:
             release_archive(Path(args[args.index("-D") + 1]), args[3], **archive)
-        return SimpleNamespace(stdout=site_file(args) or "")
+        return SimpleNamespace(stdout=site_file(args) or "", returncode=0)
 
     monkeypatch.setattr(deploy, "run", run)
     monkeypatch.setattr(deploy.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
@@ -156,6 +162,9 @@ def test_a_release_must_be_a_version_tag(tmp_path, monkeypatch):
 class Node:
     """Records what install-control's host part runs, and can fail one step."""
 
+    restoring = False
+    config_refused = False
+
     def __init__(self, module, monkeypatch, tmp_path, fail_on=None, jump=False, clear_fails=False, key=True):
         self.calls, self.fail_on, self.key = [], fail_on, key
         self.agent_stdout, self.journal = '{"agent": "absent"}', ""
@@ -183,6 +192,9 @@ class Node:
         self.calls.append(tuple(args))
         failed = clear_fails and tuple(args[:5]) == ("pct", "exec", "102", "--", "rm")
         failed = failed or (not self.key and tuple(args[:5]) == ("pct", "exec", "100", "--", "test"))
+        # The restore marker (#1237) is there only when a test puts it there.
+        failed = failed or (args[-1] == "/var/lib/carrel/restore-in-progress" and not self.restoring)
+        failed = failed or (args[-1] == "-check-config" and self.config_refused)
         stdout = (
             self.agent_stdout
             if "--agent-service" in args
@@ -190,7 +202,8 @@ class Node:
             if args[0] == "journalctl"
             else ""
         )
-        return SimpleNamespace(returncode=1 if failed else 0, stdout=stdout, stderr="")
+        stderr = "domain is required" if failed and args[-1] == "-check-config" else ""
+        return SimpleNamespace(returncode=1 if failed else 0, stdout=stdout, stderr=stderr)
 
     def run(self, *args, **kwargs):
         args = tuple(str(a) for a in args)
@@ -305,6 +318,17 @@ def test_a_failed_upgrade_puts_the_previous_release_back(tmp_path, monkeypatch, 
     assert (set(module.ACTIVATED) <= set(names)) is (restored == "ACTIVATED")
     assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
     assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls
+
+
+def test_a_failed_restore_leaves_the_service_stopped(tmp_path, monkeypatch):
+    """The release a failed restore falls back to may not know the hold (#1237)."""
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate")
+    node.restoring = True
+    with pytest.raises(RuntimeError):
+        module.host(staged(tmp_path), "1.0.0")
+    last_restore = max(i for i, c in enumerate(node.calls) if c[6:8] == ("ct", "restore"))
+    assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") not in node.calls[last_restore:]
 
 
 @pytest.mark.parametrize("key", [True, False])
@@ -536,6 +560,9 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     db.execute("CREATE TABLE objects(kind TEXT, id TEXT, tenant INTEGER, data TEXT)")
     db.execute("CREATE TABLE oauth(kind TEXT, id TEXT, data TEXT, expires INTEGER)")
     db.execute(
+        "CREATE TABLE site(kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind, id))"
+    )
+    db.execute(
         "INSERT INTO objects VALUES('operations','a',1,?)", (json.dumps({"id": "a", "state": "succeeded"}),)
     )
     db.commit()
@@ -547,6 +574,60 @@ def test_preflight_refuses_active_operations_and_allows_a_first_install(tmp_path
     db.commit()
     with pytest.raises(SystemExit, match="Active operations"):
         module.ct_preflight()
+    # A restore from the nightly archive lets the service finish them (#571).
+    monkeypatch.setattr(module, "RESTORING", tmp_path / "restore-in-progress")
+    (tmp_path / "restore-in-progress").touch()
+    # A job that changed nothing may have been cancelled after the archive: it is not run again.
+    db.execute(
+        "INSERT INTO objects VALUES('operations','c',1,?)",
+        (json.dumps({"id": "c", "state": "queued", "attempts": 0, "tool": "machine_delete"}),),
+    )
+    db.execute(
+        "INSERT INTO objects VALUES('operations','d',1,?)",
+        (
+            json.dumps(
+                {
+                    "id": "d",
+                    "state": "waiting",
+                    "phase": "waiting_for_machine_operation",
+                    "dispatched": False,
+                    "resource_changes": False,
+                }
+            ),
+        ),
+    )
+    db.execute(
+        "INSERT INTO objects VALUES('operations','e',1,?)",
+        (
+            json.dumps(
+                {
+                    "id": "e",
+                    "state": "waiting",
+                    "phase": "waiting_for_machine_operation",
+                    "dispatched": False,
+                    "resource_changes": False,
+                }
+            ),
+        ),
+    )
+    db.execute("INSERT INTO objects VALUES('machines','100',1,?)", (json.dumps({"operation_id": "e"}),))
+    db.execute(
+        "INSERT INTO objects VALUES('operations','f',1,?)",
+        (json.dumps({"id": "f", "state": "running", "attempts": 1, "tool": "reconcile_run"}),),
+    )
+    db.commit()
+    module.ct_preflight()
+    out = json.loads(capsys.readouterr().out)
+    assert out["active_operations"] == 2 and out["restoring"]
+    assert sorted(out["cancelled_by_restore"]) == ["c", "d", "f"]
+    state = {i: json.loads(v) for i, v in db.execute("SELECT id, data FROM objects WHERE kind='operations'")}
+    assert state["c"]["state"] == "failed" and state["c"]["phase"] == "cancelled"
+    assert state["b"]["state"] == "running" and state["e"]["state"] == "waiting"
+    # Every private site waits for reconcile_run with restore_done (#1237).
+    assert (
+        db.execute("SELECT count(*) FROM site WHERE kind='restore' AND id='private_sites_hold'").fetchone()[0]
+        == 1
+    )
 
 
 def test_a_binary_of_another_version_stops_the_install(monkeypatch, tmp_path):
@@ -660,7 +741,9 @@ def test_deploy_stages_each_plugin_the_site_lists_after_checking_it(tmp_path, mo
     monkeypatch.setattr(
         deploy,
         "run",
-        lambda args, **kw: calls.append(args) or SimpleNamespace(stdout=site_file(args, [entry]) or "rev\n"),
+        lambda args, **kw: (
+            calls.append(args) or SimpleNamespace(stdout=site_file(args, [entry]) or "rev\n", returncode=0)
+        ),
     )
     monkeypatch.setattr(deploy.urllib.request, "urlopen", lambda url, timeout: _io.BytesIO(served["body"]))
     monkeypatch.setattr(
@@ -987,3 +1070,362 @@ def test_a_rollback_whose_probe_fails_keeps_carrel_stopped(tmp_path, monkeypatch
         module.host(staged(tmp_path), "1.0.0")
     assert START not in node.calls and MOVE_BACK not in node.calls
     assert not any(c[6:8] == ("ct", "restore") for c in node.calls)
+
+
+def test_a_deploy_fails_loudly_when_the_node_firewall_is_behind(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    for name in ("carrel", "carrel-agent", "carrel-deployd", "carrel-fetch"):
+        (tmp_path / name).write_bytes(b"static binary fixture")
+    calls = []
+
+    def run(args, **kw):
+        calls.append(args)
+        return SimpleNamespace(
+            stdout=site_file(args) or "rev\n", returncode=1 if "firewall-drift.py" in args[-1] else 0
+        )
+
+    monkeypatch.setattr(deploy, "run", run)
+    monkeypatch.setattr(
+        sys, "argv", ["deploy-go.py", "--host", "root@carrel01", "--artifacts", str(tmp_path)]
+    )
+    with pytest.raises(SystemExit, match="firewall on the node is behind"):
+        deploy.main()
+    assert any("firewall-drift.py" in c[-1] for c in calls)
+
+
+def drift_site():
+    return {
+        "underlay_interface": "vmbr0",
+        "nodes": [{"name": "n1", "address": "192.168.19.101"}, {"name": "n2", "address": "192.168.19.102"}],
+        "exit_nodes": ["n1"],
+        "public": {"address": "140.113.60.184/27", "vlan": 60, "gateway": "140.113.60.158"},
+        "ssh_jump": True,
+    }
+
+
+def write_rendered(root, site, network, bootstrap):
+    layout = network.site_layout("n1", site)
+    files = {
+        "etc/carrel/tenant-host.nft": network.rendered_tenant_host(layout),
+        "etc/carrel/public.nft": network.public_nft(
+            layout["public"]["interface"], layout["public"]["address"]
+        ),
+        "etc/carrel/infra.nft": bootstrap.infra_nft(site, "n1"),
+        "etc/pve/firewall/102.fw": bootstrap.JUMP_FIREWALL,
+    }
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+
+
+def test_firewall_drift_is_silent_when_the_files_match_and_names_the_fix_when_not(tmp_path):
+    drift, network, bootstrap = (
+        load("firewall-drift.py"),
+        load("install-network.py"),
+        load("bootstrap-platform.py"),
+    )
+    site = drift_site()
+    write_rendered(tmp_path, site, network, bootstrap)
+    assert drift.differences(site, "n1", network, bootstrap, tmp_path) == []
+    # The release adds a rule the node has not loaded.
+    (tmp_path / "etc/carrel/public.nft").write_text("old")
+    (tmp_path / "etc/pve/firewall/102.fw").unlink()
+    assert drift.differences(site, "n1", network, bootstrap, tmp_path) == [
+        ("/etc/carrel/public.nft", "install-network.py"),
+        ("/etc/pve/firewall/102.fw", "bootstrap-platform.py --firewall"),
+    ]
+
+
+def test_a_config_the_new_release_refuses_stops_the_deploy_before_carrel_stops(tmp_path, monkeypatch):
+    # #1251: B09's config without "domain" must not leave carrel stopped.
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path)
+    node.config_refused = True
+    (node.lib / "release.json").write_text('{"version": "0.9.0"}')
+    with pytest.raises(SystemExit, match="domain is required"):
+        module.host(staged(tmp_path), "1.0.0")
+    stops = [c for c in node.calls if c[:5] == ("pct", "exec", "100", "--", "systemctl")]
+    assert stops == []
+    assert ("pct", "exec", "100", "--", "rm", "-f", module.CONFIG_CHECK) in node.calls
+    assert json.loads((node.lib / "release.json").read_text())["version"] == "0.9.0"
+    assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
+
+
+def test_the_new_binary_checks_the_config_before_carrel_stops(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path)
+    module.host(staged(tmp_path), "1.0.0")
+    check = next(i for i, c in enumerate(node.calls) if c[-1] == "-check-config")
+    stop = next(
+        i for i, c in enumerate(node.calls) if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")
+    )
+    assert check < stop
+
+
+def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):
+    # A rebuilt CT 100 has no agent or pairing certificates until configure-nodes.py runs,
+    # and no release serves that the check could protect.
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path)
+    node.restoring = True
+    node.config_refused = True
+    module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[-1] == "-check-config"]
+
+
+def deploy_local(
+    tmp_path,
+    monkeypatch,
+    *argv,
+    has_config=False,
+    serving=None,
+    refused=False,
+    installed=None,
+    built="0.11.0",
+    can_check=True,
+    raced=False,
+    active=None,
+):
+    """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(deploy, "ACTIVE_TEMPLATES", tmp_path / "active-templates.json")
+    monkeypatch.setattr(deploy, "DEPLOY_LOCK", tmp_path / "run" / "deploy.lock")
+    if active is not None:
+        deploy.ACTIVE_TEMPLATES.write_text(json.dumps(active))
+    calls, downloads = [], []
+
+    def run(args, **kw):
+        args = [str(a) for a in args]
+        calls.append(args)
+        code = 0
+        if args[:5] == ["pct", "exec", "100", "--", "python3"]:
+            code = 0 if serving else 1
+        if args[:6] == ["pct", "exec", "100", "--", "test", "-e"]:
+            incoming = args[-1].endswith(".incoming")
+            code = 0 if (raced if incoming else has_config) else 1
+        if args[-1] == "-h":
+            return SimpleNamespace(
+                stdout="", stderr="  -check-config\n" if can_check else "  -version\n", returncode=0
+            )
+        if args[-1] == "-version":
+            return SimpleNamespace(stdout=json.dumps({"version": built}), stderr="", returncode=0)
+        if "-check-config" in args and refused:
+            return SimpleNamespace(stdout="", stderr="domain is required", returncode=1)
+        return SimpleNamespace(
+            stdout=site_file(["ssh", "x", args[-1]]) or "carrel.test\n", stderr="", returncode=code
+        )
+
+    def download(url, path):
+        downloads.append(url)
+        if path.name == "SHA256SUMS":
+            release_archive(path.parent, "v0.11.0")
+
+    marker = tmp_path / "installed.json"
+    if installed:
+        marker.write_text(json.dumps({"version": installed}))
+    monkeypatch.setattr(deploy, "INSTALLED", str(marker))
+    monkeypatch.setattr(deploy, "run", run)
+    monkeypatch.setattr(deploy, "download", download)
+    monkeypatch.setattr(deploy.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
+    if serving:
+        answer = json.dumps(serving).encode()
+        opener = SimpleNamespace(open=lambda *a, **kw: io.BytesIO(answer))
+        monkeypatch.setattr(deploy.urllib.request, "build_opener", lambda *h: opener)
+    monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--local", "--release", "v0.11.0", *argv])
+    deploy.main()
+    return calls, downloads
+
+
+def test_a_local_release_install_copies_and_runs_on_this_host(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    calls, downloads = deploy_local(tmp_path, monkeypatch, "--config", str(config))
+    assert downloads == [
+        "https://github.com/NYCU-WinLab/carrel/releases/download/v0.11.0/carrel-v0.11.0-linux-amd64.tar.gz",
+        "https://github.com/NYCU-WinLab/carrel/releases/download/v0.11.0/SHA256SUMS",
+    ]
+    assert not [c for c in calls if c[0] in ("ssh", "scp", "gh")]
+    check = next(i for i, c in enumerate(calls) if "-check-config" in c)
+    push = calls.index(
+        ["pct", "push", "100", str(config), "/etc/carrel/config.json.incoming", "--perms", "0640"]
+    )
+    assert calls[push + 1] == [
+        "pct",
+        "exec",
+        "100",
+        "--",
+        "mv",
+        "-n",
+        "/etc/carrel/config.json.incoming",
+        "/etc/carrel/config.json",
+    ]
+    install = next(
+        i for i, c in enumerate(calls) if c[:2] == ["sh", "-c"] and "install-control.py host" in c[2]
+    )
+    assert check < push < install
+    assert "--version 0.11.0" in calls[install][2]
+    assert any(c[0] == "cp" and c[-1].startswith("/var/lib/carrel/go-upgrade-") for c in calls)
+
+
+def test_a_local_install_keeps_an_existing_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    calls, _ = deploy_local(tmp_path, monkeypatch, "--config", str(config), has_config=True)
+    assert not [c for c in calls if c[:2] == ["pct", "push"] or "-check-config" in c]
+    assert any(c[:2] == ["sh", "-c"] and "install-control.py host" in c[2] for c in calls)
+
+
+def test_a_config_the_release_refuses_installs_nothing(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    with pytest.raises(SystemExit, match="domain is required"):
+        deploy_local(tmp_path, monkeypatch, "--config", str(config), refused=True)
+
+
+def test_a_release_that_already_serves_is_left_alone(tmp_path, monkeypatch):
+    calls, downloads = deploy_local(
+        tmp_path, monkeypatch, serving={"version": "0.11.0", "release": True}, installed="0.11.0"
+    )
+    assert downloads == []
+    assert not [c for c in calls if c[:2] == ["sh", "-c"]]
+
+
+def test_a_healthy_release_whose_last_deploy_failed_is_installed_again(tmp_path, monkeypatch):
+    # carrel answers, but the deploy stopped after the health check (plugins, agents,
+    # firewall): no completion record, so running again repairs (#1272 review).
+    calls, downloads = deploy_local(tmp_path, monkeypatch, serving={"version": "0.11.0", "release": True})
+    assert downloads
+    shells = [c[2] for c in calls if c[:2] == ["sh", "-c"]]
+    remove = next(i for i, c in enumerate(shells) if c.startswith("rm -f ") and "installed.json" in c)
+    install = next(i for i, c in enumerate(shells) if "install-control.py host" in c)
+    record = next(i for i, c in enumerate(shells) if "> " in c and "installed.json" in c)
+    assert remove < install < record
+
+
+MINIMAL = {"debian-13-minimal": {"vmid": 9013, "prepared": True, "sha256": "ccc"}}
+
+
+def test_new_templates_are_installed_on_a_healthy_release(tmp_path, monkeypatch):
+    templates = tmp_path / "templates.json"
+    templates.write_text(json.dumps(MINIMAL))
+    _, downloads = deploy_local(
+        tmp_path,
+        monkeypatch,
+        "--templates",
+        str(templates),
+        serving={"version": "0.11.0", "release": True},
+        installed="0.11.0",
+        active={"debian-13-minimal": {**MINIMAL["debian-13-minimal"], "vmid": 9010}},
+    )
+    assert downloads
+
+
+def test_templates_the_node_already_uses_leave_a_healthy_release_alone(tmp_path, monkeypatch):
+    # install.sh passes the release image's templates.json on every rerun (#1276 review).
+    templates = tmp_path / "templates.json"
+    templates.write_text(json.dumps(MINIMAL))
+    calls, downloads = deploy_local(
+        tmp_path,
+        monkeypatch,
+        "--templates",
+        str(templates),
+        serving={"version": "0.11.0", "release": True},
+        installed="0.11.0",
+        active={**MINIMAL, "debian-13": {"vmid": 9000}},
+    )
+    assert downloads == [] and not [c for c in calls if c[:2] == ["sh", "-c"]]
+
+
+def test_a_failing_pct_never_writes_the_config(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(
+        deploy, "run", lambda args, **kw: SimpleNamespace(returncode=255, stdout="", stderr="")
+    )
+    with pytest.raises(SystemExit, match="Could not look"):
+        deploy.place_config(tmp_path / "config.json", tmp_path)
+
+
+def test_local_needs_a_release_and_config_needs_local(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    for argv in (
+        ["--local", "--artifacts", str(tmp_path)],
+        ["--host", "root@carrel01", "--release", "v0.11.0", "--config", str(tmp_path)],
+        ["--host", "root@carrel01", "--local", "--release", "v0.11.0"],
+    ):
+        monkeypatch.setattr(sys, "argv", ["deploy-go.py", *argv])
+        with pytest.raises(SystemExit):
+            deploy.main()
+
+
+def test_a_config_that_appears_meanwhile_is_kept(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    calls, _ = deploy_local(tmp_path, monkeypatch, "--config", str(config), raced=True)
+    assert ["pct", "exec", "100", "--", "rm", "-f", "/etc/carrel/config.json.incoming"] in calls
+
+
+def test_a_release_without_check_config_writes_no_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    with pytest.raises(SystemExit, match="v0.30.0"):
+        deploy_local(tmp_path, monkeypatch, "--config", str(config), can_check=False)
+
+
+def test_a_mislabeled_release_writes_no_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    with pytest.raises(SystemExit, match="version 0.10.0, not 0.11.0"):
+        deploy_local(tmp_path, monkeypatch, "--config", str(config), built="0.10.0")
+
+
+def test_an_empty_host_is_not_this_host(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--host", "", "--release", "v0.11.0"])
+    with pytest.raises(SystemExit):
+        deploy.main()
+
+
+def test_the_health_probe_ignores_a_proxy(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    marker = tmp_path / "installed.json"
+    marker.write_text(json.dumps({"version": "0.11.0"}))
+    monkeypatch.setattr(deploy, "INSTALLED", str(marker))
+    monkeypatch.setattr(
+        deploy, "run", lambda args, **kw: SimpleNamespace(returncode=0, stdout="carrel.test\n")
+    )
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    seen = []
+
+    class Opener:
+        def open(self, request, timeout):
+            seen.append(request.full_url)
+            raise OSError("no carrel here")
+
+    def build_opener(*handlers):
+        assert any(isinstance(h, deploy.urllib.request.ProxyHandler) and h.proxies == {} for h in handlers)
+        return Opener()
+
+    monkeypatch.setattr(deploy.urllib.request, "build_opener", build_opener)
+    assert deploy.serving("0.11.0") is None
+    assert seen == ["http://10.200.0.3:8080/healthz"]
+
+
+def test_a_second_local_deploy_waits_for_none(tmp_path, monkeypatch):
+    # Two --local runs would share config.json.incoming and the completion
+    # record (#1274): the second stops before it changes anything.
+    import fcntl
+
+    (tmp_path / "run").mkdir()
+    held = (tmp_path / "run" / "deploy.lock").open("w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    with pytest.raises(SystemExit, match="another deploy-go.py --local"):
+        deploy_local(tmp_path, monkeypatch)
+
+
+def test_a_malformed_tag_is_refused_before_anything_is_read(tmp_path, monkeypatch):
+    # Not "unchanged" from serving() for a tag that is no release (#1274).
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(deploy, "serving", lambda version: pytest.fail("serving() ran"))
+    monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--local", "--release", "0.11.0"])
+    with pytest.raises(SystemExit):
+        deploy.main()

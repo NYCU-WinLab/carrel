@@ -204,6 +204,24 @@ func TestTheConsoleOpensOnlyForTheMemberWhoAskedOnce(t *testing.T) {
 	if n := len(p.Store.Rows("SELECT * FROM audit WHERE tool='console_open'")); n != 2 {
 		t.Fatal("console openings audited", n)
 	}
+	// A link made before the tenant left the member's reach opens nothing
+	// (#1268): here the tenant is suspended between the link and the login.
+	link = str(e.ConsoleURL(D{"machine": "web"}, D{"sub": "alice"}, p.Store.TenantN(1))["url"])
+	p.Store.Exec("UPDATE tenants SET status='suspended' WHERE n=1")
+	if r := open(link); r.StatusCode != 403 {
+		t.Fatal("a suspended tenant's console opened", r.StatusCode)
+	}
+	p.Store.Exec("UPDATE tenants SET status='active' WHERE n=1")
+	// And a project link after the member left the project: the fresh
+	// identity names no subject of that tenant.
+	project := p.Store.Register(projectSubject+"lab", "lab")
+	pn := integer(project["n"])
+	pm := merge(p.Store.Get("machines", "10100"), D{"name": "proj", "vmid": 10200, "tenant_n": pn, "ip": fmt.Sprintf("10.200.%d.10", pn), "guest_management": 1})
+	p.Store.Put("machines", 10200, pn, pm)
+	link = str(e.ConsoleURL(D{"machine": "proj"}, D{"sub": "alice"}, project)["url"])
+	if r := open(link); r.StatusCode != 403 {
+		t.Fatal("a project console opened for a member outside the project", r.StatusCode)
+	}
 }
 
 func must2[T any](v T, err error) T { must(err); return v }

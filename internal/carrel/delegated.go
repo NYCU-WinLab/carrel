@@ -152,6 +152,9 @@ func (e *Execution) askDelegated(name string) (bool, string) {
 	if len(name) > 253 || !zonePattern.MatchString(name) {
 		return false, "invalid_name"
 	}
+	if e.P.home().NoGateway {
+		return false, "no_gateway"
+	}
 	g, ok := e.delegatedGrantFor(name)
 	if !ok {
 		return false, "no_grant"

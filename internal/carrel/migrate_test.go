@@ -207,7 +207,7 @@ func TestNodeDrainMovesEveryMachineOneAtATime(t *testing.T) {
 		t.Fatal("moves overlapped", most)
 	}
 	e := p.execution(ctx)
-	if n, _ := e.Place(1, 1024, 10); n.Name == "carrel01" {
+	if n, _ := e.Place(p.home(), 1, 1024, 10); n.Name == "carrel01" {
 		t.Fatal("placed on a drained node")
 	}
 	p.Execute(ctx, "node_undrain", D{"node": "carrel01"}, admin)

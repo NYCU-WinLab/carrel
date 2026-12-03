@@ -2,7 +2,10 @@ package carrel
 
 import (
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
+	"errors"
 	"log/slog"
 	"os"
 	"time"
@@ -64,6 +67,10 @@ func (e *Execution) EnsureOriginCertificate() D {
 		}
 	}
 	e.issueCertificate(originLineage, host)
+	// Only a maintenance pass sends the new pair to the gateway, and the
+	// next one would come 5 minutes later: on a new install the origin
+	// answered nothing until then (#1253).
+	e.P.kickMaintenance()
 	return D{"state": "ready"}
 }
 
@@ -72,7 +79,7 @@ func (e *Execution) EnsureOriginCertificate() D {
 // reconciles, so carrel's record would never be written (#569). Without an
 // origin host the gateway gets no origin site and never holds the pair.
 func (e *Execution) originAwaitsGateway() bool {
-	if e.P.Config.OriginHost() == "" {
+	if e.P.Config.OriginHost() == "" || e.P.home().NoGateway {
 		return false
 	}
 	crt, _, ok := e.originFiles()
@@ -92,25 +99,41 @@ func (e *Execution) maintenanceReconciles() bool {
 	if !e.originAwaitsGateway() {
 		return false
 	}
-	var held any
-	if err := attempt(func() {
-		held = obj(obj(e.Call(D{"op": "inventory"}, e.P.Nodes()[0].Target))["desired"])["revision"]
-	}); err != nil {
-		return false
+	// Every site's first node is asked: an empty database must not send its
+	// empty state to a site another database configured (#1118).
+	for _, st := range e.P.Sites() {
+		if len(st.Nodes) == 0 {
+			continue
+		}
+		var held any
+		if err := attempt(func() {
+			held = obj(obj(e.Call(D{"op": "inventory"}, st.first().Target))["desired"])["revision"]
+		}); err != nil {
+			return false
+		}
+		// The revision sent, or while a send is unacknowledged the one the node
+		// acknowledged before it (#806).
+		sent := obj(e.S.SiteGet("reconcile", e.P.reconcileKey(st)))
+		if held != nil && held != "" && str(held) != str(sent["revision"]) && (sent["previous"] == nil || str(held) != str(sent["previous"])) {
+			slog.Error("origin_reconcile_refused", "type", "maintenance", "site", st.Name, "reason", "the first node holds state this database did not send")
+			return false
+		}
 	}
-	// The revision sent, or while a send is unacknowledged the one the node
-	// acknowledged before it (#806).
-	sent := obj(e.S.SiteGet("reconcile", "sent"))
-	if held == nil || held == "" || str(held) == str(sent["revision"]) || (sent["previous"] != nil && str(held) == str(sent["previous"])) {
-		return true
-	}
-	slog.Error("origin_reconcile_refused", "type", "maintenance", "reason", "the first node holds state this database did not send")
-	return false
+	return true
 }
 
 // MaintainOrigin keeps the origin certificate fresh and moves carrel's record
 // to the site's address once the gateway holds a valid certificate for it.
 func (e *Execution) MaintainOrigin() {
+	// With no DNS provider carrel can neither prove the name to the
+	// certificate authority nor write its record: both are the operator's.
+	// With no gateway nothing would hold the certificate either (#991).
+	if e.P.Config.dnsOff() || e.P.home().NoGateway {
+		if e.P.Config.dnsOff() && !e.P.home().NoGateway {
+			e.warnPlacedOrigin(time.Now())
+		}
+		return
+	}
 	crt, _, ok := e.originFiles()
 	if !ok || renewalDue(crt) {
 		// A failed issuance waits longer each time (issue #51): Let's
@@ -124,7 +147,12 @@ func (e *Execution) MaintainOrigin() {
 		return
 	}
 	host := e.P.Config.OriginHost()
-	address := e.P.Config.PublicAddress
+	address := e.P.home().PublicAddress
+	if address == "" {
+		// A private name points at an address only the operator knows
+		// (#1252): carrel gets the certificate and leaves the record alone.
+		return
+	}
 	records := dicts(e.CF("GET", "?name="+host, nil)["result"])
 	switch {
 	case len(records) == 0:
@@ -183,4 +211,46 @@ func (b *backoff) try(now time.Time, fn func()) any {
 	}
 	b.wait, b.next = 0, time.Time{}
 	return nil
+}
+
+// warnPlacedOrigin reports, at most once a day, an origin pair the operator
+// must place or replace on a site with no DNS provider (#994): carrel cannot
+// renew it there. The gateway serves the pair in live/_origin as it is.
+func (e *Execution) warnPlacedOrigin(now time.Time) {
+	if !e.P.originWarned.IsZero() && now.Sub(e.P.originWarned) < 24*time.Hour {
+		return
+	}
+	crt, _, ok := e.originFiles()
+	if !ok {
+		e.P.originWarned = now
+		slog.Warn("origin_certificate_missing", "event", "origin_certificate_missing", "type", "maintenance", "host", e.P.Config.OriginHost())
+		return
+	}
+	// 30 days, or a third of its lifetime: an operator replaces it by hand.
+	notAfter, err := certificateNotAfter(crt)
+	if err != nil || renewalDue(crt) || time.Until(notAfter) < 30*24*time.Hour {
+		e.P.originWarned = now
+		days := -1
+		if err == nil {
+			days = int(time.Until(notAfter).Hours() / 24)
+		}
+		slog.Warn("origin_certificate_expiring", "event", "origin_certificate_expiring", "type", "maintenance", "host", e.P.Config.OriginHost(), "days_left", days)
+	}
+}
+
+// certificateNotAfter reads the end of the first certificate in path.
+func certificateNotAfter(path string) (time.Time, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		return time.Time{}, errors.New("no certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return cert.NotAfter, nil
 }

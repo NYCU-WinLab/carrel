@@ -411,7 +411,8 @@ func (o *Operations) apply(id string) {
 				if op["tool"] == "machine_reset_access" && obj(op["reset"])["restart"] != true {
 					continue
 				}
-				if contains([]string{"initializing", "provisioning", "needs_owner_fix"}, m["state"]) {
+				// A branch still to copy is waited for by PerformBranchCopy.
+				if contains([]string{"initializing", "provisioning", "needs_owner_fix"}, m["state"]) && m["branch_copy"] == nil {
 					previous := ""
 					if op["tool"] == "machine_power" {
 						previous = str(obj(op["power_restore"])["boot_id"])
@@ -465,7 +466,7 @@ func (o *Operations) handleError(e *Execution, err any) {
 	}
 	op["state"] = "failed"
 	op["phase"] = "failed"
-	op["error"] = failureResult(err)["error"]
+	op["error"] = o.p.failureResult(err)["error"]
 	if op["plugin"] != nil {
 		if problem := attemptLogged("plugin_object_settle", func() { e.settlePluginObject(false) }); problem != nil {
 			op["error"] = merge(obj(op["error"]), D{"plugin_object": "not_settled"})
@@ -505,6 +506,13 @@ func failureLevel(err any) slog.Level {
 	switch str(failure["code"]) {
 	case "invalid", "not_found", "forbidden", "quota_exceeded", "conflict":
 		return slog.LevelInfo
+	case "unsupported":
+		// A site with no DNS provider or no gateway chose so. Any other missing
+		// feature may be a fault, a freeze token that lost a privilege
+		// for one, and stays an error.
+		if siteChoices[str(failure["feature"])] {
+			return slog.LevelInfo
+		}
 	case "capacity_exhausted", "guest_not_ready":
 		return slog.LevelWarn
 	}
@@ -638,6 +646,16 @@ func (e *Execution) CheckBusy(t D) {
 	if id := obj(e.Op["machine_target"])["vmid"]; id != nil {
 		targets[integer(id)] = true
 	}
+	// A database branch copies its parent's disk: it waits for the parent's
+	// moves, restores and freezes like a job on the parent.
+	if parent := e.Op["branch_parent"]; parent != nil {
+		targets[integer(parent)] = true
+	}
+	if parent := obj(obj(e.Op["args"])["database"])["branch_of"]; parent != nil && e.Op["tool"] == "machine_create" {
+		if m := find(e.S.Objects("machines", integer(t["n"])), func(m D) bool { return m["name"] == parent || str(m["vmid"]) == str(parent) }); m != nil {
+			targets[integer(m["vmid"])] = true
+		}
+	}
 	// A frozen machine has no live row to bind; a thaw may be restoring it.
 	if f := e.frozenMachine(t, obj(e.Op["args"])["machine"]); f != nil && obj(e.Op["args"])["machine"] != nil {
 		targets[integer(f["vmid"])] = true
@@ -679,7 +697,7 @@ func (e *Execution) CheckBusy(t D) {
 		}
 	}
 	for _, other := range e.S.ActiveOperations() {
-		if other["id"] == e.Op["id"] || !contains([]string{"waiting_for_guest", "preparing_publication", "publishing", "moving_machine", "freezing_machine", "restoring_machine"}, other["phase"]) {
+		if other["id"] == e.Op["id"] || !contains([]string{"waiting_for_guest", "preparing_publication", "publishing", "moving_machine", "freezing_machine", "restoring_machine", "copying_database"}, other["phase"]) {
 			continue
 		}
 		// A platform power job waits for every running machine job, and
@@ -700,6 +718,10 @@ func (e *Execution) CheckBusy(t D) {
 			ids = append(ids, vmid)
 		}
 		if id := obj(other["thaw"])["vmid"]; id != nil {
+			ids = append(ids, id)
+		}
+		// A branch's parent is busy until its disk is copied.
+		if id := other["branch_parent"]; id != nil {
 			ids = append(ids, id)
 		}
 		for _, m := range e.S.Objects("machines", integer(t["n"])) {

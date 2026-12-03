@@ -86,7 +86,10 @@ func operationSummary(op D) D {
 		result["snapshot"] = pick(obj(snapshot), "name", "state", "disk_gb")
 		delete(result, "snapshot_storage")
 	}
-	if port, ok := result["port"]; ok {
+	if port, ok := result["port"]; ok && boolean(obj(port)["own_address"]) {
+		// A record of the owner's own address (#1102): its endpoint is theirs.
+		result["port"] = pick(obj(port), "id", "machine", "address", "public_port", "port", "proto", "endpoint", "state", "verification", "own_address")
+	} else if ok {
 		pub := grantSummary("ports", obj(port))
 		if op["tool"] == "port_open" {
 			pub["endpoint"] = fmt.Sprintf("%s:%d", publicHost, integer(pub["public_port"]))
@@ -114,7 +117,7 @@ func operationSummary(op D) D {
 }
 
 func machineSummary(m D) D {
-	r := pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "state", "power_state", "ssh_ready", "runtime", "reason", "ssh", "ssh_short", "ssh_config", "ssh_short_requires", "ssh_jump", "install", "ip", "access", "network_verification", "resize", "netbox", "public_ip", "ipv6", "lab_ca")
+	r := pick(m, "name", "site", "kind", "image", "cpu", "memory_mb", "disk_gb", "state", "power_state", "ssh_ready", "runtime", "reason", "ssh", "ssh_short", "ssh_config", "ssh_short_requires", "ssh_jump", "install", "ip", "access", "network_verification", "resize", "netbox", "public_ip", "ipv6", "lab_ca", "database")
 	// A machine from before #182 is shown with the spelling of today.
 	r["image"] = imageName(str(m["image"]))
 	if len(arr(m["nics"])) > 0 {

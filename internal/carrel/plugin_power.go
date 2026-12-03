@@ -15,11 +15,13 @@ package carrel
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 // pluginMachineFacts are what a plugin learns of the machine it acts on.
+// allocation_id tells a machine from another that later has its VMID (#572).
 func pluginMachineFacts(m D) D {
-	return D{"vmid": integer(m["vmid"]), "kind": m["kind"], "node": m["node"], "cpu": m["cpu"], "memory_mb": m["memory_mb"],
+	return D{"vmid": integer(m["vmid"]), "allocation_id": m["allocation_id"], "kind": m["kind"], "node": m["node"], "cpu": m["cpu"], "memory_mb": m["memory_mb"],
 		"disk_gb": m["disk_gb"], "power_state": fallback(m, "power_state", m["state"]),
 		"configuration": digest(string(encoded(pick(m, "cpu", "memory_mb", "disk_gb", "nics", "iso_volume"))))}
 }
@@ -127,6 +129,27 @@ func (e *Execution) restorePluginPower() {
 			delete(m, "plugin_fence")
 			e.Put("machines", m["vmid"], integer(e.Op["tenant_n"]), m)
 		}
+		e.P.Operations.Save(e.Op)
+		e.P.writer.Unlock()
+	}
+	if boolean(plug["rewinds"]) && !boolean(pw["firewall"]) {
+		// A restore can bring back the guest's firewall file as it was;
+		// carrel writes the current one before the guest runs again (#572).
+		if m := e.S.Get("machines", str(obj(e.Op["machine_target"])["vmid"])); m != nil {
+			// A node agent older than this action leaves it to the next
+			// reconcile, which writes every guest's file, rather than
+			// keeping the guest stopped.
+			if problem := attemptLogged("plugin_firewall", func() {
+				e.Call(D{"op": "action", "machine": m, "action": "firewall"})
+			}); problem != nil {
+				if !strings.Contains(describe(problem), "unsupported machine operation") {
+					panic(problem)
+				}
+				e.P.kickMaintenance()
+			}
+		}
+		e.P.writer.Lock()
+		pw["firewall"] = true
 		e.P.Operations.Save(e.Op)
 		e.P.writer.Unlock()
 	}

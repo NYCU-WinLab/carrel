@@ -2,7 +2,9 @@ package carrel
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -222,5 +224,70 @@ func TestMoveFrozenBackRefusesAnUnheardRun(t *testing.T) {
 	putFrozen(p.Store, 1, legacyFrozen(10100, "box"))
 	if _, err := MoveFrozenBack(p.Store); err == nil || !strings.Contains(err.Error(), "still has a machine row") {
 		t.Fatal(err)
+	}
+}
+
+// An orphan is held on its own site (#1037): each site is swept on its own
+// and keeps only the backups of the records recorded on it.
+func TestTheSweepHoldsOrphansPerSite(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	p.Config.Nodes = []NodeConfig{{Name: "carrel01", Target: "node-01"}, {Name: "carrel02", Target: "node-02"}, {Name: "carrel03", Target: "node-03"}}
+	reportFreeze(p)
+	twoSites(p)
+	for i, site := range []string{"b09", "gpu"} {
+		f := legacyFrozen(10200+i, "cold"+site)
+		f["site"], f["backup_note"], f["backup_volid"] = site, "carrel-freeze "+site, "pbs:backup/vm/"+str(10200+i)+"/"+site
+		putFrozen(p.Store, 1, f)
+	}
+	var sweeps []D
+	var sweepMu sync.Mutex
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			sweepMu.Lock()
+			sweeps = append(sweeps, r)
+			sweepMu.Unlock()
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	assertOK(t, run)
+	awaitState(t, p, opOf(run), "succeeded")
+	if len(sweeps) != 2 {
+		t.Fatalf("each site is swept once: %d", len(sweeps))
+	}
+	for _, s := range sweeps {
+		own, foreign := "carrel-freeze b09", "carrel-freeze gpu"
+		if contains(arr(s["keep"]), "carrel-freeze gpu") {
+			own, foreign = foreign, own
+		}
+		if !contains(arr(s["keep"]), own) || contains(arr(s["keep"]), foreign) || len(arr(s["keep_volids"])) != 1 {
+			t.Fatalf("a sweep keeps another site's record or loses its own: %s", encoded(s))
+		}
+	}
+}
+
+// One site's sweep failing does not skip the other site's (#1075).
+func TestTheSweepOfOneSiteFailingDoesNotSkipTheOther(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	p.Config.Nodes = []NodeConfig{{Name: "carrel01", Target: "node-01"}, {Name: "carrel02", Target: "node-02"}, {Name: "carrel03", Target: "node-03"}}
+	reportFreeze(p)
+	twoSites(p)
+	calls := 0
+	intercept(b, func(r D) (any, error, bool) {
+		if r["op"] == "backup_sweep" {
+			calls++
+			if calls == 1 {
+				return nil, errors.New("backup server down"), true
+			}
+			return D{"orphans": []string{}, "removed": []string{}}, nil, true
+		}
+		return nil, nil, false
+	})
+	run := p.Execute(context.Background(), "reconcile_run", D{}, person("alice", true))
+	assertOK(t, run)
+	awaitState(t, p, opOf(run), "succeeded")
+	if calls != 2 {
+		t.Fatalf("each site is swept once, whatever the other does: %d", calls)
 	}
 }

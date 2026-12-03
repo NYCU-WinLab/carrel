@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,7 +97,7 @@ func TestKeycloakSubNotConfigured(t *testing.T) {
 }
 
 func TestKeycloakConfigIsAllOrNothing(t *testing.T) {
-	c := Config{Origin: "https://carrel.winlab.tw", Issuer: "https://sso.example/realms/lab", PublicAddress: "192.0.2.1", Database: "db", Nodes: []NodeConfig{{Name: "n1", Target: "n1"}}}
+	c := Config{Origin: "https://carrel.winlab.tw", Domain: defaultDomain, OIDC: testOIDC, Issuer: "https://sso.example/realms/lab", PublicAddress: "192.0.2.1", Database: "db", Nodes: []NodeConfig{{Name: "n1", Target: "n1"}}}
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -161,6 +162,8 @@ func keycloakMemberServer(t *testing.T, p *Platform, userStatus int, user string
 			answer(userStatus, user)
 		case "/admin/realms/lab/users/sub-1/groups":
 			answer(groupsStatus, groups)
+		case "/admin/realms/lab/users/count":
+			answer(200, "3")
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -190,11 +193,17 @@ func TestKeycloakMember(t *testing.T) {
 		{"enabled member", 200, on, 200, `[{"path":"/lab-member"}]`, MemberEnabled, []string{"/lab-member"}, ""},
 		{"disabled member", 200, off, 200, `[{"path":"/lab-member"}]`, MemberDisabled, []string{"/lab-member"}, ""},
 		{"alumni only", 200, on, 200, `[{"path":"/lab-member/alumni"}]`, MemberEnabled, []string{"/lab-member/alumni"}, ""},
-		{"not found", 404, ``, 200, `[]`, MemberDisabled, nil, ""},
+		{"not found", 404, `{"error":"User not found"}`, 200, `[]`, MemberDisabled, nil, ""},
+		{"a proxy's 404", 404, `<html>`, 200, `[]`, MemberUnknown, nil, "status 404"},
+		{"group with no path", 200, on, 200, `[{"path":null}]`, MemberUnknown, nil, "no path"},
 		{"user server error", 500, ``, 200, `[]`, MemberUnknown, nil, "status 500"},
 		{"no rights", 403, ``, 200, `[]`, MemberUnknown, nil, "status 403"},
 		{"groups server error", 200, on, 500, ``, MemberUnknown, nil, "status 500"},
 		{"wrong id", 200, `{"id":"other","enabled":true}`, 200, `[]`, MemberUnknown, nil, "unexpected id"},
+		{"no enabled flag", 200, `{"id":"sub-1"}`, 200, `[]`, MemberUnknown, nil, "no enabled flag"},
+		{"groups gone after the user", 200, on, 404, ``, MemberUnknown, nil, "status 404"},
+		{"groups null", 200, on, 200, `null`, MemberUnknown, nil, "no list"},
+		{"enabled in no group", 200, on, 200, `[]`, MemberUnknown, nil, "no list"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -227,5 +236,89 @@ func TestKeycloakMemberUnreachableAndNotConfigured(t *testing.T) {
 	m, err = (&Execution{P: p, Ctx: context.Background()}).keycloakMember("sub-1")
 	if err == nil || m.State != MemberUnknown {
 		t.Fatalf("not configured: got %+v, %v", m, err)
+	}
+}
+
+// keycloakProject finds the group by path and reads each member; a missing
+// group is not found, and a list longer than the bound is an error (#856).
+func TestKeycloakProject(t *testing.T) {
+	for _, c := range []struct {
+		why     string
+		group   int
+		members string
+		found   bool
+		n       int
+		err     string
+	}{
+		{"two members", 200, `[{"id":"sub-1"},{"id":"sub-1"}]`, true, 2, ""},
+		{"group gone", 404, `[]`, false, 0, ""},
+		{"no rights", 403, `[]`, false, 0, "status 403"},
+		{"too many", 200, "[" + strings.TrimSuffix(strings.Repeat(`{"id":"sub-1"},`, keycloakProjectMax+1), ",") + "]", false, 0, "too many"},
+		{"members null", 200, `null`, false, 0, "no list"},
+		{"no members", 200, `[]`, false, 0, "no list"},
+		{"a proxy's 404", 404, `[]`, false, 0, "parent does not answer"},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			p, _ := fixture(t)
+			keycloakMemberServer(t, p, 200, `{"id":"sub-1","enabled":true}`, 200, `[{"path":"/lab-member/113"}]`)
+			inner := p.HTTP.Transport
+			p.HTTP.Transport = keycloakTrip(func(r *http.Request) (*http.Response, error) {
+				answer := func(status int, body string) (*http.Response, error) {
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+				}
+				switch r.URL.Path {
+				case "/admin/realms/lab/group-by-path/winlab-projects/shared":
+					if c.group == 404 {
+						return answer(404, `{"error":"Group path does not exist"}`)
+					}
+					return answer(c.group, `{"id":"g-1","path":"/winlab-projects/shared"}`)
+				case "/admin/realms/lab/group-by-path/winlab-projects":
+					if c.why == "a proxy's 404" {
+						return answer(404, `<html>`)
+					}
+					return answer(200, `{"id":"g-0","path":"/winlab-projects"}`)
+				case "/admin/realms/lab/groups/g-1/members":
+					return answer(200, c.members)
+				}
+				return inner.RoundTrip(r)
+			})
+			found, members, err := (&Execution{P: p, Ctx: context.Background()}).keycloakProject("winlab-projects/shared")
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("got %v; want %q", err, c.err)
+				}
+				return
+			}
+			if err != nil || found != c.found || len(members) != c.n {
+				t.Fatalf("got %v %d %v", found, len(members), err)
+			}
+			for _, m := range members {
+				if m.State != MemberEnabled {
+					t.Fatalf("member: %+v", m)
+				}
+			}
+		})
+	}
+}
+
+type keycloakTrip func(*http.Request) (*http.Response, error)
+
+func (f keycloakTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A 404 for the user counts as gone only when the admin API answers
+// otherwise: a proxy's 404 is unknown (#1228 review).
+func TestKeycloakMemberProxy404IsUnknown(t *testing.T) {
+	p, _ := fixture(t)
+	keycloakMemberServer(t, p, 404, `{"error":"User not found"}`, 200, `[]`)
+	inner := p.HTTP.Transport
+	p.HTTP.Transport = keycloakTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(r.URL.Path, "/admin/") {
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("<html>")), Header: http.Header{}, Request: r}, nil
+		}
+		return inner.RoundTrip(r)
+	})
+	m, err := (&Execution{P: p, Ctx: context.Background()}).keycloakMember("sub-1")
+	if err == nil || m.State != MemberUnknown {
+		t.Fatalf("got %+v, %v", m, err)
 	}
 }

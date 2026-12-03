@@ -122,3 +122,65 @@ def test_a_gen_from_2_to_the_53_up_is_refused_and_so_is_such_a_sidecar(monkeypat
     module.STATE.joinpath("keys.gen").write_text(str(2**53) + "\n")
     with pytest.raises(RuntimeError):
         sync(monkeypatch, module, KEY, gen=1)
+
+
+@pytest.mark.parametrize("second", ["200", "1", "7", "11", "99"])
+def test_a_private_site_machine_is_a_target(module, second):
+    # PLAN 8.4, #1102: the jump host reaches a private site's machines over its tunnel.
+    line = KEY.replace("10.200.1.10", f"10.{second}.1.10")
+    assert module.check(line) == line
+    certs = {**CERTS, "principals": {"alice": [f"10.{second}.1.10:22"]}}
+    module.check_certs(certs)
+
+
+@pytest.mark.parametrize("second", ["10", "0", "100", "201", "07"])
+def test_no_other_10_range_is_a_target(module, second):
+    with pytest.raises(ValueError):
+        module.check(KEY.replace("10.200.1.10", f"10.{second}.1.10"))
+    with pytest.raises(ValueError):
+        module.check_certs({**CERTS, "principals": {"alice": [f"10.{second}.1.10:22"]}})
+
+
+def test_the_jump_host_may_reach_private_sites_over_ssh_only():
+    spec = importlib.util.spec_from_file_location("bootstrap", ROOT / "scripts" / "bootstrap-platform.py")
+    boot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(boot)
+    import ipaddress
+
+    rules = boot.JUMP_FIREWALL.splitlines()
+    private = [r for r in rules if r.startswith("OUT ACCEPT -dest 10.") and "10.200." not in r]
+    nets = [ipaddress.IPv4Network(r.split()[3]) for r in private]
+    assert all(r.endswith("-p tcp -dport 22") for r in private)
+    covered = {o for n in nets for o in range(n.network_address.packed[1], n.broadcast_address.packed[1] + 1)}
+    assert covered == set(range(1, 100)) - {10}
+    assert rules.index(private[-1]) < rules.index("OUT DROP -dest 10.0.0.0/8")
+
+
+def test_jump_cert_keeps_private_site_targets_and_drops_others():
+    spec = importlib.util.spec_from_file_location("jump_cert", ROOT / "scripts" / "jump-cert.py")
+    cert = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cert)
+    assert cert.SSH_TARGET.fullmatch("10.7.1.10:22") and cert.SSH_TARGET.fullmatch("10.200.1.10:22")
+    for t in ("10.10.1.10:22", "10.0.1.10:22", "10.7.1.10:2222", "192.168.1.10:22"):
+        assert not cert.SSH_TARGET.fullmatch(t)
+
+
+def test_the_exit_node_forwards_the_jump_hosts_ssh_to_private_sites():
+    # The jump CT's own firewall admits it, and so must the exit node's infra
+    # table, ahead of its 10/8 drop (staging run, #568).
+    import re
+
+    spec = importlib.util.spec_from_file_location("bootstrap", ROOT / "scripts" / "bootstrap-platform.py")
+    boot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(boot)
+    jump = {
+        r.split()[3]
+        for r in boot.JUMP_FIREWALL.splitlines()
+        if r.startswith("OUT ACCEPT -dest 10.") and "10.200." not in r
+    }
+    text = (ROOT / "scripts" / "bootstrap-platform.py").read_text()
+    line = next(l for l in text.splitlines() if "ip saddr 10.200.0.4 ip daddr { 10.1.0.0/16" in l)
+    assert line.strip().endswith("tcp dport 22 accept")
+    assert set(re.findall(r"10\.\d+\.0\.0/\d+", line)) == jump
+    drop = '  iifname "vmbr98" ip daddr { 10.0.0.0/8,'
+    assert text.index(line) < text.index(drop)

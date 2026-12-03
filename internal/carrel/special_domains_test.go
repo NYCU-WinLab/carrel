@@ -97,7 +97,7 @@ func TestGrantRecordAdoptsOnlyWhenAllowed(t *testing.T) {
 	}
 	g.Adopt = true
 	e.GrantRecord(g, false)
-	if len(dns.log) != 1 || !strings.HasPrefix(dns.log[0], "PATCH") || dns.records[g.Name][0]["comment"] != g.owner() || dns.records[g.Name][0]["content"] != "140.113.60.184" {
+	if len(dns.log) != 1 || !strings.HasPrefix(dns.log[0], "PATCH") || dns.records[g.Name][0]["comment"] != p.dnsOwner("grant", g.ID) || dns.records[g.Name][0]["content"] != "140.113.60.184" {
 		t.Fatal(dns.log, dns.records[g.Name])
 	}
 	// Once it is carrel's, the record stays put; removal deletes it.
@@ -413,5 +413,26 @@ func TestRenameRefusesAMachineAnOperationHolds(t *testing.T) {
 	}
 	if err := try(D{"tool": "machine_power", "machine_target": D{"vmid": 10101}}); err != nil {
 		t.Fatalf("refused for another machine's operation: %v", err)
+	}
+}
+
+// A name a machine_import brought keeps the old host's record until the
+// guest runs on the target, even adopted and delegated (#898 review).
+func TestGrantMaintenanceHoldsANameAnImportBrought(t *testing.T) {
+	p, _, _ := originFixture(t)
+	dns := &statefulDNS{records: map[string][]D{}}
+	p.Config.CloudflareAPI = dns.serve(t).URL
+	e := p.execution(context.Background())
+	g := domainGrant{ID: "g1", TenantN: 1, Kind: "delegated", Name: "*.old.winlab.tw", Adopt: true, Importing: "op1", GrantedAt: 1, UnusedSince: now()}
+	p.Store.Put("domain_grants", g.ID, 1, g.D())
+	dns.records[g.Name] = []D{{"id": "old", "type": "A", "name": g.Name, "content": "140.113.194.229"}}
+	e.MaintainGrants()
+	if len(dns.log) != 0 || dns.records[g.Name][0]["content"] != "140.113.194.229" {
+		t.Fatalf("moved the old host's record during the import: %v", dns.log)
+	}
+	e.settleImportGrants(D{"grants": []any{D{"kind": "domain", "grant": "g1"}}})
+	e.MaintainGrants()
+	if len(dns.log) != 1 || dns.records[g.Name][0]["content"] != "140.113.60.184" {
+		t.Fatalf("after the import: %v %v", dns.log, dns.records[g.Name])
 	}
 }

@@ -210,3 +210,40 @@ def test_the_node_reaches_its_public_address_through_main():
     assert nft.index("ct direction reply ct state established accept") < nft.index(
         "ip saddr 10.200.0.0/16 counter drop"
     )
+
+
+def test_a_site_with_no_gateway_forwards_no_http(monkeypatch, tmp_path):
+    # Issue #991: CT 101 is the resolver alone, so 80 and 443 go nowhere.
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    (tmp_path / "site.json").write_text(json.dumps({**SITE, "no_gateway": True}))
+    nft = module.ports_nft({"ports": [GRANT]}, "140.113.60.184")
+    assert "{ 80, 443 }" not in nft and "10.200.0.2" not in nft
+    assert nft.count("tcp dport 20030 dnat to 10.200.3.10:22") == 2
+    assert "ip daddr 140.113.60.184 tcp dport 22 dnat to 10.200.0.4" in nft
+    (tmp_path / "site.json").write_text(json.dumps(SITE))
+    assert "ip daddr 140.113.60.184 tcp dport { 80, 443 } dnat to 10.200.0.2" in module.ports_nft(
+        {"ports": [GRANT]}, "140.113.60.184"
+    )
+
+
+def test_the_pairing_listener_gets_its_public_port_only_when_the_site_turns_it_on(monkeypatch, tmp_path):
+    # #1147: public 8444 reaches the pairing listener in CT 100 with the client's address kept.
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    (tmp_path / "site.json").write_text(json.dumps({**SITE, "pairing_listener": False}))
+    assert "8444" not in module.ports_nft({"ports": [GRANT]}, "140.113.60.184")
+    (tmp_path / "site.json").write_text(json.dumps({**SITE, "pairing_listener": True}))
+    nft = module.ports_nft({"ports": [GRANT]}, "140.113.60.184")
+    rule = "ip daddr 140.113.60.184 tcp dport 8444 dnat to 10.200.0.3:8444"
+    assert nft.count(rule) == 2
+    postrouting = nft[nft.index("chain postrouting") :]
+    assert "10.200.0.3" not in postrouting and "masquerade" not in postrouting
+
+
+def test_the_pairing_port_is_never_granted():
+    module = load("node-agent.py")
+    assert not module.grantable(8444)
+    special = {**GRANT, "special": True, "public_port": 8444}
+    with pytest.raises(ValueError):
+        module.ports_nft({"ports": [special]}, "140.113.60.184")

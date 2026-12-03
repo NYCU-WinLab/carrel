@@ -50,6 +50,7 @@ func (e *Execution) PlanMigration(a D) D {
 		fail("not_found", "Tenant not found")
 	}
 	m := e.Machine(t, a["machine"])
+	e.P.requireAt("machine_migrate", e.P.siteOf(m))
 	from := e.P.nodeOf(m)
 	if a["from"] != nil && from.Name != str(a["from"]) && obj(obj(e.Op)["migration"])["to"] == nil {
 		// A drain's move for a machine that already left that node.
@@ -69,7 +70,7 @@ func (e *Execution) PlanMigration(a D) D {
 	}
 	var target nodeRef
 	if a["node"] == nil {
-		target, _ = e.Place(num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), from.Name)
+		target, _ = e.Place(e.P.siteOfNode(from.Name), num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), from.Name)
 	} else {
 		var ok bool
 		if target, ok = e.nodeNamed(str(a["node"])); !ok {
@@ -77,6 +78,10 @@ func (e *Execution) PlanMigration(a D) D {
 		}
 		if e.drained(target.Name) {
 			fail("conflict", "The target node is drained", D{"recovery": "revise_request"})
+		}
+		// A machine never leaves its site (PLAN 8.4).
+		if here := e.P.siteOfNode(from.Name); !here.has(target.Name) {
+			fail("conflict", "The target node is on another site; a machine stays on site "+here.Name, D{"recovery": "revise_request", "site": here.Name})
 		}
 	}
 	if from.Name == target.Name {
@@ -92,7 +97,7 @@ func (e *Execution) PlanMigration(a D) D {
 	if obj(e.Call(D{"op": "inventory"}, target.Target))["tenant_route"] == false {
 		fail("conflict", "The target node has no tenant route", D{"recovery": "retry_infrastructure"})
 	}
-	e.Admission(target, 0, 0, 0, merge(m, D{"node": target.Name}), false)
+	e.Admission(e.P.home(), target, 0, 0, 0, merge(m, D{"node": target.Name}), false)
 	// Every VM with cloud-init, a Talos one too (#94); not an ISO install.
 	if m["kind"] == "vm" && (!unmanaged(m) || len(servicePortsOf(m)) > 0) && e.cloudInitFiles(m) == nil {
 		e.keepCloudInit(m, obj(e.Call(D{"op": "cloud_init_read", "machine": m}))["cloud_init"])
@@ -206,14 +211,15 @@ func (e *Execution) DrainNode(tool string, a, w D) D {
 		}
 		return D{"node": node.Name, "drained": false, "dry_run": boolean(a["dry_run"])}
 	}
+	// Machines move only within their site, so another site's nodes do not count.
 	open := 0
-	for _, n := range e.P.Nodes() {
+	for _, n := range e.P.siteOfNode(node.Name).Nodes {
 		if n.Name != node.Name && !e.drained(n.Name) {
 			open++
 		}
 	}
 	if open == 0 {
-		fail("conflict", "Draining this node would leave no node for machines", D{"recovery": "revise_request"})
+		fail("conflict", "Draining this node would leave no node for machines", D{"recovery": "revise_request", "site": e.P.siteOfNode(node.Name).Name})
 	}
 	dry := boolean(a["dry_run"])
 	if !dry {

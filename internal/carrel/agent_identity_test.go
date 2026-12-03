@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,7 +147,7 @@ func TestCertificateModeRefusesTheToken(t *testing.T) {
 func TestAgentCertificateConfig(t *testing.T) {
 	base := func(mut func(*Config, *NodeConfig)) error {
 		n := NodeConfig{Name: "carrel01", Target: "carrel01", Transport: "agent", AgentSource: "10.200.0.1", AgentCertificate: agentNameB09}
-		c := Config{PublicAddress: "192.0.2.1", Origin: "https://carrel.winlab.tw", Database: "x",
+		c := Config{PublicAddress: "192.0.2.1", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x",
 			AgentListen: "10.200.0.3:8443", AgentCertFile: "/c", AgentKeyFile: "/k",
 			AgentClientCAFile: agentDir + "root.crt", AgentProvisioner: agentProvisioner}
 		mut(&c, &n)
@@ -166,6 +167,18 @@ func TestAgentCertificateConfig(t *testing.T) {
 		if err := base(mut); err == nil || !strings.Contains(err.Error(), strings.TrimSpace(want)) {
 			t.Errorf("%s: %v", want, err)
 		}
+	}
+	// carrel -check-config runs before the install writes the CA file
+	// (#1274): a missing one passes there, a broken one still fails.
+	CheckingConfig = true
+	defer func() { CheckingConfig = false }()
+	if err := base(func(c *Config, _ *NodeConfig) { c.AgentClientCAFile = agentDir + "missing.crt" }); err != nil {
+		t.Fatalf("check-config with the CA file not written yet: %v", err)
+	}
+	broken := filepath.Join(t.TempDir(), "root.crt")
+	must(os.WriteFile(broken, []byte("not a certificate"), 0o600))
+	if err := base(func(c *Config, _ *NodeConfig) { c.AgentClientCAFile = broken }); err == nil {
+		t.Fatal("check-config took a broken CA file")
 	}
 }
 

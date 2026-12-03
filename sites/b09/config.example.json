@@ -1,6 +1,24 @@
 {
   "origin": "https://carrel.winlab.tw",
+  "domain": "winlab.tw",
   "issuer": "https://auth.winlab.tw/realms/winlab",
+  "oidc": {
+    "admin_groups": [
+      "winlab-admin"
+    ],
+    "member_groups": [
+      "lab-member/112",
+      "lab-member/113",
+      "lab-member/114",
+      "lab-member/115",
+      "lab-member/master",
+      "lab-member/doctoral",
+      "lab-member/undergrad",
+      "lab-member/assistant",
+      "lab-member/teacher"
+    ],
+    "project_group_prefix": "winlab-projects/"
+  },
   "database": "/var/lib/carrel/carrel.db",
   "site": "b09",
   "public_address": "140.113.60.184",

@@ -116,7 +116,7 @@ func (e *Execution) ImageAction(tool string, a, t D) D {
 		if boolean(a["dry_run"]) {
 			return D{"image": r.public(), "dry_run": true, "images_gb": e.imageUsage(t)}
 		}
-		e.Call(D{"op": "image_delete", "tenant_n": n, "volume": r.file(), "kind": imageStorageKind(r.Kind)}, e.P.Nodes()[0].Target)
+		e.Call(D{"op": "image_delete", "tenant_n": n, "volume": r.file(), "kind": imageStorageKind(r.Kind)}, e.P.home().first().Target)
 		e.S.Remove("images", r.ID)
 		r.State = "deleted"
 		return D{"image": r.public(), "dry_run": false, "images_gb": e.imageUsage(t)}
@@ -177,7 +177,7 @@ func (e *Execution) PlanImport(tool string, a, t D) D {
 			return D{"image": r.public()}
 		}
 	}
-	if !e.P.Config.Fetch {
+	if !e.P.home().Fetch {
 		fail("invalid", "This site has no image fetcher", D{"recovery": "revise_request"})
 	}
 	kind := "iso"
@@ -228,16 +228,16 @@ func (e *Execution) PlanImport(tool string, a, t D) D {
 		return D{"image": merge(r.public(), D{"state": "planned"}), "dry_run": true, "images_gb": e.imageUsage(t)}
 	}
 	refused := []any{}
-	if ip, err := netip.ParseAddr(e.P.Config.PublicAddress); err == nil {
+	if ip, err := netip.ParseAddr(e.P.home().PublicAddress); err == nil {
 		refused = append(refused, ip.String()+"/32")
 	}
 	e.Put("images", r.ID, n, r)
 	if f := attempt(func() {
-		e.Call(D{"op": "fetch_start", "job": r.Job, "url": url, "sha256": sum, "max_bytes": reserve, "format": kind, "refused": refused}, e.P.Nodes()[0].Target)
+		e.Call(D{"op": "fetch_start", "job": r.Job, "url": url, "sha256": sum, "max_bytes": reserve, "format": kind, "refused": refused}, e.P.home().first().Target)
 	}); f != nil {
 		// Nothing started, or nothing anyone tracks: the reservation goes,
 		// and so does whatever the container may have begun.
-		_ = attempt(func() { e.Call(D{"op": "fetch_clean", "job": r.Job}, e.P.Nodes()[0].Target) })
+		_ = attempt(func() { e.Call(D{"op": "fetch_clean", "job": r.Job}, e.P.home().first().Target) })
 		e.S.Remove("images", r.ID)
 		panic(f)
 	}
@@ -259,7 +259,7 @@ func (e *Execution) PerformImport() {
 	if !ok || r.State == "ready" {
 		return
 	}
-	target := e.P.Nodes()[0].Target
+	target := e.P.home().first().Target
 	abandon := func(code, message string) {
 		// A shutdown is not a failure: the job resumes after the restart.
 		if err := e.Ctx.Err(); err != nil {
@@ -363,6 +363,10 @@ func (e *Execution) ISOMachineSpec(t, a D) D {
 		if !e.jumpEnabled() {
 			fail("invalid", "This site has no SSH jump host; every machine needs a public SSH port", D{"recovery": "revise_request"})
 		}
+		m["public_ssh"] = false
+	}
+	if e.noPublicAddress(t, a) {
+		// No public port to charge or open (#1252).
 		m["public_ssh"] = false
 	}
 	return m

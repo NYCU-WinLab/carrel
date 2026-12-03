@@ -176,6 +176,43 @@ def peer_ssh(config, node):
     return [f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {{ {", ".join(peers)} }} tcp dport 22 accept'] if peers else []
 
 
+def import_sources(config):
+    """The control plane reads and drives machine_import's sources (PLAN 10.6)
+    through their Proxmox API, which the private-range drop below would take.
+    Only the hosts the site file lists under import_sources, on their API port
+    (8006 unless "address:port"). Remove them once the imports are done."""
+    rules = []
+    for entry in config.get("import_sources", []):
+        host, _, port = str(entry).partition(":")
+        address = ipaddress.IPv4Address(host)
+        port = int(port or 8006)
+        if not 1 <= port <= 65535:
+            raise SystemExit(f"import_sources: bad port in {entry!r}")
+        rules.append(f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {address} tcp dport {port} accept')
+    return rules
+
+
+# What the infra firewall drops from CT 100 (infra_nft below).
+INFRA_DROPPED = [ipaddress.IPv4Network(n) for n in
+                 ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16")]
+
+
+def backup_target(config):
+    """The control plane sends its nightly backup over SSH to the site file's
+    backup_target (scripts/backup-target.py); one in a range the infra
+    firewall drops needs the same opening as an import source."""
+    entry = config.get("backup_target")
+    if not entry:
+        return []
+    address = ipaddress.IPv4Address(entry["address"])
+    port = entry.get("port", 22)
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise SystemExit(f"backup_target: bad port {port!r}")
+    if not any(address in network for network in INFRA_DROPPED):
+        return []
+    return [f'iifname "vmbr98" ip saddr 10.200.0.3 ip daddr {address} tcp dport {port} accept']
+
+
 def peer_agent(config, node):
     # The other nodes' carrel-agent reaches the agent listener over the underlay,
     # routed (not masqueraded) so the control plane sees each node's own address.
@@ -183,6 +220,15 @@ def peer_agent(config, node):
     rule = (f'iifname "{config["underlay_interface"]}" oifname "vmbr98" ip saddr {{ {", ".join(peers)} }} '
             "ip daddr 10.200.0.3 tcp dport 8443 accept")
     return [rule] if peers else []
+
+
+def has_caddy(vmid):
+    """Whether the CT holds the Caddy that gateway-sync.py looks for."""
+    code = subprocess.run(["pct", "exec", str(vmid), "--", "test", "-e", "/usr/local/bin/caddy"], check=False).returncode
+    if code not in (0, 1):
+        # test exits 1 for a missing file; anything else means the command did not run.
+        raise SystemExit(f"Could not check CT {vmid} for Caddy: pct exec exited {code}")
+    return code == 0
 
 
 def caddy(vmid):
@@ -206,6 +252,9 @@ def caddy(vmid):
     run("pct", "exec", str(vmid), "--", "systemctl", "daemon-reload")
     # The Debian package already started its older Caddy, which rejects a
     # reload from the pinned binary's config: start the pinned one now.
+    # Enabled too: an operator who ran `systemctl disable --now caddy` to
+    # drop the gateway gets it back across a reboot (#1006).
+    run("pct", "exec", str(vmid), "--", "systemctl", "enable", "caddy")
     run("pct", "exec", str(vmid), "--", "systemctl", "restart", "caddy")
     run("pct", "exec", str(vmid), "--", "/usr/local/bin/caddy", "version")
 
@@ -260,6 +309,18 @@ OUT DROP -dest +guest/tenant-gateways
 # Tenant machines: SSH (issue #98) and the declared ports of machines without
 # SSH (issue #94); sshd's permitopen and each guest's firewall decide which.
 OUT ACCEPT -dest 10.200.0.0/16 -p tcp
+# Private sites' machines (PLAN 8.4, #1102), 10.1 to 10.99 without 10.10:
+# SSH only, which is all the exit node's carrel_site table admits from here.
+OUT ACCEPT -dest 10.1.0.0/16 -p tcp -dport 22
+OUT ACCEPT -dest 10.2.0.0/15 -p tcp -dport 22
+OUT ACCEPT -dest 10.4.0.0/14 -p tcp -dport 22
+OUT ACCEPT -dest 10.8.0.0/15 -p tcp -dport 22
+OUT ACCEPT -dest 10.11.0.0/16 -p tcp -dport 22
+OUT ACCEPT -dest 10.12.0.0/14 -p tcp -dport 22
+OUT ACCEPT -dest 10.16.0.0/12 -p tcp -dport 22
+OUT ACCEPT -dest 10.32.0.0/11 -p tcp -dport 22
+OUT ACCEPT -dest 10.64.0.0/11 -p tcp -dport 22
+OUT ACCEPT -dest 10.96.0.0/14 -p tcp -dport 22
 OUT DROP -dest 10.0.0.0/8
 OUT DROP -dest 172.16.0.0/12
 OUT DROP -dest 192.168.0.0/16
@@ -342,12 +403,14 @@ def packages(vmid, role):
         wanted += ["openssh-server", "python3"]
     elif role == "fetch":
         wanted += ["qemu-utils"]
+    elif role == "resolver":
+        wanted += ["dnsmasq-base", "python3"]
     else:
         wanted += ["caddy", "dnsmasq-base", "python3"]
     run("pct", "exec", str(vmid), "--", "apt-get", "install", "-y", *wanted)
 
 
-def infra_firewall(config, host):
+def infra_nft(config, host):
     """The infra bridge's isolation: what CT 100, 101 and 102 may reach.
 
     CT 102 reaches tenant machines over TCP only, on any port: SSH, and the
@@ -377,7 +440,14 @@ UNDERLAY
   iifname "vmbr98" meta nfproto ipv6 drop
   iifname "vmbr98" ct state established,related accept
   iifname "vmbr98" ip daddr 10.200.0.0/16 accept
+  # The jump host to private sites' machines over their tunnel (PLAN 8.4, #1102): SSH only,
+  # as in its own firewall; the 10/8 drop below took it on staging.
+  iifname "vmbr98" ip saddr 10.200.0.4 ip daddr { 10.1.0.0/16, 10.2.0.0/15, 10.4.0.0/14, 10.8.0.0/15, 10.11.0.0/16, 10.12.0.0/14, 10.16.0.0/12, 10.32.0.0/11, 10.64.0.0/11, 10.96.0.0/14 } tcp dport 22 accept
+  # The gateway to the targets of the names an admin approved for private sites' machines (#1102):
+  # TCP only; carrel_site on the tunnel admits the approved address and port alone.
+  iifname "vmbr98" ip saddr 10.200.0.2 ip daddr { 10.1.0.0/16, 10.2.0.0/15, 10.4.0.0/14, 10.8.0.0/15, 10.11.0.0/16, 10.12.0.0/14, 10.16.0.0/12, 10.32.0.0/11, 10.64.0.0/11, 10.96.0.0/14 } meta l4proto tcp accept
 PEER_SSH
+IMPORT_SOURCES
   iifname "vmbr98" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop
   iifname "vmbr98" tcp dport 25 drop
   oifname "vmbr98" ct state established,related accept
@@ -387,6 +457,8 @@ PEER_SSH
 PEER_AGENT
   oifname "vmbr98" ct status dnat ip daddr 10.200.0.2 tcp dport { 80, 443 } accept
   oifname "vmbr98" ct status dnat ip daddr 10.200.0.4 tcp dport 22 accept
+  # The public pairing listener (#1147), only when the site file turns on its DNAT.
+  oifname "vmbr98" ct status dnat ip daddr 10.200.0.3 tcp dport 8444 accept
   oifname "vmbr98" ip saddr 10.200.0.0/16 ip daddr 10.200.0.2 tcp dport { 80, 443 } accept
   oifname "vmbr98" counter drop
  }
@@ -403,8 +475,14 @@ PEER_AGENT
     rules = rules.replace("MANAGEMENT", config.get("management_interface", config["underlay_interface"]))
     rules = rules.replace("UNDERLAY", "\n".join("  " + rule for rule in underlay(config, host)))
     rules = rules.replace("PEER_SSH\n", "".join("  " + rule + "\n" for rule in peer_ssh(config, host)))
+    rules = rules.replace("IMPORT_SOURCES\n", "".join("  " + rule + "\n" for rule in [*import_sources(config), *backup_target(config)]))
     rules = rules.replace("PEER_AGENT\n", "".join("  " + rule + "\n" for rule in peer_agent(config, host)))
-    write("/etc/carrel/infra.nft", rules)
+    return rules
+
+
+def infra_firewall(config, host):
+    """Write, check and load the infra bridge's isolation."""
+    write("/etc/carrel/infra.nft", infra_nft(config, host))
     run("nft", "-c", "-f", "/etc/carrel/infra.nft")
     run("nft", "-f", "/etc/carrel/infra.nft")
     write(
@@ -464,8 +542,20 @@ iface vmbr98 inet static
     ct(101, "carrel-gateway", "10.200.0.2", "vmbr98", "10.200.0.1", 512, a.admin_key, storage, template,
        nameserver=config.get("infra_nameserver", "1.1.1.1"))
     packages(100, "control")
-    packages(101, "gateway")
-    caddy(101)
+    if config.get("no_gateway"):
+        # The tenant resolver alone (issue #991): gateway-sync.py takes the
+        # hosts file only where it finds no Caddy. A gateway from an earlier
+        # run is not removed here: that takes every published name down.
+        if has_caddy(101):
+            raise SystemExit(
+                "CT 101 still has Caddy and the site file sets no_gateway: gateway-sync.py refuses the hosts "
+                "alone where it finds Caddy, so the tenant resolver would stop getting new names. Remove it with "
+                "`pct exec 101 -- systemctl disable --now caddy` and `pct exec 101 -- rm /usr/local/bin/caddy`, "
+                "then run this again; or unset no_gateway.")
+        packages(101, "resolver")
+    else:
+        packages(101, "gateway")
+        caddy(101)
     dns(101, config)
     infra = [100, 101]
     if config.get("ssh_jump"):

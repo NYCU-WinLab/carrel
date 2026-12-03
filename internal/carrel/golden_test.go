@@ -347,7 +347,7 @@ func goldenText(t *testing.T, scenario func(*goldenRun), everyTool bool, wrap fu
 	p.sshProbe = func(context.Context, D) bool { return true }
 	// Domains: a token for the DNS stub, and the tenant's wildcard pair as
 	// issuance would leave it.
-	p.Config.CloudflareToken = "test"
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
 	p.Config.ServiceHosts = []ServiceHostConfig{{Name: "fn01", Router: "10.200.0.20:8090", TokenSHA256: digest("cfh_golden")}}
 	crt, key := testPair(t, "*.alice.winlab.tw")
 	p.execution(context.Background()).storeCertificate("alice", crt, key)
@@ -457,6 +457,7 @@ func goldenScenario(g *goldenRun) {
 	call("rename", "machine_rename", D{"machine": "box", "name": "crate", "confirm": "box"}, alice)
 	call("rename", "machine_rename", D{"machine": "crate", "name": "box", "confirm": "crate"}, alice)
 	call("access", "machine_access", D{"machine": "box"}, alice)
+	call("access", "database_access", D{"machine": "box"}, alice)
 
 	call("network", "network_create", D{"name": "lab", "dry_run": true}, alice)
 	call("network", "network_create", D{"name": "lab"}, alice)
@@ -520,6 +521,10 @@ func goldenScenario(g *goldenRun) {
 	call("apps", "env_list", D{}, alice)
 	call("apps", "env_trust", D{"app": "site", "fingerprint": "SHA256:" + strings.Repeat("A", 43)}, alice)
 	call("apps", "env_remove", D{"set": "shared", "confirm": "shared"}, alice)
+	// A pairing token is random, so only previews run here.
+	withPairing(g.t, g.p)
+	call("core", "site_pair", D{"dry_run": true}, alice)
+	call("core", "site_pair_cancel", D{"dry_run": true}, alice)
 	// No agent polls here: the request times out at once.
 	logWait := serviceLogWait
 	serviceLogWait = time.Millisecond
@@ -605,6 +610,8 @@ func goldenScenario(g *goldenRun) {
 	call("delete", "machine_delete", D{"machine": "box", "confirm": "box", "dry_run": true}, alice)
 	call("delete", "machine_delete", D{"machine": "box", "confirm": "box"}, alice)
 	call("admin", "tenant_suspend", D{"tenant": "bob"}, admin)
+	// An active tenant is not resumed (#856).
+	call("admin", "tenant_resume", D{"tenant": "alice"}, admin)
 
 	call("vips", "vip_add", D{"name": "api", "machines": []any{"api", "db"}}, alice)
 	call("vips", "vip_list", D{}, alice)
@@ -621,6 +628,7 @@ func goldenScenario(g *goldenRun) {
 
 	call("drain", "node_drain", D{"node": "carrel01"}, admin)
 	call("drain", "node_undrain", D{"node": "carrel01"}, admin)
+	call("drain", "site_revoke", D{"site": "nobody", "dry_run": true}, admin)
 	call("drain", "node_drain", D{"node": "carrel01"}, alice)
 
 	call("images", "iso_import", D{"name": "netinst", "url": "https://example.com/x.iso", "sha256": strings.Repeat("a", 64)}, alice)

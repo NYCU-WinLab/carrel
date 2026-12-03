@@ -13,10 +13,16 @@ import (
 
 // freezeSite is a site with a backup storage and one stopped machine whose
 // adapter calls are listed in order.
+// seenMu guards the calls freezeSite records: a reconcile calls nodes in parallel.
+var seenMu sync.Mutex
+
 func freezeSite(t *testing.T) (*Platform, *fakeBackend, *[]string) {
 	t.Helper()
 	p, b := fixture(t)
 	reportFreeze(p)
+	// Deliver the gateway config inside the job, so a test that swaps b.call
+	// later does not race the background sender (#1141).
+	p.gateway.inline = true
 	seen := &[]string{}
 	b.call = func(r D, target string) (any, error) {
 		op := str(r["op"])
@@ -26,7 +32,9 @@ func freezeSite(t *testing.T) (*Platform, *fakeBackend, *[]string) {
 		// The gateway sync runs on the sender's goroutine (#800), so tests
 		// that read seen cannot see it without a race.
 		if op != "sync" {
+			seenMu.Lock()
 			*seen = append(*seen, op)
+			seenMu.Unlock()
 		}
 		switch r["op"] {
 		case "status":
@@ -1413,6 +1421,44 @@ func TestARefreezeKeepsTheBackupAnEarlierRunKept(t *testing.T) {
 	}
 }
 
+// On a storage that verifies no backup the plugin says "none": the record is
+// a whole one, not one marked for an admin (#992).
+func TestAFreezeOnAStorageThatVerifiesNothingIsWhole(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "freeze" {
+			return D{"volid": "local:backup/vzdump-qemu-10100-2026_11_29-00_00_00.vma.zst", "size": 1 << 30, "verification": "none", "note": "carrel-freeze test"}, nil
+		}
+		return inner(r, target)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if f == nil || f["backup_unexpected"] != nil || f["backup_volid"] != "local:backup/vzdump-qemu-10100-2026_11_29-00_00_00.vma.zst" || p.Store.Get("machines", "10100") != nil {
+		t.Fatalf("record %s", encoded(f))
+	}
+}
+
+// A succeeded freeze whose backup is not verified still writes the record, and
+// marks it for an admin: the core checks backup.verification itself.
+func TestAnUnverifiedFreezeResultIsMarkedUnexpected(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	shimPassUnverified = true
+	t.Cleanup(func() { shimPassUnverified = false })
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "freeze" {
+			return D{"volid": "local:backup/vzdump-qemu-10100-2026_11_29-00_00_00.vma.zst", "size": 1 << 30, "verification": "pending", "note": "carrel-freeze test"}, nil
+		}
+		return inner(r, target)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	f := frozenRow(p.Store, 10100)
+	if f == nil || f["backup_unexpected"] != true || len(arr(f["freeze_runs"])) == 0 {
+		t.Fatalf("record %s", encoded(f))
+	}
+}
+
 // A freeze result that names no backup still writes the record, which keeps
 // the run key so the sweep keeps the backup, and is marked for an admin.
 func TestAMalformedFreezeResultKeepsTheRunKey(t *testing.T) {
@@ -1491,6 +1537,9 @@ func TestDeletingAStaleFrozenRowKeepsTheThawedMachine(t *testing.T) {
 func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
 	p, b, _ := freezeSite(t)
 	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	// The freeze queued a gateway sync on the background sender. Let it
+	// finish before swapping the backend it reads.
+	settleGateway(t, p)
 	inner := b.call
 	b.call = func(r D, target string) (any, error) {
 		v, err := inner(r, target)
@@ -1504,5 +1553,53 @@ func TestThawIsPlacedOnANodeWithTheFreezePlugin(t *testing.T) {
 	m := p.Store.Get("machines", "10100")
 	if m == nil || m["node"] != "carrel01" {
 		t.Fatalf("the thaw was placed on %v", m)
+	}
+}
+
+// A thaw start the plugin refuses on one node is placed again on another
+// (#1015): the first node ties on memory and wins, but refuses the start.
+func TestRefusedThawStartIsPlacedOnAnotherNode(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	inner := b.call
+	started := []string{}
+	var mu sync.Mutex
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" && target == "carrel02" {
+			v, err := inner(r, target)
+			return merge(obj(v), D{"node": "carrel02"}), err
+		}
+		return inner(r, target)
+	}
+	shimRefuses = func(r D, target string) bool {
+		if r["operation"] != "thaw" {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		started = append(started, target)
+		return target == "carrel02"
+	}
+	t.Cleanup(func() { shimRefuses = nil })
+	p.Config.Nodes = []NodeConfig{{Name: "carrel02", Target: "carrel02"}, p.Config.Nodes[0]}
+	p.Hub.Hello("carrel02", "s", AgentProtocol, "test", []PluginInfo{freezePluginInfo()})
+	p.Hub.Heartbeat("carrel02", "s", uint64(time.Now().UnixNano()), nil)
+	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
+	m := p.Store.Get("machines", "10100")
+	if m == nil || m["node"] != "carrel01" || len(started) != 2 || started[0] != "carrel02" || started[1] != "carrel-node" {
+		t.Fatalf("the thaw ended on %v, starts %v", m, started)
+	}
+}
+
+func TestBackupVolumeAcceptsUpperCaseStorageID(t *testing.T) {
+	for _, v := range []string{"Backup:backup/vzdump-qemu-100-x.vma.zst", "backup:backup/vzdump-qemu-100-x.vma.zst"} {
+		if !backupVolume.MatchString(v) {
+			t.Errorf("backupVolume rejected %q", v)
+		}
+	}
+	for _, v := range []string{"1backup:backup/x", "-b:backup/x", ":backup/x"} {
+		if backupVolume.MatchString(v) {
+			t.Errorf("backupVolume accepted %q", v)
+		}
 	}
 }

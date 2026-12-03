@@ -3,16 +3,45 @@ package carrel
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	_ "modernc.org/sqlite"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/NYCU-WinLab/carrel/internal/value"
 )
 
 var DefaultQuota = D{"vcpu": 16, "memory_mb": 32768, "disk_gb": 200, "machines": 8, "ips": 8, "public_ports": 10, "domains": 10, "networks": 4, "frozen_gb": 200, "images_gb": 20, "services": 20, "service_gb": 20}
+
+// SiteQuotaKind is the objects kind of per-site quota overrides (#1041): one
+// row per tenant and site, holding only the dimensions that are overridden.
+// A kind an older binary does not know is never read by it.
+const SiteQuotaKind = "site_quota"
+
+// SiteQuotaDimensions can be overridden for one site. The snapshot and
+// backup plugins' dimensions count per site too.
+var SiteQuotaDimensions = map[string]bool{"vcpu": true, "memory_mb": true, "disk_gb": true, "frozen_gb": true, "snapshots": true, "snapshot_gb": true, "backups_gb": true}
+
+// TenantQuotaDimensions count once per tenant, over all sites.
+var TenantQuotaDimensions = map[string]bool{"machines": true, "ips": true, "networks": true, "services": true, "service_gb": true, "domains": true, "public_ports": true, "images_gb": true}
+
+func siteQuotaID(n int, site string) string { return str(n) + "/" + site }
+
+// siteLimits is the tenant's quota merged with the override row of the site.
+// A per-tenant key in the row is ignored; a site with no row gets the tenant
+// limits unchanged.
+func (e *Execution) siteLimits(t D, site string) D {
+	limits := merge(obj(t["quota"]))
+	row := e.S.Get(SiteQuotaKind, siteQuotaID(integer(t["n"]), site))
+	for k, v := range row {
+		if SiteQuotaDimensions[k] {
+			limits[k] = v
+		}
+	}
+	return limits
+}
 
 type sqlAccess interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -25,6 +54,9 @@ type Store struct {
 	// Schema is what opening did to the schema: the version, and the
 	// version it started from and the copy it took when it migrated.
 	Schema D
+	// paired caches the paired sites (site_store.go). Sites runs inside
+	// transactions, where the one connection is taken, so it cannot query.
+	paired *pairedCache
 }
 
 func OpenStore(path string) (*Store, error) {
@@ -38,7 +70,7 @@ func OpenStore(path string) (*Store, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{DB: db, q: db}
+	s := &Store{DB: db, q: db, paired: &pairedCache{}}
 	if _, e = db.Exec(`PRAGMA busy_timeout=10000`); e == nil {
 		e = enableWAL(db)
 	}
@@ -53,6 +85,7 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, e
 	}
+	s.reloadPairedSites()
 	return s, nil
 }
 
@@ -111,10 +144,10 @@ func (s *Store) Transaction(f func(*Store)) {
 	tx, e := s.DB.BeginTx(context.Background(), nil)
 	must(e)
 	defer tx.Rollback()
-	f(&Store{DB: s.DB, q: tx, Schema: s.Schema})
+	f(&Store{DB: s.DB, q: tx, Schema: s.Schema, paired: s.paired})
 	must(tx.Commit())
 }
-func decode(s string) D { var d D; must(json.Unmarshal([]byte(s), &d)); return d }
+func decode(s string) D { return value.Decode(s) }
 func (s *Store) Tenants() []D {
 	// Not SELECT *: the grace columns (#861) are for tenant_list only; the
 	// rows also go to the nodes in the desired state.
@@ -306,9 +339,13 @@ func (s *Store) OAuthPop(kind, id string) D {
 func (s *Store) PurgeOAuth() {
 	s.Exec("DELETE FROM oauth WHERE expires!=0 AND expires<=?", time.Now().Unix())
 }
-func (s *Store) Desired() D {
+
+// Desired is the desired state: every tenant's rows, or with a tenant only
+// that tenant's (a private site's owner, #1119). Tenants stays the full list;
+// the caller scopes it.
+func (s *Store) Desired(tenant ...int) D {
 	state := D{"tenants": s.Tenants()}
-	ms := s.Objects("machines")
+	ms := s.Objects("machines", tenant...)
 	deleting, addresses := map[int]bool{}, map[string]bool{}
 	for _, m := range ms {
 		if m["state"] == "deleting" {
@@ -317,20 +354,20 @@ func (s *Store) Desired() D {
 		}
 	}
 	for _, k := range []string{"machines", "networks", "ports", "peers", "domains"} {
-		state[k] = filter(s.Objects(k), func(o D) bool {
+		state[k] = filter(s.Objects(k, tenant...), func(o D) bool {
 			return o["state"] != "deleting" && !deleting[integer(o["vmid"])] && !addresses[str(o["target"])] && !addresses[strings.TrimSuffix(str(o["source"]), "/32")]
 		})
 	}
 	// Sent only when a tenant has one, so requests without any stay as they were.
-	if vips := filter(s.Objects("vips"), func(o D) bool { return o["state"] != "deleting" }); len(vips) > 0 {
+	if vips := filter(s.Objects("vips", tenant...), func(o D) bool { return o["state"] != "deleting" }); len(vips) > 0 {
 		state["vips"] = vips
 	}
 	// And public address bindings (issue #91).
-	if bound := desiredPublicIPs(s); len(bound) > 0 {
+	if bound := desiredPublicIPs(s, tenant...); len(bound) > 0 {
 		state["public_ips"] = bound
 	}
 	// The same for VPN clients; an expired one is gone before its record.
-	if clients := filter(s.Objects("vpn_clients"), vpnClientLive); len(clients) > 0 {
+	if clients := filter(s.Objects("vpn_clients", tenant...), vpnClientLive); len(clients) > 0 {
 		state["vpn_clients"] = clients
 	}
 	return state
