@@ -77,7 +77,7 @@ func originFixture(t *testing.T) (*Platform, *fakeBackend, *fakeDNS) {
 	dns := &fakeDNS{records: map[string][]D{}}
 	cf := dns.server(t)
 	p.Config.CloudflareAPI, p.Config.CloudflareZone, p.Config.CloudflareToken, p.Config.CertificateDir = cf.URL, "test", "test", t.TempDir()
-	p.Config.Origin = "https://carrel.winlab.tw"
+	p.Config.Origin, p.Config.Domain = "https://carrel.winlab.tw", defaultDomain
 	crt, key := testPair(t)
 	p.issue = func(context.Context, string) ([]byte, []byte, error) { return crt, key, nil }
 	p.execution(context.Background()).storeCertificate(originLineage, crt, key)

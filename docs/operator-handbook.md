@@ -1123,8 +1123,9 @@ trailing `/` is ignored. The sign-in callback requires `iss` (RFC 9207) only whe
 `authorization_response_iss_parameter_supported` is true. A provider whose discovery lists no
 `revocation_endpoint` is not asked to revoke. Carrel refuses redirects from the provider.
 
-The `oidc` block names the provider's claims and groups. Every field is optional, and an empty one
-keeps WinLab's value:
+The `oidc` block names the provider's claims and groups. With `issuer` set, `admin_groups` and
+`member_groups` are required: there is no default, and a config without them does not start. The
+other fields are optional. WinLab's B09 values are in `sites/b09/config.example.json`:
 
 ```json
 "oidc": {
@@ -1145,8 +1146,12 @@ keeps WinLab's value:
 - `client_secret_file` is a file holding the secret of a confidential client. Carrel sends it with
   every token and revocation request. Empty: a public client.
 - `admin_groups` and `member_groups` are patterns over group names without the leading `/`:
-  `staff/*` matches `staff/phd` but not `staff/phd/old`. WinLab's default lists 9 member groups.
+  `staff/*` matches `staff/phd` but not `staff/phd/old`. A token in none of them is refused.
+- `audience` and `client_id` default to `carrel-mcp`, `username_claim` to `preferred_username` and
+  `groups_claim` to `groups`.
 - A group `<project_group_prefix><name>` makes the member a member of project tenant `<name>`.
+  With no `project_group_prefix` there are no project tenants, and the alumni schedule leaves
+  existing project tenants alone.
   Carrel stores the tenant as `winlab-projects/<name>` whatever the prefix, so a new prefix keeps
   existing project tenants.
 

@@ -1,0 +1,18 @@
+{
+  "origin": "https://carrel.example.org",
+  "domain": "example.org",
+  "issuer": "https://sso.example.org/realms/lab",
+  "oidc": {
+    "admin_groups": ["carrel-admin"],
+    "member_groups": ["carrel-member"]
+  },
+  "database": "/var/lib/carrel/carrel.db",
+  "site": "lab",
+  "public_address": "192.0.2.10",
+  "nodes": [
+    {
+      "name": "pve1",
+      "target": "pve1"
+    }
+  ]
+}

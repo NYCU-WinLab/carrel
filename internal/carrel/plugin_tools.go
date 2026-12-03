@@ -303,7 +303,7 @@ func checkPluginArgs(schema json.RawMessage, a D) {
 func (e *Execution) submitPlugin(pt *pluginTool, a, w D) D {
 	p := e.P
 	if !pt.Member && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	sel, _ := e.Ctx.Value(selectionKey{}).(selection)
 	if sel.readOnly && !pt.ReadOnly {
@@ -455,7 +455,7 @@ func (e *Execution) pluginInline(pt *pluginTool, a, w, t D) D {
 	}
 	sel, _ := e.Ctx.Value(selectionKey{}).(selection)
 	if !op.Member && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	if sel.readOnly && !op.ReadOnly {
 		fail("forbidden", "This tool changes state; call it on /mcp")
@@ -590,7 +590,7 @@ func (e *Execution) dispatchPlugin(a, w D) D {
 	node := ""
 	if pt != nil {
 		if !pt.Member && !boolean(w["admin"]) {
-			fail("forbidden", "winlab-admin membership required")
+			fail("forbidden", "admin membership required")
 		}
 		if id := obj(e.Op["machine_target"])["vmid"]; id != nil {
 			if n := e.P.nodeOf(e.S.Get("machines", str(id))).Name; contains(pt.Nodes, n) {
@@ -615,7 +615,7 @@ func (e *Execution) dispatchPlugin(a, w D) D {
 	op, _ := e.P.pluginOperation(node, str(plug["plugin"]), str(plug["operation"]))
 	// The node that runs it decides the access, whatever another node reports.
 	if !op.Member && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	if boolean(plug["caller_read_only"]) && !op.ReadOnly {
 		fail("forbidden", "This tool changes state; call it on /mcp")

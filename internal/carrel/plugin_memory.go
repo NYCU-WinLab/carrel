@@ -65,7 +65,7 @@ func (e *Execution) refuseUnreported(tool string, w D) {
 		return
 	}
 	if !boolean(r["member"]) && !boolean(w["admin"]) {
-		fail("forbidden", "winlab-admin membership required")
+		fail("forbidden", "admin membership required")
 	}
 	fail("unavailable", fmt.Sprintf("No node reports the %s plugin now; try again in a minute", str(r["plugin"])),
 		D{"recovery": "retry", "plugin": r["plugin"]})

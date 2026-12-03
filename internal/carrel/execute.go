@@ -31,7 +31,7 @@ func (p *Platform) Execute(ctx context.Context, tool string, a, w D) (result D) 
 		var t D
 		if named("admin_tools", tool) {
 			if !boolean(w["admin"]) {
-				fail("forbidden", "winlab-admin membership required")
+				fail("forbidden", "admin membership required")
 			}
 			t = find(e.S.Tenants(), func(t D) bool { return t["slug"] == a["tenant"] })
 			if t == nil && (tool == "tenant_suspend" || tool == "machine_migrate") {
@@ -107,7 +107,7 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	}
 	if named("admin_tools", tool) {
 		if !boolean(w["admin"]) {
-			fail("forbidden", "winlab-admin membership required")
+			fail("forbidden", "admin membership required")
 		}
 		// After the admin check: a member learns nothing more here.
 		e.P.requireFeature(tool, e.namedSite(tool, a)...)

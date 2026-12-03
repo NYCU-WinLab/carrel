@@ -82,7 +82,7 @@ func fixture(t *testing.T) (*Platform, *fakeBackend) {
 		t.Fatal(err)
 	}
 	b := &fakeBackend{inventory: baseInventory()}
-	p := NewPlatform(s, b, Config{Origin: "https://carrel.test", Issuer: "https://issuer.test", GuestPollInterval: 1, GuestReadyTimeout: 3,
+	p := NewPlatform(s, b, Config{Origin: "https://carrel.test", Issuer: "https://issuer.test", OIDC: testOIDC, GuestPollInterval: 1, GuestReadyTimeout: 3,
 		PublicAddress: "140.113.60.184", Nodes: []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}}.WithDefaults())
 	p.sshProbe = func(context.Context, D) bool { return false }
 	t.Cleanup(func() { p.Close(); s.DB.Close() })

@@ -104,10 +104,11 @@ func (e *Execution) grantCovering(n int, name string) domainGrant {
 // specialZone is the site's own zone (config "domain"). Tenant slugs and
 // platform names live in it; other zones are added with zone_add
 // (zones.go). publicHost is the control plane's public name (config
-// "public_host"). NewPlatform sets both once, before anything reads them.
+// "public_host"). NewPlatform sets both once, before anything reads them;
+// there is no default zone (#1251).
 var (
-	specialZone = defaultDomain
-	publicHost  = "carrel." + defaultDomain
+	specialZone string
+	publicHost  string
 )
 
 // siteHost is the lab website. Its label stays reserved for tenant slugs,
