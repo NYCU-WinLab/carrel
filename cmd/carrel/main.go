@@ -32,6 +32,7 @@ func main() {
 	dryRun := flag.Bool("dry-run", false, "With -reseal-service-values: only count, change nothing")
 	checkConfig := flag.Bool("check-config", false, "Read and check the configuration, then exit; the installer runs it before it stops the running release (#1251)")
 	flag.Parse()
+	carrel.CheckingConfig = *checkConfig
 	stderr := slog.NewJSONHandler(os.Stderr, nil)
 	slog.SetDefault(slog.New(stderr))
 	if *version {

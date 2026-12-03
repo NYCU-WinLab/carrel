@@ -1189,6 +1189,7 @@ def deploy_local(
     """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
     deploy = load("deploy-go.py")
     monkeypatch.setattr(deploy, "ACTIVE_TEMPLATES", tmp_path / "active-templates.json")
+    monkeypatch.setattr(deploy, "DEPLOY_LOCK", tmp_path / "run" / "deploy.lock")
     if active is not None:
         deploy.ACTIVE_TEMPLATES.write_text(json.dumps(active))
     calls, downloads = [], []
@@ -1407,3 +1408,24 @@ def test_the_health_probe_ignores_a_proxy(tmp_path, monkeypatch):
     monkeypatch.setattr(deploy.urllib.request, "build_opener", build_opener)
     assert deploy.serving("0.11.0") is None
     assert seen == ["http://10.200.0.3:8080/healthz"]
+
+
+def test_a_second_local_deploy_waits_for_none(tmp_path, monkeypatch):
+    # Two --local runs would share config.json.incoming and the completion
+    # record (#1274): the second stops before it changes anything.
+    import fcntl
+
+    (tmp_path / "run").mkdir()
+    held = (tmp_path / "run" / "deploy.lock").open("w")
+    fcntl.flock(held, fcntl.LOCK_EX)
+    with pytest.raises(SystemExit, match="another deploy-go.py --local"):
+        deploy_local(tmp_path, monkeypatch)
+
+
+def test_a_malformed_tag_is_refused_before_anything_is_read(tmp_path, monkeypatch):
+    # Not "unchanged" from serving() for a tag that is no release (#1274).
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(deploy, "serving", lambda version: pytest.fail("serving() ran"))
+    monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--local", "--release", "0.11.0"])
+    with pytest.raises(SystemExit):
+        deploy.main()

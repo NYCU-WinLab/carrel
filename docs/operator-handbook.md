@@ -369,7 +369,9 @@ issue #56), and installs or
 upgrades the control plane service and its backup timer. An upgrade waits for idle jobs, keeps
 database, configuration, OAuth and certificates, and saves a private rollback archive; a failed
 health check puts the previous binary, units and the first exit node's programs back. Nothing is compiled on the
-workstation or a node.
+workstation or a node. A deploy with `--artifacts` removes `/var/lib/carrel/installed.json`, the record
+of the last finished release, so the next `install.sh --release` installs that release again instead
+of printing `unchanged`.
 Existing route/NAT state remains in place. See [rollout record 15.9](b09-rollout-record.md#159-go-control-plane-06-2026-10-02)
 for the reader credential and rollback details. Secrets travel through SSH stdin and protected files.
 

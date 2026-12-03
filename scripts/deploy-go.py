@@ -13,6 +13,7 @@ checked against its SHA256SUMS; without it the deploy is a development build.
 """
 
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -43,6 +44,10 @@ HEALTH = "http://10.200.0.3:8080/healthz"
 # node programs, plugins and firewall check included. A deploy removes it
 # first, so a run that stops after carrel answers leaves none (#1272 review).
 INSTALLED = "/var/lib/carrel/installed.json"
+# One --local deploy at a time (#1274): two would share config.json.incoming,
+# and a run could write INSTALLED after another failed. install.sh holds its
+# own lock in the same directory and runs this one inside it.
+DEPLOY_LOCK = Path("/run/carrel/deploy.lock")
 # The node's active template map (install-control.py).
 ACTIVE_TEMPLATES = Path("/etc/carrel/templates.json")
 
@@ -215,6 +220,16 @@ def main():
         parser.error("--local installs a published release: give --release")
     if args.config and not args.local:
         parser.error("--config is for --local; on a workstation, write CT 100's config.json first")
+    if args.release and not re.fullmatch(r"v\d+\.\d+\.\d+", args.release):
+        # Before serving(): a malformed tag must not print unchanged (#1274).
+        parser.error("--release is a tag such as v0.11.0")
+    if args.local:
+        DEPLOY_LOCK.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = DEPLOY_LOCK.open("w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("another deploy-go.py --local is running on this host") from None
     node = Node(args.host, local=args.local)
     # New templates are a change to install, whatever already serves; a
     # candidate the node already uses is not (#1276 review).
