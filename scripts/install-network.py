@@ -131,8 +131,8 @@ def entry_snat_nft(uplink, networks):
     address must not reach them, whatever range they use."""
     if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink):
         raise SystemExit(f"invalid uplink interface {uplink!r}")
-    nets = ", ".join(str(ipaddress.IPv4Network(n)) for n in networks)
-    drop = f'\n  iifname "xvrf_tenants" oifname "{uplink}" ip daddr {{ {nets} }} counter drop' if nets else ""
+    nets = ", ".join(str(n) for n in ipaddress.collapse_addresses(ipaddress.IPv4Network(n) for n in networks))
+    drop = f'\n  iifname "xvrf_tenants" ip daddr {{ {nets} }} counter drop' if nets else ""
     return f"""add table ip carrel_snat
 flush table ip carrel_snat
 table ip carrel_snat {{
@@ -558,9 +558,11 @@ def main():
         if layout["private"]:
             snat = private_snat_nft(uplink)
         else:
-            addresses = json.loads(run("ip", "-j", "-4", "address", "show", "dev", uplink))
+            # The uplink's networks and the underlay's, which may be another interface.
             networks = [str(ipaddress.IPv4Interface(f'{a["local"]}/{a["prefixlen"]}').network)
-                        for i in addresses for a in i.get("addr_info", [])]
+                        for dev in sorted({uplink, layout["interface"]})
+                        for i in json.loads(run("ip", "-j", "-4", "address", "show", "dev", dev))
+                        for a in i.get("addr_info", [])]
             snat = entry_snat_nft(uplink, networks)
         Path("/etc/carrel/snat.nft").write_text(snat)
         run("nft", "-c", "-f", "/etc/carrel/snat.nft")

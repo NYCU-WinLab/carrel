@@ -32,9 +32,9 @@ def test_lab_site_without_public_masquerades_out_of_its_exit_nodes():
     assert layout["protected"] == ["10.9.0.1/32", "10.9.0.2/32"]
     assert mod.site_layout("n2", site)["entry_snat"] is False
     assert mod.site_layout("n1", LAB)["entry_snat"] is False
-    nft = mod.entry_snat_nft("vmbr0", ["198.18.10.0/24"])
+    nft = mod.entry_snat_nft("vmbr0", ["198.18.10.0/24", "198.18.10.0/24", "198.18.10.5/32"])
     assert 'iifname "xvrf_tenants" oifname "vmbr0" counter masquerade' in nft
-    assert 'iifname "xvrf_tenants" oifname "vmbr0" ip daddr { 198.18.10.0/24 } counter drop' in nft
+    assert 'iifname "xvrf_tenants" ip daddr { 198.18.10.0/24 } counter drop' in nft
     assert "10.200.0.0" not in nft
     assert layout["no_public"] is True and mod.site_layout("n1", LAB)["no_public"] is False
     for extra in ({"ipv6": {}}, {"public_entries": []}, {"uplink_interface": "bad name"}):
