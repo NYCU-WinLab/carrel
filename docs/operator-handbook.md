@@ -126,8 +126,39 @@ Check: ask the agent to run `whoami`. It answers with your username; a member of
 
 - More nodes: [Install a site](#install-a-site), `install.sh --join`.
 - Upgrades: [Upgrade and rollback](#upgrade-and-rollback).
-- Optional features (DNS provider, telemetry, NetBox and the rest) stay off until you add their
-  keys to `config.json`.
+- Optional features stay off: [Turn a feature on](#turn-a-feature-on) says how to add each one.
+
+## Turn a feature on
+
+A minimal install runs the core alone. Each row below is one optional feature: the setting that
+switches it on, what to run after it, what it needs from outside carrel and how to check it. While
+a feature is off, `catalog_get` says so with a reason and a `turn_on` that names its row here:
+site features under `sites[].features`, control plane features under `control_plane`.
+
+What to run is one of 2 things:
+
+- After a `config.json` edit: on the first exit node, check the file with
+  `pct exec 100 -- /usr/local/bin/carrel -check-config -config /etc/carrel/config.json`, then
+  `pct exec 100 -- systemctl restart carrel`. An unknown key stops carrel, so check first.
+- After a site file edit: `scripts/deploy-go.py --host root@<first exit node> --release vX.Y.Z`
+  from a workstation. It runs `configure-nodes.py` on every node, even on a healthy release.
+  `install.sh` again does not: it changes nothing on a healthy host.
+
+| Feature | Setting | Then run | Needs from outside carrel | Check |
+| --- | --- | --- | --- | --- |
+| DNS provider and ACME | `cloudflare_zone` and `cloudflare_token` in `config.json`, both or neither | Restart carrel | A Cloudflare zone that holds `domain`, and a token that edits its DNS | `sites[].features.site_names` is available, and the log has no `dns_provider_off` |
+| Public entry | On from the install: ports and the HTTPS gateway. `no_gateway` in both files turns the gateway off | The steps under step 4 of [Install a site](#install-a-site) | A public IPv4 address with its gateway and VLAN; for names, the DNS provider or a placed certificate | `sites[].features.domains` is available, and `curl https://<name>/healthz` answers |
+| Agent certificates | `agent_identity` in the site file | The steps in [Certificate sign-in](#certificate-sign-in) | A step-ca with a JWK provisioner for the agents | `control_plane.agent_certificates` is available, and `node_list` shows `certificate_expires` per node |
+| Control plane backup host | `backup_target` in the site file | `deploy-go.py --host`, then the forced command on the host (see [Install a site](#install-a-site)) | A host outside the cluster that takes SSH | `control_plane.backup_host` is available, and `pct exec 100 -- systemctl start carrel-backup.service` logs `backup_complete` |
+| Freeze | The release's `freeze.tar.gz` under `plugins` in the site file, and `/etc/carrel/plugins/freeze.env` on each node | `scripts/configure-freeze-plugin.py` on each node, then `deploy-go.py --host` (see [The freeze plugin](#the-freeze-plugin)) | A PVE storage for backups, shared on a cluster; a Proxmox Backup Server also verifies them | `sites[].features.machine_freeze` is available |
+| NetBox | `netbox` in `config.json`, with `"enabled": true` | Restart carrel | NetBox 4.5 or later with the cluster, the owner and the `vmid` custom field (see [NetBox sync](#netbox-sync)) | `control_plane.netbox` is available, and `machine_get` shows `netbox.last_synced` |
+| Telemetry | `telemetry_url`, and `telemetry_token_file` for a collector that needs a token, in `config.json` | Restart carrel | An OTLP/HTTP collector (see [Telemetry](#telemetry)) | `control_plane.telemetry` is available, and the collector receives `service.name=carrel` |
+| Lab SSH user CA | `ssh_user_ca` in `config.json` | Restart carrel; `machine_ca_backfill` for machines made before | A user CA that signs your members' keys (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.ssh_user_ca` is available, and a new machine's `machine_get` shows `ssh_user_ca` |
+| Portal keys | `portal_keys_url` and `portal_keys_token_file` in `config.json` | Restart carrel | A portal that serves members' SSH keys (see [Keys from the portal](#keys-from-the-portal)) | `control_plane.portal_keys` is available, and a machine made with no key trusts the member's portal key |
+| Alumni schedule | `keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` in `config.json` | Restart carrel | A confidential Keycloak client with the `view-users` role (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.alumni_schedule` is available, and the log has no `alumni_check_unknown` |
+| IPv6 | `ipv6` in the site file and `ipv6_prefix` in `config.json`, the same prefix | `deploy-go.py --host`, then restart carrel | A routed IPv6 prefix (/32 to /52) and a WireGuard peer that routes it | `sites[].features.ipv6` is available, and `machine_create` with `ipv6=true` works |
+| Client VPN | On from the install, with the public address | Nothing | UDP 31001 to 31254 open to the public address upstream | `vpn_client_add` returns a config, and a client completes a handshake |
+| Services | `service_hosts` in `config.json` | Restart carrel | A service host VM that runs `carrel-svcd` | `sites[].features.services` is available, and `service_deploy` reaches `deployed` |
 
 ## Templates and node configuration
 
@@ -318,8 +349,8 @@ With `--release` and `--config`, `install.sh` also does step 4 and installs the 
    3. Restart carrel. The next reconcile starts serving names, and grant maintenance
       publishes the address records again.
 
-   plane's own name either, so such a site is reached through another site's control plane or
-   on the infra network.
+   With no gateway nothing serves the control plane's own name either, so such a site is
+   reached through another site's control plane or on the infra network.
 5. Workstation, with binaries built on the sandbox:
 
 ```sh
