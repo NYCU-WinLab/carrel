@@ -29,13 +29,17 @@ and snapshots, come on when a node reports that plugin.
 A site can run inside your own network, with no public address. Leave out `public` here and
 `public_address` in `config.json`. Then:
 
-- Carrel answers on the first exit node's underlay address: HTTPS on 443, and the SSH jump host
-  (with `ssh_jump` in both files) on port 2222. Port 22 stays the node's own SSH.
-- Point carrel's name at that address in your own DNS. The certificate comes as in step 3 of the
+- Set `ssh_jump` in both files: machines get no public SSH port, so the jump host is the way in.
+  `carrel -check-config` refuses a config with neither.
+- Carrel answers on the first exit node's underlay address: HTTPS on 443, and the jump host on
+  port 2222. Port 22 stays the node's own SSH. Connect from another host on that network.
+- Point carrel's name (the host of `origin`) at that address in your own DNS. The certificate comes as in step 3 of the
   handbook: a DNS provider still gets one through DNS-01, or you place one.
 - The exit nodes send the tenants' traffic out of their own uplink (`uplink_interface`, else the
   interface of the default route), masqueraded to the node's address.
-- Machines cannot reach carrel's HTTPS: the underlay stays closed to tenants.
+- Machines cannot reach carrel's HTTPS or any host on the underlay network: it stays closed to
+  tenants.
+- A site with `public` cannot drop it in place: `install-network.py` refuses. Reinstall instead.
 - Ports, public addresses, domains for members and the client VPN are off: `catalog_get` says so,
   and its `turn_on` names the Public entry row of the handbook.
 

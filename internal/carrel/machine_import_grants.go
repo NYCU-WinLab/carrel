@@ -51,6 +51,9 @@ func (e *Execution) importGrants(a, t D) ([]importGrant, []D) {
 		out = append(out, importGrant{kind: "domain", fields: without(fields, "existing_record"), adopt: boolean(d["adopt"])})
 		shown = append(shown, D{"kind": "domain", "name": fields["name"], "domain_kind": fields["domain_kind"], "adopt": boolean(d["adopt"]), "existing_record": existing})
 	}
+	if len(ports) > 0 {
+		e.P.requireNamed("public_entry")
+	}
 	for _, p := range ports {
 		fields := portRequestKind.check(e, D{"public_port": p["public_port"], "proto": fallback(p, "proto", "tcp")}, t)
 		key := fmt.Sprintf("port %v %v", fields["public_port"], fields["proto"])

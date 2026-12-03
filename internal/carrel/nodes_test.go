@@ -297,10 +297,13 @@ func TestValidateNodesChecksTheSiteAddressAndOrigin(t *testing.T) {
 	if err := (Config{Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := (Config{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err != nil {
+	if err := (Config{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db", SSHJump: true}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if c := (Config{Nodes: nodes, Domain: defaultDomain, Database: "x.db"}).WithDefaults(); c.Origin != "https://carrel."+defaultDomain || c.Validate() != nil {
+	if err := (Config{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err == nil || !strings.Contains(err.Error(), "ssh_jump") {
+		t.Fatalf("no public address and no jump host: %v", err)
+	}
+	if c := (Config{Nodes: nodes, Domain: defaultDomain, Database: "x.db", SSHJump: true}).WithDefaults(); c.Origin != "https://carrel."+defaultDomain || c.Validate() != nil {
 		t.Fatalf("no origin: %q %v", c.Origin, c.Validate())
 	}
 	for _, c := range []Config{{Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {

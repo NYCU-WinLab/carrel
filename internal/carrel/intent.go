@@ -199,6 +199,15 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 			fail("invalid", "A deployment on a private site cannot publish a machine yet", D{"site": s.Name, "recovery": "revise_request"})
 		}
 	}
+	if len(dicts(a["publications"])) > 0 && s.Kind != siteKindPrivate {
+		// A publication is a public port: none without a public address
+		// (#1252). With no site named, the home site: a config lists 1 (#1036).
+		if siteName == "" {
+			e.P.requireNamed("public_entry")
+		} else {
+			e.P.requireAt("public_entry", s)
+		}
+	}
 	// The new machines are admitted against their site's limits.
 	before, after := e.Quota(t, siteName), e.Quota(t, siteName, delta)
 	if len(machines) > 0 {

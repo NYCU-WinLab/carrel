@@ -259,7 +259,7 @@ func sshHostHasName(lines *bufio.Scanner, alias string) bool {
 // siteChoices are the features a site lacks because its operator chose so,
 // not because something broke: a refusal for one is the member's to act on
 // and stays out of the alerts (failureLevel).
-var siteChoices = map[string]bool{"domains": true, "site_names": true}
+var siteChoices = map[string]bool{"domains": true, "site_names": true, "public_entry": true, "client_vpn": true}
 
 // requireFeature fails a tool whose feature the site lacks, naming the
 // sites that have it.

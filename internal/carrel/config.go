@@ -371,6 +371,11 @@ func (c Config) Validate() error {
 	if ip, err := netip.ParseAddr(c.PublicAddress); c.PublicAddress != "" && (err != nil || !ip.Is4()) {
 		return errors.New("public_address must be an IPv4 address")
 	}
+	// The guest firewall admits SSH from the tenant and the infra
+	// containers only: with no public port, the jump host is the way in.
+	if c.PublicAddress == "" && !c.SSHJump {
+		return errors.New("a site with no public_address needs ssh_jump: its machines have no public SSH port")
+	}
 	if c.OriginHost() == "" {
 		return errors.New("origin is required")
 	}

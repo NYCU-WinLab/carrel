@@ -969,9 +969,10 @@ def ports_nft(state, address, bindings=(), jump_port=22):
         # The platform SSH jump host (issue #98) in CT 102.
         to = "10.200.0.4" if jump_port == 22 else "10.200.0.4:22"
         rules.append(f"ip daddr {address} tcp dport {integer(jump_port, 1, 65535)} dnat to {to}")
-    if SITE.exists() and site().get("pairing_listener"):
+    if SITE.exists() and site().get("pairing_listener") and jump_port == 22:
         # A member's private site redeems its pairing token here (#1147); the
-        # listener rate limits by the client address, which DNAT keeps.
+        # listener rate limits by the client address, which DNAT keeps. Not
+        # on a private entry (#1252): with no site tunnel, a pairing goes nowhere.
         rules.append(f"ip daddr {address} tcp dport {PAIRING_PORT} dnat to 10.200.0.3:{PAIRING_PORT}")
     seen, entry_nets = set(), set()
     for g in state["ports"]:

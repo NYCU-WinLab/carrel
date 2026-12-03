@@ -474,10 +474,20 @@ func (e *Execution) raiseJumpGen(res any) {
 // address (#1252): the node's own address, whose port 22 is the node's SSH.
 const privateJumpPort = 2222
 
+// jumpHost is the name members reach the jump host at: on a site with no
+// public address, carrel's own name, which the operator's DNS points at the
+// private entry (#1252).
+func (p *Platform) jumpHost() string {
+	if p.home().PublicAddress == "" {
+		return p.Config.OriginHost()
+	}
+	return publicHost
+}
+
 // jumpAt is the jump host as ssh -J and ProxyJump take it, for user.
 func (p *Platform) jumpAt(user string) string {
 	if p.home().PublicAddress == "" {
-		return fmt.Sprintf("%s@%s:%d", user, publicHost, privateJumpPort)
+		return fmt.Sprintf("%s@%s:%d", user, p.jumpHost(), privateJumpPort)
 	}
 	return user + "@" + publicHost
 }

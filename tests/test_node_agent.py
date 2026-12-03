@@ -690,7 +690,9 @@ def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
     monkeypatch.setattr(module, "NODE", "n1")
     nodes = [{"name": "n1", "address": "10.9.0.1"}, {"name": "n2", "address": "10.9.0.2"}]
-    (tmp_path / "site.json").write_text(json.dumps({"ssh_jump": True, "exit_nodes": ["n1"], "nodes": nodes}))
+    (tmp_path / "site.json").write_text(
+        json.dumps({"ssh_jump": True, "pairing_listener": True, "exit_nodes": ["n1"], "nodes": nodes})
+    )
     assert module.public_ingress() is None
     assert module.private_entry() == "10.9.0.1"
     rules = module.ports_nft({"ports": []}, "10.9.0.1", jump_port=module.PRIVATE_JUMP_PORT)
@@ -698,12 +700,14 @@ def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
     assert "ip daddr 10.9.0.1 tcp dport { 80, 443 } dnat to 10.200.0.2" in prerouting
     assert "ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22" in prerouting
     assert "dport 22 " not in rules
+    assert str(module.PAIRING_PORT) not in rules
     assert "10.200.0.4" not in output.split("chain postrouting")[0]
     monkeypatch.setattr(module, "NODE", "n2")
     assert module.private_entry() is None
     monkeypatch.setattr(module, "NODE", "n1")
-    (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["n1"], "nodes": nodes,
-                                                    "public": {"address": "203.0.113.5/24"}}))
+    (tmp_path / "site.json").write_text(
+        json.dumps({"exit_nodes": ["n1"], "nodes": nodes, "public": {"address": "203.0.113.5/24"}})
+    )
     assert module.private_entry() is None
     assert module.public_ingress() == "203.0.113.5"
     (tmp_path / "site.json").write_text(json.dumps({"private": True, "nodes": nodes}))

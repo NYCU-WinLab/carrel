@@ -107,6 +107,8 @@ func (e *Execution) PublicIPRequest(a, w, t D) D { return e.FileRequest(publicIP
 // approvePublicIP decides a public address request: an approval takes the
 // first free address of the pool for the tenant.
 func (e *Execution) approvePublicIP(tool string, a, w, r, t D) D {
+	// No address to hand out on a site without one (#1252).
+	e.P.requireNamed("public_entry")
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	var b publicIP
 	if tool == "request_approve" {

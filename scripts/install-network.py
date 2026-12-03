@@ -121,17 +121,24 @@ table ip carrel_snat {{
 """
 
 
-def entry_snat_nft(uplink):
+def entry_snat_nft(uplink, networks):
     """A lab site with no public address (#1252): each exit node sends the
     tenants out of its own uplink, masqueraded to the node's address. The
     infra containers already leave that way (bootstrap-platform's infra
     table). Nothing comes in this way: node-agent's private entry admits only
-    HTTPS and the jump host."""
+    HTTPS and the jump host. networks are the uplink's own prefixes: the
+    hosts there are the operator's, and a tenant masqueraded to the node's
+    address must not reach them, whatever range they use."""
     if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink):
         raise SystemExit(f"invalid uplink interface {uplink!r}")
+    nets = ", ".join(str(ipaddress.IPv4Network(n)) for n in networks)
+    drop = f'\n  iifname "xvrf_tenants" oifname "{uplink}" ip daddr {{ {nets} }} counter drop' if nets else ""
     return f"""add table ip carrel_snat
 flush table ip carrel_snat
 table ip carrel_snat {{
+ chain forward {{
+  type filter hook forward priority -30; policy accept;{drop}
+ }}
  chain postrouting {{
   type nat hook postrouting priority srcnat; policy accept;
   iifname "xvrf_tenants" oifname "{uplink}" counter masquerade
@@ -421,6 +428,7 @@ def site_layout(node, site):
             # Each exit node of a site without public sends egress out of
             # its own uplink (#1252), as a private site's nodes do.
             "entry_snat": not private and cidr is None and node in exits,
+            "no_public": not private and cidr is None,
             "protected": protected, "entries": entries,
             # The first exit node holds the public address and terminates ingress.
             "public": {"interface": f'{site["underlay_interface"]}.{int(site["public"]["vlan"])}',
@@ -461,6 +469,10 @@ def main():
     node = socket.gethostname().split(".")[0]
     site = json.loads(args.site.read_text())
     layout = site_layout(node, site)
+    if layout["no_public"] and Path("/etc/network/interfaces.d/carrel-public").exists():
+        # Its VLAN, routing rules and bound addresses would outlive it, and
+        # tenant egress would keep leaving through them (#1252).
+        raise SystemExit("this node held the site's public address: a site cannot drop public in place; reinstall the node")
     address = layout["address"]
     # Checked before anything changes: a file every node needs that only one
     # node holds fails each machine placed elsewhere (#569 M10).
@@ -543,7 +555,13 @@ def main():
     if layout["private"] or layout["entry_snat"]:
         # The uplink is the site file's, else the interface of the default route.
         uplink = layout["uplink"] or json.loads(run("ip", "-j", "route", "show", "default"))[0]["dev"]
-        snat = private_snat_nft(uplink) if layout["private"] else entry_snat_nft(uplink)
+        if layout["private"]:
+            snat = private_snat_nft(uplink)
+        else:
+            addresses = json.loads(run("ip", "-j", "-4", "address", "show", "dev", uplink))
+            networks = [str(ipaddress.IPv4Interface(f'{a["local"]}/{a["prefixlen"]}').network)
+                        for i in addresses for a in i.get("addr_info", [])]
+            snat = entry_snat_nft(uplink, networks)
         Path("/etc/carrel/snat.nft").write_text(snat)
         run("nft", "-c", "-f", "/etc/carrel/snat.nft")
         run("nft", "-f", "/etc/carrel/snat.nft")
@@ -561,6 +579,7 @@ WantedBy=multi-user.target
 """)
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "carrel-snat")
+    if layout["private"]:
         Path(RESOLVER_CONF).write_text(private_resolver_conf())
         Path(PRIVATE_HOSTS).touch()
         run("dnsmasq", "--test", f"--conf-file={RESOLVER_CONF}")

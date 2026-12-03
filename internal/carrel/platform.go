@@ -579,15 +579,11 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 		validateKeys(keys)
 	}
 	// A lab site with no public address gives no machine a public port
-	// (#1252): SSH goes through the jump host, or to the private address.
+	// (#1252): SSH goes through the jump host, which Validate requires.
 	// Where the site is not yet decided, placement checks it later and
 	// AllocateMachine opens no port there either.
-	noPublic := false
-	_ = attempt(func() {
-		at := e.siteFor(t, a)
-		noPublic = at.Kind != siteKindPrivate && at.PublicAddress == ""
-	})
-	if a["public_ssh"] == false && !e.jumpEnabled() && !noPublic && !(tenantImage && e.tenantImageServesPorts(t, a)) {
+	noPublic := e.noPublicAddress(t, a)
+	if a["public_ssh"] == false && !e.jumpEnabled() && !(tenantImage && e.tenantImageServesPorts(t, a)) {
 		fail("invalid", "This site has no SSH jump host; every machine needs a public SSH port", D{"recovery": "revise_request"})
 	}
 	if kind == "ct" && (boolean(a["nested_virt"]) || len(arr(a["packages"])) > 0 || len(arr(a["runcmd"])) > 0 || len(arr(a["health_checks"])) > 0) {
@@ -742,7 +738,7 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 			for _, p := range ports {
 				forwards += fmt.Sprintf(" -L %d:%s:%d", p, str(m["ip"]), p)
 			}
-			safe["tunnel"] = "ssh -N" + forwards + e.P.jumpPortFlag() + " jump@" + publicHost
+			safe["tunnel"] = "ssh -N" + forwards + e.P.jumpPortFlag() + " jump@" + e.P.jumpHost()
 		}
 		return safe
 	}
@@ -780,10 +776,6 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 		if str(m["ssh_user_ca"]) != "" && len(servicePortsOf(m)) == 0 {
 			safe["ssh_jump_certificate"] = fmt.Sprintf("ssh -J %s %s@%s", e.P.jumpAt("ca"), user, str(m["ip"]))
 		}
-	} else if ssh == nil && m["public_ssh"] == false && e.P.siteOfNode(str(m["node"])).PublicAddress == "" {
-		// No public address and no jump host (#1252): a member on the
-		// site's network reaches the machine's private address.
-		safe["ssh"] = fmt.Sprintf("ssh %s@%s", user, str(m["ip"]))
 	}
 	return safe
 }
@@ -798,4 +790,16 @@ func importOwnerChecks() []D {
 		{"id": "old_addresses", "check": "Rebind applications that still listen on or connect to the old addresses"},
 		{"id": "resolvers", "check": "Set the resolvers by hand if cloud-init does not rewrite them (Alpine)"},
 	}
+}
+
+// noPublicAddress reports a lab site with no public address (#1252) for the
+// machine a would create. Where the site is not yet decided, placement checks
+// it later and AllocateMachine opens no port there either.
+func (e *Execution) noPublicAddress(t, a D) bool {
+	noPublic := false
+	_ = attempt(func() {
+		at := e.siteFor(t, a)
+		noPublic = at.Kind != siteKindPrivate && at.PublicAddress == ""
+	})
+	return noPublic
 }
