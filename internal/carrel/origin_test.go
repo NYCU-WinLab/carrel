@@ -247,6 +247,56 @@ func TestACurrentOriginIsNotOrderedAgain(t *testing.T) {
 	}
 }
 
+// A new origin pair starts the next maintenance pass at once, which sends
+// it to the gateway; one that is current does not (#1253).
+func TestANewOriginPairKicksMaintenance(t *testing.T) {
+	p, _, _ := originFixture(t)
+	kicked := func() bool {
+		select {
+		case <-p.maintainKick:
+			return true
+		default:
+			return false
+		}
+	}
+	e := p.execution(context.Background())
+	kicked()
+	e.EnsureOriginCertificate()
+	if kicked() {
+		t.Fatal("a current pair started a pass")
+	}
+	must(os.Remove(filepath.Join(p.Config.CertificateDir, "live", originLineage)))
+	if e.EnsureOriginCertificate()["state"] != "ready" || !kicked() {
+		t.Fatal("a new pair did not start the next pass")
+	}
+}
+
+// A pair the gateway takes for the first time starts the pass that writes
+// the origin's record; the same pair sent again does not (#1253).
+func TestTheGatewayTakingTheOriginPairKicksMaintenance(t *testing.T) {
+	p, b, _ := originFixture(t)
+	b.call = func(r D, target string) (any, error) { return D{}, nil }
+	kicked := func() bool {
+		select {
+		case <-p.maintainKick:
+			return true
+		default:
+			return false
+		}
+	}
+	e := p.execution(context.Background())
+	e.Reconcile()
+	settleGateway(t, p)
+	if !kicked() {
+		t.Fatal("the first origin pair the gateway took started no pass")
+	}
+	e.Reconcile()
+	settleGateway(t, p)
+	if kicked() {
+		t.Fatal("the same pair sent again started a pass")
+	}
+}
+
 func TestChallengeWaitsUntilTheResolverServesIt(t *testing.T) {
 	p, _, _ := originFixture(t)
 	answers := [][]string{nil, {"old"}, {"old", "value"}}

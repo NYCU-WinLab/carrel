@@ -94,6 +94,9 @@ Running it again is always safe: it repairs what is missing and leaves a healthy
 
 ### 5. Reach it
 
+With a DNS provider, carrel gets its certificate and writes its address record within about a
+minute of the install. Until then the check cannot connect.
+
 Check:
 
 ```sh

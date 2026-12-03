@@ -67,6 +67,10 @@ func (e *Execution) EnsureOriginCertificate() D {
 		}
 	}
 	e.issueCertificate(originLineage, host)
+	// Only a maintenance pass sends the new pair to the gateway, and the
+	// next one would come 5 minutes later: on a new install the origin
+	// answered nothing until then (#1253).
+	e.P.kickMaintenance()
 	return D{"state": "ready"}
 }
 
