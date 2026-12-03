@@ -503,7 +503,9 @@ func (c Config) Validate() error {
 		}
 		// Sign-in and the alumni check must agree: a group that lets its
 		// members sign in cannot also end their membership.
-		if g := or(c.AlumniGroup, defaultAlumniGroup); matchesAny(c.OIDC.AdminGroups, g) || matchesAny(c.OIDC.MemberGroups, g) {
+		// Only a configured group is checked: configs from before
+		// alumni_group keep working with the default.
+		if g := c.AlumniGroup; g != "" && (matchesAny(c.OIDC.AdminGroups, g) || matchesAny(c.OIDC.MemberGroups, g)) {
 			return fmt.Errorf("alumni_group %q matches an oidc admin or member group pattern: sign-in would accept the group that the alumni check suspends", g)
 		}
 		if strings.ContainsAny(c.KeycloakRealm, "/?#\\%") || c.KeycloakRealm == "." || c.KeycloakRealm == ".." || url.PathEscape(c.KeycloakRealm) != c.KeycloakRealm {

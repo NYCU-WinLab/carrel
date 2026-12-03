@@ -265,6 +265,18 @@ func TestAlumniStateFollowsSignIn(t *testing.T) {
 	if err := overlap.Validate(); err == nil || !strings.Contains(err.Error(), "alumni_group") {
 		t.Errorf("member pattern over the alumni group: %v", err)
 	}
+	// The default alumni group is not checked, so older configs still load.
+	implicit := overlap
+	implicit.AlumniGroup = ""
+	implicit.OIDC.MemberGroups = []string{"lab-member/*"}
+	if err := implicit.Validate(); err != nil && strings.Contains(err.Error(), "alumni_group") {
+		t.Errorf("default alumni group under a member pattern: %v", err)
+	}
+	// A pattern that lets an alumni subgroup sign in keeps its members.
+	p.Config.OIDC.MemberGroups = []string{"staff/former/*"}
+	if r, left := e.alumniState(KeycloakMember{State: MemberEnabled, Groups: []string{"/staff/former", "/staff/former/2025"}}); left {
+		t.Errorf("authorized alumni subgroup: %q", r)
+	}
 	overlap.OIDC.MemberGroups = []string{"staff/ops"}
 	if err := overlap.Validate(); err != nil && strings.Contains(err.Error(), "alumni_group") {
 		t.Errorf("member pattern beside the alumni group: %v", err)
