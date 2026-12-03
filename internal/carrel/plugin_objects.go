@@ -501,7 +501,7 @@ func (e *Execution) settlePluginObject(succeeded bool) (refusal string) {
 		return ""
 	}
 	if node := str(plug["node"]); row.Site != "" {
-		if opSite := e.P.siteOf(node).Name; opSite != row.Site {
+		if opSite := e.P.siteOfNode(node).Name; opSite != row.Site {
 			return fmt.Sprintf("Plugin object %s belongs to site %s, but the operation ran on node %s of site %s", id, row.Site, node, opSite)
 		}
 	}
