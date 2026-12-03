@@ -200,9 +200,24 @@ func NewPlatform(s *Store, b Backend, c Config) *Platform {
 	publicHost = or(c.PublicHost, "carrel."+specialZone)
 	p.Operations = NewOperations(p)
 	p.Hub = NewAgentHub()
+	// The origin's address record waits for the gateway to hold its pair,
+	// so a pair the gateway takes for the first time starts the next
+	// maintenance pass, which writes the record (#1253).
+	var sentOrigin any
+	var sentOriginMu sync.Mutex
 	p.gateway = newGatewaySender(func(g gatewaySync) error {
 		if problem := attempt(func() { p.execution(p.ctx).sendGatewaySync(g) }); problem != nil {
 			return errors.New(describe(problem))
+		}
+		sentOriginMu.Lock()
+		origin := g.held["_origin"]
+		first := origin != nil && origin != sentOrigin
+		if first {
+			sentOrigin = origin
+		}
+		sentOriginMu.Unlock()
+		if first {
+			p.kickMaintenance()
 		}
 		return nil
 	}, &p.delivered)
