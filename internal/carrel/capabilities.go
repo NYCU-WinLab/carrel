@@ -1,6 +1,11 @@
 package carrel
 
-import "fmt"
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+)
 
 // A feature is a group of tools a site may lack (PLAN 8.5). check names why
 // this site lacks it, or returns "" when it has it. Every site has the core.
@@ -12,6 +17,9 @@ type feature struct {
 	// the tool's handler checks that site (requireAt), and the gate before
 	// it only needs some site to have the feature.
 	onMachine bool
+	// row is the row of "Turn a feature on" in docs/operator-handbook.md
+	// that switches the feature on, or "" for one no setting switches.
+	row string
 }
 
 // features are decided from the configuration and the plugins the nodes
@@ -19,23 +27,23 @@ type feature struct {
 var features = []feature{
 	// Guest storage is a ZFS pool or an LVM thin pool (node-agent.py), and
 	// both take snapshots, so every site has it.
-	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform, site) string { return "" }, true},
+	{"snapshot", []string{"snapshot_create", "snapshot_list", "snapshot_delete", "snapshot_rollback"}, func(*Platform, site) string { return "" }, true, ""},
 	// Freezing runs in the freeze plugin (#720): its Probe says why a node
 	// cannot, such as no backup storage or a token that lacks a privilege.
-	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform, s site) string { return p.freezeProblem(s) }, true},
+	{"machine_freeze", []string{"machine_freeze", "machine_thaw"}, func(p *Platform, s site) string { return p.freezeProblem(s) }, true, "Freeze"},
 	// node_undrain stays open: it undoes a drain made when there were more nodes.
 	{"machine_migrate", []string{"machine_migrate", "node_drain"}, func(p *Platform, s site) string {
 		if len(s.Nodes) < 2 {
 			return "The site has one node, so there is nowhere to move a machine"
 		}
 		return ""
-	}, true},
+	}, true, ""},
 	{"image_import", []string{"image_import", "iso_import"}, func(p *Platform, s site) string {
 		if !s.Fetch {
 			return "The site has no image fetcher (fetch)"
 		}
 		return ""
-	}, false},
+	}, false, ""},
 	// Every published name is served by the HTTPS gateway, a name in an
 	// added zone too. Listing and removing stay open.
 	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform, s site) string {
@@ -43,7 +51,7 @@ var features = []feature{
 			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
 		}
 		return ""
-	}, false},
+	}, false, "Public entry"},
 	// No tool is closed by this one: a name in a zone an admin added
 	// (zone_add) needs no site zone, and a name that does fails where it
 	// is refused where it is planned (requireSiteNames).
@@ -52,13 +60,28 @@ var features = []feature{
 			return noDNSProvider
 		}
 		return ""
-	}, false},
+	}, false, "DNS provider and ACME"},
 	{"services", []string{"service_deploy"}, func(p *Platform, s site) string {
 		if len(s.ServiceHosts) == 0 {
 			return "The site has no service host (service_hosts)"
 		}
 		return ""
-	}, false},
+	}, false, "Services"},
+	// machine_create ipv6=true refuses on its own; this says so up front.
+	{"ipv6", []string{}, func(p *Platform, s site) string {
+		if s.IPv6Prefix == "" {
+			return "The site has no routed IPv6 prefix (ipv6_prefix)"
+		}
+		return ""
+	}, false, "IPv6"},
+	// Every site with a public address serves client VPNs: there is no
+	// setting, only the UDP ports an upstream firewall may drop.
+	{"client_vpn", []string{}, func(p *Platform, s site) string {
+		if s.PublicAddress == "" {
+			return "The site has no public address (public_address)"
+		}
+		return ""
+	}, false, "Client VPN"},
 }
 
 // reason is why site s lacks f, or "". A private site has none of these
@@ -74,6 +97,12 @@ func (f feature) reason(p *Platform, s site) string {
 // noDNSProvider is why a site cannot publish names under its own domain.
 const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare_token), so it cannot publish a name under its own domain"
 
+// turnOn names the handbook row that switches a feature on, for an
+// operator who reads catalog_get after the minimal install (#1254).
+func turnOn(row string) string {
+	return "Operator handbook, Turn a feature on: " + row
+}
+
 // sites is what catalog_get shows: each site and, for every feature, whether
 // it has it and why not.
 func (p *Platform) sites() []D {
@@ -82,7 +111,11 @@ func (p *Platform) sites() []D {
 		out := D{}
 		for _, f := range features {
 			if reason := f.reason(p, s); reason != "" {
-				out[f.name] = D{"available": false, "reason": reason, "tools": f.tools}
+				off := D{"available": false, "reason": reason, "tools": f.tools}
+				if f.row != "" && s.Kind != siteKindPrivate {
+					off["turn_on"] = turnOn(f.row)
+				}
+				out[f.name] = off
 			} else {
 				out[f.name] = D{"available": true, "tools": f.tools}
 			}
@@ -90,6 +123,122 @@ func (p *Platform) sites() []D {
 		list = append(list, D{"name": s.Name, "features": out, "plugins": p.pluginCatalog(s)})
 	}
 	return list
+}
+
+// A module is an optional part of the control plane itself, not of a site
+// (core boundary, 2026-11-29): one answer whatever the site.
+type module struct {
+	name  string
+	check func(p *Platform) string
+	row   string
+}
+
+var modules = []module{
+	{"agent_certificates", func(p *Platform) string {
+		if p.Config.AgentClientCAFile == "" {
+			return "Node agents sign in with a token, not a step-ca certificate (agent_identity in the site file)"
+		}
+		return ""
+	}, "Agent certificates"},
+	{"backup_host", func(p *Platform) string { return p.backupHostProblem() }, "Control plane backup host"},
+	{"netbox", func(p *Platform) string {
+		switch _, on, err := p.netboxConfig(); {
+		case err != nil:
+			return "NetBox sync is misconfigured: " + err.Error()
+		case !on:
+			return "NetBox sync is off (netbox.enabled), so no public IP pool either"
+		}
+		return ""
+	}, "NetBox"},
+	{"telemetry", func(p *Platform) string {
+		if p.Config.TelemetryURL == "" {
+			return "No telemetry collector (telemetry_url)"
+		}
+		return ""
+	}, "Telemetry"},
+	{"ssh_user_ca", func(p *Platform) string {
+		if p.Config.SSHUserCA == "" {
+			return "New machines trust no lab SSH user CA (ssh_user_ca)"
+		}
+		return ""
+	}, "Lab SSH user CA"},
+	{"portal_keys", func(p *Platform) string {
+		if p.Config.PortalKeysURL == "" {
+			return "Creation does not fetch members' keys from a portal (portal_keys_url)"
+		}
+		return ""
+	}, "Portal keys"},
+	{"alumni_schedule", func(p *Platform) string {
+		if p.Config.KeycloakURL == "" {
+			return "Departed members' tenants are not suspended on a schedule (keycloak_url and its 3 keys)"
+		}
+		return ""
+	}, "Alumni schedule"},
+}
+
+// controlPlane is what catalog_get shows for the modules. Each check reads
+// the configuration or a file as it is now: a deploy that changes the site
+// file need not restart carrel.
+func (p *Platform) controlPlane() D {
+	out := D{}
+	for _, m := range modules {
+		if reason := m.check(p); reason != "" {
+			out[m.name] = D{"available": false, "reason": reason, "turn_on": turnOn(m.row)}
+		} else {
+			out[m.name] = D{"available": true}
+		}
+	}
+	return out
+}
+
+// backupHostProblem is why the nightly backup has nowhere to go: no
+// HostName for the alias carrel-backup in the control plane's ssh_config,
+// which configure-nodes.py writes from the site file's backup_target or an
+// operator writes by hand.
+func (p *Platform) backupHostProblem() string {
+	const none = "The control plane has no backup host (backup_target in the site file)"
+	b := p.Backend
+	if r, ok := b.(*RoutedBackend); ok {
+		b = r.SSH
+	}
+	ssh, ok := b.(*SSHBackend)
+	if !ok || ssh.Config == "" {
+		return none
+	}
+	f, err := os.Open(ssh.Config)
+	if err != nil {
+		return none
+	}
+	defer f.Close()
+	if sshHostHasName(bufio.NewScanner(f), "carrel-backup") {
+		return ""
+	}
+	return none
+}
+
+// sshHostHasName reports whether a Host section naming alias sets HostName.
+func sshHostHasName(lines *bufio.Scanner, alias string) bool {
+	in := false
+	for lines.Scan() {
+		fields := strings.Fields(strings.ReplaceAll(lines.Text(), "=", " "))
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		switch strings.ToLower(fields[0]) {
+		case "host":
+			in = false
+			for _, pattern := range fields[1:] {
+				in = in || pattern == alias
+			}
+		case "match":
+			in = false
+		case "hostname":
+			if in && len(fields) > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // siteChoices are the features a site lacks because its operator chose so,
