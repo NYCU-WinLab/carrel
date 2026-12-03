@@ -67,6 +67,11 @@ done
 [[ -n $site && -f $site ]] || die "--site <sites/<site>/cluster.json> is required"
 [[ $(id -u) == 0 || ${CARREL_DRY_RUN:-} == 1 ]] || die "run as root"
 command -v pveversion >/dev/null || die "this is not a Proxmox host"
+# One install at a time: two runs would share the image cache and the guests.
+if [[ ${CARREL_DRY_RUN:-} != 1 ]]; then
+	exec 9>/run/lock/carrel-install.lock
+	flock -n 9 || die "another install.sh is running on this host"
+fi
 
 node=$(hostname -s)
 # One python3 call reads what the shell needs from the site file, and checks
@@ -250,7 +255,7 @@ if [[ -n $private ]]; then
 fi
 if [[ -n $release && -z $prepared ]] && at_least v0.30.0 "$release"; then
 	# From v0.30.0 the release carries the prepared minimal image (#1253):
-	# fetch it once, check it against the release's SHA256SUMS, unpack it.
+	# fetch it once, check it against its checksum file, unpack it.
 	prepared=/var/lib/carrel/prepared/$release
 	base=https://github.com/NYCU-WinLab/carrel/releases/download/$release
 	# A kept image that no longer matches its manifest is fetched again,
@@ -267,12 +272,11 @@ PY
 	fi
 	if [[ ! -f $prepared/debian-13-minimal.qcow2 ]]; then
 		run install -d -m 700 "$prepared"
-		run curl -fsSLo "$prepared/SHA256SUMS" "$base/SHA256SUMS"
-		for file in debian-13-minimal.json debian-13-minimal.qcow2.zst; do
+		for file in debian-13-minimal.SHA256SUMS debian-13-minimal.json debian-13-minimal.qcow2.zst; do
 			run curl -fsSLo "$prepared/$file" "$base/$file"
 		done
-		# Both files must be listed: a missing line must not pass the check.
-		run sh -c "cd '$prepared' && grep ' debian-13-minimal\\.' SHA256SUMS > image.sums && test \$(wc -l < image.sums) = 2 && sha256sum -c --strict --quiet image.sums"
+		# Exactly one line for each file: a missing or doubled line must not pass.
+		run sh -c "cd '$prepared' && test \$(wc -l < debian-13-minimal.SHA256SUMS) = 2 && grep -qxE '[0-9a-f]{64}  debian-13-minimal\\.json' debian-13-minimal.SHA256SUMS && grep -qxE '[0-9a-f]{64}  debian-13-minimal\\.qcow2\\.zst' debian-13-minimal.SHA256SUMS && sha256sum -c --strict --quiet debian-13-minimal.SHA256SUMS"
 		# Unpacked beside, then renamed: a cut unpack is fetched again.
 		run sh -c "zstd -q -d -f '$prepared/debian-13-minimal.qcow2.zst' -o '$prepared/debian-13-minimal.qcow2.part' && mv '$prepared/debian-13-minimal.qcow2.part' '$prepared/debian-13-minimal.qcow2' && rm '$prepared/debian-13-minimal.qcow2.zst'"
 	fi

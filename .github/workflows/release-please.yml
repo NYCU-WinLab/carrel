@@ -98,10 +98,11 @@ jobs:
           gh release upload "$TAG" "$name.tar.gz" SHA256SUMS --clobber
 
   # The default image, prepared from the release commit, so a new site's
-  # install.sh --release needs no image build of its own (#1253). It runs after
-  # build because both write SHA256SUMS: this job adds its lines to that file.
+  # install.sh --release needs no image build of its own (#1253). Its checksums
+  # are a file of its own: the archive's SHA256SUMS stays the build job's.
   build-image:
-    needs: [release-please, build]
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -119,7 +120,7 @@ jobs:
           sudo apt-get install -y -q libguestfs-tools qemu-utils zstd
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm || true
+          sudo udevadm trigger --settle --name-match=kvm
           test -w /dev/kvm
           mkdir -p "$RUNNER_TEMP/kernel"
           sudo cp "/boot/vmlinuz-$(uname -r)" "$RUNNER_TEMP/kernel/vmlinuz"
@@ -146,12 +147,8 @@ jobs:
           # build-templates.py checks the qcow2 against the manifest.
           zstd -q -T0 -10 "$out/debian-13-minimal.qcow2" -o debian-13-minimal.qcow2.zst
           cp "$out/debian-13-minimal.json" .
-          # A rerun replaces its own lines and keeps the archive's.
-          gh release download "$TAG" --pattern SHA256SUMS
-          grep -v ' debian-13-minimal\.' SHA256SUMS > sums || true
-          sha256sum debian-13-minimal.qcow2.zst debian-13-minimal.json >> sums
-          mv sums SHA256SUMS
-          gh release upload "$TAG" debian-13-minimal.qcow2.zst debian-13-minimal.json SHA256SUMS --clobber
+          sha256sum debian-13-minimal.json debian-13-minimal.qcow2.zst > debian-13-minimal.SHA256SUMS
+          gh release upload "$TAG" debian-13-minimal.qcow2.zst debian-13-minimal.json debian-13-minimal.SHA256SUMS --clobber
 
   # The snapshot plugin has its own release (snapshot-v<version>). Its
   # artifact is what a site file lists: a .tar.gz with the executable

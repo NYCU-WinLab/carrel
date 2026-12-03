@@ -315,7 +315,7 @@ def test_a_release_from_v0_30_0_fetches_and_checks_its_image(tmp_path):
     assert r.returncode == 0, r.stderr
     base = "https://github.com/NYCU-WinLab/carrel/releases/download/v0.30.0"
     out = r.stdout
-    for file in ("SHA256SUMS", "debian-13-minimal.json", "debian-13-minimal.qcow2.zst"):
+    for file in ("debian-13-minimal.SHA256SUMS", "debian-13-minimal.json", "debian-13-minimal.qcow2.zst"):
         assert f"{base}/{file}" in out
     check = out.index("sha256sum -c --strict")
     assert out.index(f"{base}/debian-13-minimal.qcow2.zst") < check < out.index("zstd -q -d")

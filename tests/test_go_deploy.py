@@ -1184,9 +1184,13 @@ def deploy_local(
     built="0.11.0",
     can_check=True,
     raced=False,
+    active=None,
 ):
     """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
     deploy = load("deploy-go.py")
+    monkeypatch.setattr(deploy, "ACTIVE_TEMPLATES", tmp_path / "active-templates.json")
+    if active is not None:
+        deploy.ACTIVE_TEMPLATES.write_text(json.dumps(active))
     calls, downloads = [], []
 
     def run(args, **kw):
@@ -1297,9 +1301,12 @@ def test_a_healthy_release_whose_last_deploy_failed_is_installed_again(tmp_path,
     assert remove < install < record
 
 
+MINIMAL = {"debian-13-minimal": {"vmid": 9013, "prepared": True, "sha256": "ccc"}}
+
+
 def test_new_templates_are_installed_on_a_healthy_release(tmp_path, monkeypatch):
     templates = tmp_path / "templates.json"
-    templates.write_text("{}")
+    templates.write_text(json.dumps(MINIMAL))
     _, downloads = deploy_local(
         tmp_path,
         monkeypatch,
@@ -1307,8 +1314,25 @@ def test_new_templates_are_installed_on_a_healthy_release(tmp_path, monkeypatch)
         str(templates),
         serving={"version": "0.11.0", "release": True},
         installed="0.11.0",
+        active={"debian-13-minimal": {**MINIMAL["debian-13-minimal"], "vmid": 9010}},
     )
     assert downloads
+
+
+def test_templates_the_node_already_uses_leave_a_healthy_release_alone(tmp_path, monkeypatch):
+    # install.sh passes the release image's templates.json on every rerun (#1276 review).
+    templates = tmp_path / "templates.json"
+    templates.write_text(json.dumps(MINIMAL))
+    calls, downloads = deploy_local(
+        tmp_path,
+        monkeypatch,
+        "--templates",
+        str(templates),
+        serving={"version": "0.11.0", "release": True},
+        installed="0.11.0",
+        active={**MINIMAL, "debian-13": {"vmid": 9000}},
+    )
+    assert downloads == [] and not [c for c in calls if c[:2] == ["sh", "-c"]]
 
 
 def test_a_failing_pct_never_writes_the_config(tmp_path, monkeypatch):
