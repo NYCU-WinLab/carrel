@@ -4,6 +4,10 @@ checkout and sandbox-built binaries.
 
 Copies the release to a stage directory on the first exit node and runs
 install-control.py there; nothing is built on the workstation or the node.
+
+With --local it runs on the first exit node itself, as install.sh does for a
+first install (#1253): no SSH, no gh, and with --config it writes CT 100's
+config.json when there is none. A release that already serves is left alone.
 With --release the binaries and scripts come from the GitHub release archive,
 checked against its SHA256SUMS; without it the deploy is a development build.
 """
@@ -13,6 +17,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -30,22 +35,37 @@ SCRIPTS = ("install-control.py", "node-agent.py", "configure-reader.py", "config
            "guest-report.py", "gateway-sync.py", "jump-sync.py", "jump-cert.py")
 # The firewall check and the two installers it renders from; a release from before #1199 has none.
 FIREWALL_CHECK = ("firewall-drift.py", "install-network.py", "bootstrap-platform.py")
+# With --local: CT 100, its configuration and carrel's health endpoint there.
+CT = "100"
+CONFIG = "/etc/carrel/config.json"
+HEALTH = "http://10.200.0.3:8080/healthz"
 
 
 def run(args, check=True, **kwargs):
     return subprocess.run(args, check=check, text=True, **kwargs)
 
 
-def fetch_release(tag):
+def download(url, path):
+    """Fetch url to path over HTTPS; a Proxmox host has no gh (#1253)."""
+    with urllib.request.urlopen(url, timeout=300) as response, path.open("wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def fetch_release(tag, local=False):
     """Download a release archive, check it against SHA256SUMS and unpack it.
 
-    Returns the directory holding dist/, scripts/ and REVISION."""
+    Returns the directory holding dist/, scripts/ and REVISION. The archive is
+    trusted as far as the release's SHA256SUMS, fetched over HTTPS from GitHub."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise SystemExit("A release is a tag such as v0.11.0")
     work = Path(tempfile.mkdtemp(prefix="carrel-" + tag + "-"))
     name = f"carrel-{tag}-linux-amd64"
     archive = work / (name + ".tar.gz")
-    run(["gh", "release", "download", tag, "-R", REPO, "-p", archive.name, "-p", "SHA256SUMS", "-D", str(work)])
+    if local:
+        for file in (archive.name, "SHA256SUMS"):
+            download(f"https://github.com/{REPO}/releases/download/{tag}/{file}", work / file)
+    else:
+        run(["gh", "release", "download", tag, "-R", REPO, "-p", archive.name, "-p", "SHA256SUMS", "-D", str(work)])
     sums = dict(reversed(line.split()) for line in (work / "SHA256SUMS").read_text().splitlines() if line.strip())
     if sums.get(archive.name) != hashlib.sha256(archive.read_bytes()).hexdigest():
         raise SystemExit("The release archive does not match SHA256SUMS")
@@ -61,7 +81,55 @@ def fetch_release(tag):
     return work / name
 
 
-def fetch_plugins(host, scripts, into):
+class Node:
+    """The first exit node: over SSH from a workstation, or this host with --local."""
+
+    def __init__(self, host):
+        self.host = host
+
+    def shell(self, command, **kwargs):
+        return run(["ssh", self.host, command] if self.host else ["sh", "-c", command], **kwargs)
+
+    def copy(self, sources, stage):
+        if self.host:
+            run(["scp", *map(str, sources), self.host + ":" + stage + "/"])
+        else:
+            run(["cp", *map(str, sources), stage + "/"])
+
+
+def serving(version):
+    """The health report of CT 100's carrel when it is this release, else None."""
+    code = ("import json,urllib.parse;print(urllib.parse.urlsplit("
+            "json.load(open('/etc/carrel/config.json'))['origin']).hostname)")
+    found = run(["pct", "exec", CT, "--", "python3", "-c", code], check=False, capture_output=True)
+    if found.returncode:
+        return None
+    request = urllib.request.Request(HEALTH, headers={"Host": found.stdout.strip()})
+    try:
+        health = json.load(urllib.request.urlopen(request, timeout=5))
+    except (OSError, ValueError):
+        return None
+    return health if health.get("version") == version and health.get("release") is True else None
+
+
+def place_config(config, artifacts):
+    """Write CT 100's config.json from config when it has none; never replace one.
+
+    The release's own binary checks the file first, so a key it requires and the
+    file lacks stops here, before anything is installed."""
+    if run(["pct", "exec", CT, "--", "test", "-e", CONFIG], check=False).returncode == 0:
+        print(f"CT {CT} already has {CONFIG}; {config} was not written")
+        return
+    checked = run([str(artifacts / "carrel"), "-check-config", "-config", str(config)], check=False,
+                  capture_output=True)
+    if checked.returncode:
+        raise SystemExit(f"{config} is refused by this release, so nothing was installed: "
+                         + ((checked.stderr or "") + (checked.stdout or "")).strip()[-600:])
+    run(["pct", "exec", CT, "--", "install", "-d", "-m", "755", "/etc/carrel"])
+    run(["pct", "push", CT, str(config), CONFIG, "--perms", "0640"])
+
+
+def fetch_plugins(node, scripts, into):
     """Download the plugins the site file lists, each checked against its sha256.
 
     The site file is read from the node; the release's own configure-nodes.py
@@ -71,7 +139,7 @@ def fetch_plugins(host, scripts, into):
     spec.loader.exec_module(module)
     if not hasattr(module, "plugin_list"):
         return []
-    site = json.loads(run(["ssh", host, "cat /etc/carrel/site.json"], capture_output=True).stdout or "{}")
+    site = json.loads(node.shell("cat /etc/carrel/site.json", capture_output=True).stdout or "{}")
     paths = []
     for p in module.plugin_list(site):
         path = into / module.plugin_artifact(p)
@@ -85,19 +153,33 @@ def fetch_plugins(host, scripts, into):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", required=True,
-                        help="SSH target of the site's first exit node, which holds CT 100, e.g. root@192.168.19.101")
+    where = parser.add_mutually_exclusive_group(required=True)
+    where.add_argument("--host",
+                       help="SSH target of the site's first exit node, which holds CT 100, e.g. root@192.168.19.101")
+    where.add_argument("--local", action="store_true",
+                       help="Run on the first exit node itself, as install.sh does (needs --release)")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--release", help="Deploy this published release, e.g. v0.11.0")
     source.add_argument("--artifacts", type=Path,
                         help="Directory with sandbox-built binaries: a development build of this checkout")
     parser.add_argument("--templates", type=Path,
                         help="Optional candidate templates.json to merge after immutable-template validation")
+    parser.add_argument("--config", type=Path,
+                        help="With --local: CT 100's config.json, written only when CT 100 has none")
     args = parser.parse_args()
-    if not re.fullmatch(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]*", args.host):
+    if args.host and not re.fullmatch(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]*", args.host):
         parser.error("invalid host")
+    if args.local and not args.release:
+        parser.error("--local installs a published release: give --release")
+    if args.config and not args.local:
+        parser.error("--config is for --local; on a workstation, write CT 100's config.json first")
+    node = Node(None if args.local else args.host)
+    if args.local and (health := serving(args.release[1:])):
+        # Running again changes nothing on a healthy host (#1253).
+        print(json.dumps({"version": health["version"], "unchanged": True}))
+        return
     if args.release:
-        unpacked = fetch_release(args.release)
+        unpacked = fetch_release(args.release, local=args.local)
         artifacts, scripts = unpacked / "dist", unpacked / "scripts"
         version, revision = args.release[1:], (unpacked / "REVISION").read_text().strip()
     else:
@@ -118,22 +200,24 @@ def main():
         if args.templates.name != "templates.json":
             parser.error("candidate manifest must be named templates.json")
         sources.append(args.templates.resolve())
-    sources += fetch_plugins(args.host, scripts, artifacts)
+    if args.config:
+        place_config(args.config, artifacts)
+    sources += fetch_plugins(node, scripts, artifacts)
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")  # noqa: UP017 (macOS Python 3.9)
     stage = "/var/lib/carrel/go-upgrade-" + stamp
     manifest = artifacts / "hashes.json"
     manifest.write_text(json.dumps(hashes) + "\n")
-    run(["ssh", args.host, "install -d -m 700 " + stage])
-    run(["scp", *map(str, sources), str(manifest), args.host + ":" + stage + "/"])
-    run(["ssh", args.host, f"python3 {stage}/install-control.py host --stage {stage} --version {version}"])
+    node.shell("install -d -m 700 " + stage)
+    node.copy([*sources, manifest], stage)
+    node.shell(f"python3 {stage}/install-control.py host --stage {stage} --version {version}")
     report = {"version": version, "revision": revision, "release": bool(args.release), "stamp": stamp, "sha256": hashes, "node_backup": stage,
               "control_backup": "/opt/carrel/rollback/go-" + stamp + ".tar.gz"}
     (artifacts / "deploy-go.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
     if checked:
         # The upgrade does not apply firewall changes (#1199): say so instead of leaving it shut.
-        drift = run(["ssh", args.host, f"python3 {stage}/firewall-drift.py"], check=False)
+        drift = node.shell(f"python3 {stage}/firewall-drift.py", check=False)
         if drift.returncode:
             raise SystemExit("The control plane is upgraded, but the firewall on the node is behind this release "
                              "(see above). Run the named command on the node, then deploy again to confirm.")

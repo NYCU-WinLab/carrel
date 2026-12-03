@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import sqlite3
@@ -1170,3 +1171,91 @@ def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):
     node.config_refused = True
     module.host(staged(tmp_path), "1.0.0")
     assert not [c for c in node.calls if c[-1] == "-check-config"]
+
+
+def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, refused=False):
+    """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
+    deploy = load("deploy-go.py")
+    calls, downloads = [], []
+
+    def run(args, **kw):
+        args = [str(a) for a in args]
+        calls.append(args)
+        code = 0
+        if args[:5] == ["pct", "exec", "100", "--", "python3"]:
+            code = 0 if serving else 1
+        if args[:6] == ["pct", "exec", "100", "--", "test", "-e"]:
+            code = 0 if has_config else 1
+        if "-check-config" in args and refused:
+            return SimpleNamespace(stdout="", stderr="domain is required", returncode=1)
+        return SimpleNamespace(
+            stdout=site_file(["ssh", "x", args[-1]]) or "carrel.test\n", stderr="", returncode=code
+        )
+
+    def download(url, path):
+        downloads.append(url)
+        if path.name == "SHA256SUMS":
+            release_archive(path.parent, "v0.11.0")
+
+    monkeypatch.setattr(deploy, "run", run)
+    monkeypatch.setattr(deploy, "download", download)
+    monkeypatch.setattr(deploy.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
+    if serving:
+        monkeypatch.setattr(
+            deploy.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(json.dumps(serving).encode())
+        )
+    monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--local", "--release", "v0.11.0", *argv])
+    deploy.main()
+    return calls, downloads
+
+
+def test_a_local_release_install_copies_and_runs_on_this_host(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    calls, downloads = deploy_local(tmp_path, monkeypatch, "--config", str(config))
+    assert downloads == [
+        "https://github.com/NYCU-WinLab/carrel/releases/download/v0.11.0/carrel-v0.11.0-linux-amd64.tar.gz",
+        "https://github.com/NYCU-WinLab/carrel/releases/download/v0.11.0/SHA256SUMS",
+    ]
+    assert not [c for c in calls if c[0] in ("ssh", "scp", "gh")]
+    check = next(i for i, c in enumerate(calls) if "-check-config" in c)
+    push = calls.index(["pct", "push", "100", str(config), "/etc/carrel/config.json", "--perms", "0640"])
+    install = next(
+        i for i, c in enumerate(calls) if c[:2] == ["sh", "-c"] and "install-control.py host" in c[2]
+    )
+    assert check < push < install
+    assert "--version 0.11.0" in calls[install][2]
+    assert any(c[0] == "cp" and c[-1].startswith("/var/lib/carrel/go-upgrade-") for c in calls)
+
+
+def test_a_local_install_keeps_an_existing_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    calls, _ = deploy_local(tmp_path, monkeypatch, "--config", str(config), has_config=True)
+    assert not [c for c in calls if c[:2] == ["pct", "push"] or "-check-config" in c]
+    assert any(c[:2] == ["sh", "-c"] and "install-control.py host" in c[2] for c in calls)
+
+
+def test_a_config_the_release_refuses_installs_nothing(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    with pytest.raises(SystemExit, match="domain is required"):
+        deploy_local(tmp_path, monkeypatch, "--config", str(config), refused=True)
+
+
+def test_a_release_that_already_serves_is_left_alone(tmp_path, monkeypatch):
+    calls, downloads = deploy_local(tmp_path, monkeypatch, serving={"version": "0.11.0", "release": True})
+    assert downloads == []
+    assert not [c for c in calls if c[:2] == ["sh", "-c"]]
+
+
+def test_local_needs_a_release_and_config_needs_local(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    for argv in (
+        ["--local", "--artifacts", str(tmp_path)],
+        ["--host", "root@carrel01", "--release", "v0.11.0", "--config", str(tmp_path)],
+        ["--host", "root@carrel01", "--local", "--release", "v0.11.0"],
+    ):
+        monkeypatch.setattr(sys, "argv", ["deploy-go.py", *argv])
+        with pytest.raises(SystemExit):
+            deploy.main()

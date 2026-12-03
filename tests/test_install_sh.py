@@ -259,3 +259,24 @@ def test_the_example_site_installs_its_first_exit_node(tmp_path):
         SITE = saved
     assert result.returncode == 0, result.stderr
     assert "bootstrap-platform.py --admin-key" in result.stdout
+
+
+def test_the_first_exit_node_installs_a_release_with_its_config(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.29.0", "--config", config)
+    assert r.returncode == 0, r.stderr
+    assert f"deploy-go.py --local --release v0.29.0 --config {config}" in r.stdout
+    assert "Next: run install.sh again" not in r.stdout
+
+
+def test_a_release_goes_to_the_first_exit_node_only(tmp_path):
+    r = install(tmp_path, "n2", "--join", "n1", "--release", "v0.29.0")
+    assert r.returncode != 0 and "runs on the first exit node" in r.stderr
+
+
+def test_release_and_config_are_checked(tmp_path):
+    bad = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "main")
+    assert bad.returncode != 0 and "release tag" in bad.stderr
+    alone = install(tmp_path, "n1", "--admin-key", "KEY", "--config", tmp_path / "admin.pub")
+    assert alone.returncode != 0 and "--config needs --release" in alone.stderr
