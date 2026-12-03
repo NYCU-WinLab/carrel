@@ -669,6 +669,22 @@ func TestMachineImportVerifyPassKeepsGuestUsable(t *testing.T) {
 	if b.count("import_verify") != 1 {
 		t.Errorf("the guest is verified once, got %d", b.count("import_verify"))
 	}
+	// The node reconciles between the network step and the check (#1231).
+	b.mu.Lock()
+	order := []string{}
+	for _, c := range b.calls {
+		if o := str(c["op"]); o == "import_network" || o == "reconcile" || o == "import_verify" {
+			order = append(order, o)
+		}
+	}
+	b.mu.Unlock()
+	last := map[string]int{}
+	for i, o := range order {
+		last[o] = i
+	}
+	if _, ok := last["reconcile"]; !ok || last["reconcile"] < last["import_network"] || last["reconcile"] > last["import_verify"] {
+		t.Errorf("no reconcile between import_network and import_verify: %v", order)
+	}
 	if obj(op["result"])["state"] != "ready" {
 		t.Errorf("result: %v", op["result"])
 	}
