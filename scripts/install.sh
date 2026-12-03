@@ -6,7 +6,8 @@
 #   2. install-network.py
 #   3. on the site's first exit node: bootstrap-platform.py (CT 100, CT 101);
 #      a site file with "private": true has none, so this step is skipped
-#   4. with --prepared-dir: build-templates.py
+#   4. build-templates.py, from --prepared-dir, or with --release v0.30.0 or
+#      newer and no --prepared-dir, from the image the release carries
 #   5. on a private site: carrel-agent and the node programs from the release
 #      archive (--agent-archive, checked against --agent-sha256), and the
 #      site's WireGuard key; the agent starts once it is paired (-pair)
@@ -40,6 +41,10 @@ die() {
 	echo "install.sh: $*" >&2
 	exit 1
 }
+# at_least vA vB: release vB is vA or newer.
+at_least() {
+	[[ $(printf '%s\n' "$1" "$2" | sort -V | head -n1) == "$1" ]]
+}
 
 while (($#)); do
 	case $1 in
@@ -54,7 +59,7 @@ while (($#)); do
 	--agent-sha256) agent_sha256=$2; shift 2 ;;
 	--release) release=$2; shift 2 ;;
 	--config) config=$2; shift 2 ;;
-	-h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -62,6 +67,13 @@ done
 [[ -n $site && -f $site ]] || die "--site <sites/<site>/cluster.json> is required"
 [[ $(id -u) == 0 || ${CARREL_DRY_RUN:-} == 1 ]] || die "run as root"
 command -v pveversion >/dev/null || die "this is not a Proxmox host"
+# One install at a time: two runs would share the image cache and the guests.
+if [[ ${CARREL_DRY_RUN:-} != 1 ]]; then
+	lock=${CARREL_LOCK_DIR:-/run/carrel}
+	install -d -m 700 "$lock"
+	exec 9>"$lock/install.lock"
+	flock -n 9 || die "another install.sh is running on this host"
+fi
 
 node=$(hostname -s)
 # One python3 call reads what the shell needs from the site file, and checks
@@ -118,7 +130,7 @@ if [[ -n $config ]]; then
 	[[ -f $config ]] || die "--config $config is not a file"
 	# The release checks the file with carrel -check-config (v0.30.0), before
 	# anything on this host changes.
-	if [[ $(printf '%s\n' v0.30.0 "$release" | sort -V | head -n1) != v0.30.0 ]]; then
+	if ! at_least v0.30.0 "$release"; then
 		die "--config needs a release from v0.30.0 on; with $release, write CT 100's /etc/carrel/config.json yourself"
 	fi
 fi
@@ -242,6 +254,34 @@ if [[ -n $private ]]; then
 		run sh -c "umask 077 && wg genkey > /etc/carrel/wg/site.key"
 	fi
 	run sh -c "wg pubkey < /etc/carrel/wg/site.key > /etc/carrel/wg/site.pub && chmod 644 /etc/carrel/wg/site.pub"
+fi
+if [[ -n $release && -z $prepared ]] && at_least v0.30.0 "$release"; then
+	# From v0.30.0 the release carries the prepared minimal image (#1253):
+	# fetch it once, check it against its checksum file, unpack it.
+	prepared=/var/lib/carrel/prepared/$release
+	base=https://github.com/NYCU-WinLab/carrel/releases/download/$release
+	# A kept image that no longer matches its manifest is fetched again,
+	# not refused on every rerun.
+	if [[ -f $prepared/debian-13-minimal.qcow2 ]] && ! python3 - "$prepared" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+d = Path(sys.argv[1])
+with (d / "debian-13-minimal.qcow2").open("rb") as f:
+    sys.exit(hashlib.file_digest(f, "sha256").hexdigest() != json.loads((d / "debian-13-minimal.json").read_text())["sha256"])
+PY
+	then
+		run rm -f "$prepared/debian-13-minimal.qcow2"
+	fi
+	if [[ ! -f $prepared/debian-13-minimal.qcow2 ]]; then
+		run install -d -m 700 "$prepared"
+		for file in debian-13-minimal.SHA256SUMS debian-13-minimal.json debian-13-minimal.qcow2.zst; do
+			run curl -fsSLo "$prepared/$file" "$base/$file"
+		done
+		# Exactly one line for each file: a missing or doubled line must not pass.
+		run sh -c "cd '$prepared' && test \$(wc -l < debian-13-minimal.SHA256SUMS) = 2 && grep -qxE '[0-9a-f]{64}  debian-13-minimal\\.json' debian-13-minimal.SHA256SUMS && grep -qxE '[0-9a-f]{64}  debian-13-minimal\\.qcow2\\.zst' debian-13-minimal.SHA256SUMS && sha256sum -c --strict --quiet debian-13-minimal.SHA256SUMS"
+		# Unpacked beside, then renamed: a cut unpack is fetched again.
+		run sh -c "zstd -q -d -f '$prepared/debian-13-minimal.qcow2.zst' -o '$prepared/debian-13-minimal.qcow2.part' && mv '$prepared/debian-13-minimal.qcow2.part' '$prepared/debian-13-minimal.qcow2' && rm '$prepared/debian-13-minimal.qcow2.zst'"
+	fi
 fi
 if [[ -n $prepared ]]; then
 	# A release needs the prepared minimal template (install-control.py); without

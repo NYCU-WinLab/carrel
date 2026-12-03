@@ -38,6 +38,8 @@ def install(tmp_path, node, *args, storage_type="zfspool", dry_run=True):
     env = dict(os.environ, PATH=f"{bin}:{os.environ['PATH']}")
     if dry_run:
         env["CARREL_DRY_RUN"] = "1"
+    else:
+        env["CARREL_LOCK_DIR"] = str(tmp_path / "lock")
     return subprocess.run(
         ["bash", str(ROOT / "scripts/install.sh"), "--site", str(site), *argv],
         check=False,
@@ -308,3 +310,30 @@ def test_config_with_a_release_before_check_config_stops_first(tmp_path):
     r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.29.0", "--config", config)
     assert r.returncode != 0 and "v0.30.0" in r.stderr
     assert "install-network.py" not in r.stdout
+
+
+def test_a_release_from_v0_30_0_fetches_and_checks_its_image(tmp_path):
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.30.0")
+    assert r.returncode == 0, r.stderr
+    base = "https://github.com/NYCU-WinLab/carrel/releases/download/v0.30.0"
+    out = r.stdout
+    for file in ("debian-13-minimal.SHA256SUMS", "debian-13-minimal.json", "debian-13-minimal.qcow2.zst"):
+        assert f"{base}/{file}" in out
+    check = out.index("sha256sum -c --strict")
+    assert out.index(f"{base}/debian-13-minimal.qcow2.zst") < check < out.index("zstd -q -d")
+    assert (
+        "build-templates.py --prepared-dir /var/lib/carrel/prepared/v0.30.0 --image debian-13-minimal" in out
+    )
+    assert out.index("build-templates.py") < out.index("deploy-go.py --local --release v0.30.0")
+
+
+def test_a_release_before_v0_30_0_fetches_no_image(tmp_path):
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.29.0")
+    assert r.returncode == 0, r.stderr
+    assert "curl" not in r.stdout and "build-templates.py" not in r.stdout
+
+
+def test_a_given_prepared_dir_is_used_instead_of_the_release_image(tmp_path):
+    r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.30.0", "--prepared-dir", tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "curl" not in r.stdout and f"build-templates.py --prepared-dir {tmp_path}" in r.stdout

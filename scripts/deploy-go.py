@@ -43,6 +43,14 @@ HEALTH = "http://10.200.0.3:8080/healthz"
 # node programs, plugins and firewall check included. A deploy removes it
 # first, so a run that stops after carrel answers leaves none (#1272 review).
 INSTALLED = "/var/lib/carrel/installed.json"
+# The node's active template map (install-control.py).
+ACTIVE_TEMPLATES = Path("/etc/carrel/templates.json")
+
+
+def new_templates(candidate):
+    """True when a candidate templates.json changes the node's active map."""
+    active = json.loads(ACTIVE_TEMPLATES.read_text()) if ACTIVE_TEMPLATES.exists() else {}
+    return any(active.get(name) != entry for name, entry in json.loads(candidate.read_text()).items())
 
 
 def run(args, check=True, **kwargs):
@@ -207,8 +215,10 @@ def main():
     if args.config and not args.local:
         parser.error("--config is for --local; on a workstation, write CT 100's config.json first")
     node = Node(args.host, local=args.local)
-    # New templates are a change to install, whatever already serves.
-    if args.local and not args.templates and (health := serving(args.release[1:])):
+    # New templates are a change to install, whatever already serves; a
+    # candidate the node already uses is not (#1276 review).
+    changed = args.templates and (not args.local or new_templates(args.templates))
+    if args.local and not changed and (health := serving(args.release[1:])):
         # Running again changes nothing on a healthy host (#1253).
         print(json.dumps({"version": health["version"], "unchanged": True}))
         return
