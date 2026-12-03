@@ -87,6 +87,10 @@ type Config struct {
 	KeycloakRealm            string `json:"keycloak_realm,omitempty"`
 	KeycloakClientID         string `json:"keycloak_client_id,omitempty"`
 	KeycloakClientSecretFile string `json:"keycloak_client_secret_file,omitempty"`
+	// AlumniGroup is the group that ends a membership in the alumni check
+	// (#1268); any other group beside it under the same parent keeps it.
+	// Default lab-member/alumni, WinLab's.
+	AlumniGroup string `json:"alumni_group,omitempty"`
 
 	// TelemetryURL is any OTLP/HTTP collector, e.g. https://otel.example:4318:
 	// WARN and ERROR log records, each node's capacity and one span per tool
@@ -453,6 +457,9 @@ func (c Config) Validate() error {
 		}
 		if c.KeycloakRealm == "" || c.KeycloakClientID == "" || c.KeycloakClientSecretFile == "" {
 			return errors.New("keycloak_url needs keycloak_realm, keycloak_client_id and keycloak_client_secret_file")
+		}
+		if g := c.AlumniGroup; g != "" && (strings.HasPrefix(g, "/") || !strings.Contains(g, "/") || strings.ContainsAny(g, "*?[")) {
+			return errors.New("alumni_group must be a group path under a parent, such as lab-member/alumni, with no leading slash or pattern")
 		}
 		if strings.ContainsAny(c.KeycloakRealm, "/?#\\%") || c.KeycloakRealm == "." || c.KeycloakRealm == ".." || url.PathEscape(c.KeycloakRealm) != c.KeycloakRealm {
 			// The lookup sends url.PathEscape(realm); a realm that changes

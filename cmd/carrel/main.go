@@ -45,6 +45,17 @@ func main() {
 		os.Exit(1)
 	}
 	cfg, err := carrel.LoadConfig(content)
+	if err != nil && (*moveBack || *moveFrozenBack) {
+		// A rollback reads only the database (#1268): a configuration the
+		// running binary refuses must not block moving the records back.
+		var only struct {
+			Database string `json:"database"`
+		}
+		if json.Unmarshal(content, &only) == nil && only.Database != "" {
+			slog.Warn("configuration_refused_database_only", "error", err)
+			cfg, err = carrel.Config{Database: only.Database}, nil
+		}
+	}
 	if err != nil {
 		slog.Error("invalid configuration", "error", err)
 		os.Exit(1)
@@ -88,16 +99,8 @@ func main() {
 		slog.Info("schema_migrated", "schema", store.Schema)
 	}
 	defer store.DB.Close()
-	if unplaced := carrel.UnplacedMachines(store, cfg); len(unplaced) > 0 {
-		slog.Error("machines without a configured node", "machines", unplaced)
-		fatal()
-	}
-	backend := &carrel.SSHBackend{Config: "/etc/carrel/ssh_config"}
-	if cfg.SSHConfig != "" {
-		backend.Config = cfg.SSHConfig
-	}
-	platform := carrel.NewPlatform(store, backend, cfg)
-	platform.Telemetry = telemetry
+	// The move-back modes need the database alone (#1268): before the
+	// checks of a full configuration, which a rollback may not pass.
 	if *moveFrozenBack {
 		state, _ := exec.Command("systemctl", "is-active", "carrel").Output()
 		if s := strings.TrimSpace(string(state)); s != "inactive" && s != "failed" {
@@ -130,6 +133,19 @@ func main() {
 		telemetry.Close()
 		return
 	}
+	if n := carrel.UnreachableProjects(store, cfg); n > 0 {
+		slog.Warn("project_tenants_unreachable", "tenants", n, "reason", "oidc.project_group_prefix is empty, so no member reaches a project tenant")
+	}
+	if unplaced := carrel.UnplacedMachines(store, cfg); len(unplaced) > 0 {
+		slog.Error("machines without a configured node", "machines", unplaced)
+		fatal()
+	}
+	backend := &carrel.SSHBackend{Config: "/etc/carrel/ssh_config"}
+	if cfg.SSHConfig != "" {
+		backend.Config = cfg.SSHConfig
+	}
+	platform := carrel.NewPlatform(store, backend, cfg)
+	platform.Telemetry = telemetry
 	if *trustHost != "" {
 		host, fingerprint, _ := strings.Cut(*trustHost, "=")
 		result, err := platform.TrustServiceHostKey(host, fingerprint)

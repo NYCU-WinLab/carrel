@@ -9,17 +9,21 @@ import (
 // alumniInterval is the least time between two Keycloak checks of the tenants.
 const alumniInterval = time.Hour
 
-const alumniGroup = "lab-member/alumni"
+// defaultAlumniGroup is WinLab's; alumni_group names another site's.
+const defaultAlumniGroup = "lab-member/alumni"
 
 // alumniState says whether a member's account ends the membership: it is
 // disabled or gone, or it is in no group that lets it sign in (an admin
-// group, a member group, or any lab-member/ group but alumni). An admin who is
+// group, a member group, or any other group beside the alumni group). An admin who is
 // also in alumni stays (#1228 review).
 func (e *Execution) alumniState(m KeycloakMember) (reason string, left bool) {
 	if m.State == MemberDisabled {
 		return "disabled", true
 	}
 	c := e.P.Config.OIDC.WithDefaults()
+	alumniGroup := or(e.P.Config.AlumniGroup, defaultAlumniGroup)
+	// Its siblings, such as lab-member/student: any of them keeps a member.
+	siblings := alumniGroup[:strings.LastIndex(alumniGroup, "/")+1]
 	alumni := false
 	for _, g := range m.Groups {
 		g = strings.TrimPrefix(g, "/")
@@ -27,7 +31,7 @@ func (e *Execution) alumniState(m KeycloakMember) (reason string, left bool) {
 			alumni = true
 			continue
 		}
-		if matchesAny(c.AdminGroups, g) || matchesAny(c.MemberGroups, g) || strings.HasPrefix(g, "lab-member/") {
+		if matchesAny(c.AdminGroups, g) || matchesAny(c.MemberGroups, g) || strings.HasPrefix(g, siblings) {
 			return "", false
 		}
 	}

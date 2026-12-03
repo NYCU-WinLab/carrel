@@ -409,6 +409,11 @@ func (e *Execution) DeploymentApply(t, a, w D) D {
 	if len(arr(obj(deployment["grants"])["domains"])) > 0 {
 		e.requireSiteNames()
 	}
+	if len(arr(obj(deployment["grants"])["ports"])) > 0 {
+		// Likewise a public address removed since (#1284): its ports
+		// would be reported routed with no rule behind them.
+		e.P.requireNamed("public_entry")
+	}
 	e.Reconcile()
 	for _, vmid := range arr(deployment["machines"]) {
 		m := e.Machine(t, vmid)

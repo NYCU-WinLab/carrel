@@ -234,3 +234,12 @@ func (p *endpoints) load() (map[string]string, bool) {
 // sameIssuer compares an iss value with the configured issuer, which has
 // no trailing slash.
 func sameIssuer(got, issuer string) bool { return strings.TrimRight(got, "/") == issuer }
+
+// UnreachableProjects counts the project tenants no member reaches: with
+// no project_group_prefix, sign-in maps no group to a project (#1268).
+func UnreachableProjects(s *Store, c Config) int {
+	if c.OIDC.ProjectGroupPrefix != "" {
+		return 0
+	}
+	return len(s.Rows("SELECT n FROM tenants WHERE subject LIKE ?", projectSubject+"%"))
+}

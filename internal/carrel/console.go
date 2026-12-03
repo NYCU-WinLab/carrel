@@ -181,6 +181,13 @@ func (h consoleHandler) finish(w http.ResponseWriter, r *http.Request, txn D, co
 		consolePage(w, 403, "這個連結不是給這個帳號的。")
 		return
 	}
+	// The fresh identity must still reach the tenant (#1268): a project
+	// link outlives neither the project membership nor project tenants.
+	if !holdsTenant(h.p.Store, who, integer(rec["tenant_n"])) {
+		h.p.Store.Log(str(who["sub"]), rec["tenant_n"], "console_open", D{"vmid": rec["vmid"]}, "forbidden")
+		consolePage(w, 403, "你已不能使用這台機器所屬的租戶。")
+		return
+	}
 	session := random(32)
 	h.p.Store.OAuthPut("console", digest(session), D{"tenant_n": rec["tenant_n"], "vmid": rec["vmid"], "sub": rec["sub"], "ticket": vncTicket()}, consoleSessionTTL)
 	h.p.Store.Log(str(who["sub"]), rec["tenant_n"], "console_open", D{"vmid": rec["vmid"]}, "ok")

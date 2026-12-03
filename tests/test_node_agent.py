@@ -695,10 +695,16 @@ def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
     )
     assert module.public_ingress() is None
     assert module.private_entry() == "10.9.0.1"
-    rules = module.ports_nft({"ports": []}, "10.9.0.1", jump_port=module.PRIVATE_JUMP_PORT)
+    rules = module.ports_nft(
+        {"ports": []}, "10.9.0.1", jump_port=module.PRIVATE_JUMP_PORT, entry_iface="vmbr0"
+    )
     prerouting, output = rules.split("chain output")
-    assert "ip daddr 10.9.0.1 tcp dport { 80, 443 } dnat to 10.200.0.2" in prerouting
-    assert "ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22" in prerouting
+    # Only from the underlay (#1284); the node's own output has no interface.
+    assert 'iifname "vmbr0" ip daddr 10.9.0.1 tcp dport { 80, 443 } dnat to 10.200.0.2' in prerouting
+    assert 'iifname "vmbr0" ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22' in prerouting
+    assert "iifname" not in output.split("chain postrouting")[0]
+    with pytest.raises(ValueError):
+        module.ports_nft({"ports": []}, "10.9.0.1", jump_port=2222, entry_iface='vmbr0" accept')
     assert "dport 22 " not in rules
     assert str(module.PAIRING_PORT) not in rules
     assert "10.200.0.4" not in output.split("chain postrouting")[0]

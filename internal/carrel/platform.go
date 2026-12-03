@@ -364,6 +364,17 @@ func (e *Execution) Register(w D, name string, overview bool) []D {
 	}
 	return problems
 }
+
+// holdsTenant reports whether identity w reaches tenant n now, and n is active.
+func holdsTenant(s *Store, w D, n int) bool {
+	for _, subject := range subjects(w) {
+		if t := s.Tenant(subject[0]); t != nil && integer(t["n"]) == n {
+			return t["status"] == "active"
+		}
+	}
+	return false
+}
+
 func (e *Execution) Tenant(w D, name string) D {
 	for _, s := range subjects(w) {
 		t := e.S.Tenant(s[0])
