@@ -100,6 +100,7 @@ User=carrel
 Group=carrel
 UMask=0077
 ExecStart=/usr/local/bin/carrel -backup
+WorkingDirectory=/var/lib/carrel
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

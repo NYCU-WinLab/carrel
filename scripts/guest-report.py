@@ -250,7 +250,10 @@ def apply_database_server(ca, server):
             capture_output=True, text=True, check=False, timeout=30,
         ).stdout.strip()
         if not exists:
-            subprocess.run(["runuser", "-u", "postgres", "--", "psql", "-qc", f"create role {role} login"],
+            # Quoted: a role such as "order" is a SQL keyword (#1258). DB_NAME
+            # allows only lowercase letters, digits and "_", so the quoted name
+            # is the same role as the bare one.
+            subprocess.run(["runuser", "-u", "postgres", "--", "psql", "-qc", f'create role "{role}" login'],
                            capture_output=True, check=False, timeout=30)
     if (PG_CARREL / "server.crt").exists() and (PG_CARREL / "server.key").exists():
         tls = (
