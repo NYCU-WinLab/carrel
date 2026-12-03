@@ -10,19 +10,24 @@
 #   5. on a private site: carrel-agent and the node programs from the release
 #      archive (--agent-archive, checked against --agent-sha256), and the
 #      site's WireGuard key; the agent starts once it is paired (-pair)
+#   6. on the first exit node, with --release: the release, through
+#      deploy-go.py --local; --config writes CT 100's config.json when it has
+#      none. A release that already serves is left alone.
 #
 # The first exit node:  install.sh --site sites/<site>/cluster.json --admin-key KEY.pub
+#                       [--release vX.Y.Z --config config.json --prepared-dir DIR]
+#                       (--config needs v0.30.0 or newer)
 # Another node:         install.sh --site sites/<site>/cluster.json --join <existing node>
 # A private site:       install.sh --site site.json --agent-archive carrel-vX-linux-amd64.tar.gz --agent-sha256 HEX
 #
 # --join adds this host to the existing node's Proxmox cluster first (over
 # SSH as root, so its key must be trusted there). The host must hold no
-# guests. CT 100's config.json and the release (deploy-go.py) stay separate
-# steps: see the operator handbook, "Install a site".
+# guests. Without --release, CT 100's config.json and the release
+# (deploy-go.py) stay separate steps: see the operator handbook, "Install a site".
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-site="" admin_key="" join="" storage="" prepared="" vmid_base="" images=() agent_archive="" agent_sha256=""
+site="" admin_key="" join="" storage="" prepared="" vmid_base="" images=() agent_archive="" agent_sha256="" release="" config=""
 # CARREL_DRY_RUN=1 prints each change instead of making it; checks still run.
 run() {
 	if [[ ${CARREL_DRY_RUN:-} == 1 ]]; then
@@ -47,7 +52,9 @@ while (($#)); do
 	--vmid-base) vmid_base=$2; shift 2 ;;
 	--agent-archive) agent_archive=$2; shift 2 ;;
 	--agent-sha256) agent_sha256=$2; shift 2 ;;
-	-h | --help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	--release) release=$2; shift 2 ;;
+	--config) config=$2; shift 2 ;;
+	-h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -97,6 +104,23 @@ if [[ -n $private ]]; then
 	fi
 elif [[ -n $agent_archive || -n $agent_sha256 ]]; then
 	die "--agent-archive is for a private site; a lab site gets its programs from deploy-go.py"
+fi
+
+# The release goes to the first exit node only: it holds CT 100, and the
+# installer there sends the node programs to every other node.
+if [[ -n $release ]]; then
+	[[ $release =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--release is a release tag, such as v0.29.0"
+	[[ -z $private ]] || die "--release is for a lab site; a private site takes --agent-archive"
+	[[ $node == "$first_exit" ]] || die "--release runs on the first exit node, $first_exit"
+fi
+if [[ -n $config ]]; then
+	[[ -n $release ]] || die "--config needs --release"
+	[[ -f $config ]] || die "--config $config is not a file"
+	# The release checks the file with carrel -check-config (v0.30.0), before
+	# anything on this host changes.
+	if [[ $(printf '%s\n' v0.30.0 "$release" | sort -V | head -n1) != v0.30.0 ]]; then
+		die "--config needs a release from v0.30.0 on; with $release, write CT 100's /etc/carrel/config.json yourself"
+	fi
 fi
 
 # node-agent.py takes a ZFS pool or an LVM thin pool for guests (PLAN 8.2).
@@ -178,16 +202,16 @@ if [[ -n $private && -n $agent_archive ]]; then
 	trap 'rm -rf "$unpacked"' EXIT
 	# The archive is carrel-<tag>-linux-amd64/{dist,scripts}.
 	tar -xzf "$agent_archive" -C "$unpacked" --strip-components=1
-	release=$(basename "$agent_archive" .tar.gz)
-	release=${release#carrel-}
-	release=${release%-linux-amd64}
-	release=${release#v} # the version as the lab's release.json holds it
+	agent_version=$(basename "$agent_archive" .tar.gz)
+	agent_version=${agent_version#carrel-}
+	agent_version=${agent_version%-linux-amd64}
+	agent_version=${agent_version#v} # the version as the lab's release.json holds it
 	run install -d -m 755 "$lib" /var/lib/carrel
 	run install -m 755 "$unpacked/dist/carrel-agent" "$lib/carrel-agent"
 	for program in node-agent.py guest-report.py; do
 		run install -m 755 "$unpacked/scripts/$program" "$lib/$program"
 	done
-	run sh -c "printf '{\"version\": \"%s\"}\n' '$release' > $lib/release.json"
+	run sh -c "printf '{\"version\": \"%s\"}\n' '$agent_version' > $lib/release.json"
 	# node-agent reads the PVE API with the reader token. On a lab site
 	# deploy-go.py makes it; a private site has no deploy, so it is made here.
 	run python3 "$unpacked/scripts/configure-reader.py"
@@ -220,9 +244,22 @@ if [[ -n $private ]]; then
 	run sh -c "wg pubkey < /etc/carrel/wg/site.key > /etc/carrel/wg/site.pub && chmod 644 /etc/carrel/wg/site.pub"
 fi
 if [[ -n $prepared ]]; then
+	# A release needs the prepared minimal template (install-control.py); without
+	# --image, build-templates.py would import only the development images.
+	if [[ -n $release && ${#images[@]} == 0 ]]; then
+		images=(--image debian-13-minimal)
+	fi
 	args=(--prepared-dir "$prepared" "${images[@]}")
 	[[ -n $vmid_base ]] && args+=(--vmid-base "$vmid_base")
 	run python3 "$here/build-templates.py" "${args[@]}"
+fi
+
+if [[ -n $release ]]; then
+	args=(--local --release "$release")
+	[[ -n $config ]] && args+=(--config "$config")
+	[[ -n $prepared && -f $prepared/templates.json ]] && args+=(--templates "$prepared/templates.json")
+	# Only on a lab site's first exit node; the private-site agent version above is another value.
+	run python3 "$here/deploy-go.py" "${args[@]}"
 fi
 
 echo "install.sh: $node is installed."
@@ -233,8 +270,9 @@ if [[ -n $join && $node != "$first_exit" ]]; then
 	echo "Then on every other node, with the new site file, run scripts/install.sh --site <site file> again:"
 	echo "its carrel_tenant_host table drops VXLAN and BGP from any node it does not list, $node included."
 fi
-if [[ -z $private && $node == "$first_exit" ]]; then
-	echo "Next: write CT 100's /etc/carrel/config.json, then run deploy-go.py --host root@$first_exit from a workstation."
+if [[ -z $private && $node == "$first_exit" && -z $release ]]; then
+	echo "Next: run install.sh again with --release <tag> --config <config.json>,"
+	echo "or write CT 100's /etc/carrel/config.json and run deploy-go.py --host root@$first_exit from a workstation."
 fi
 if [[ -n $private ]]; then
 	echo "Next: pair this node with site_pair's pairing_url and ca_sha256:"
