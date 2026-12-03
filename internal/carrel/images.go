@@ -365,6 +365,10 @@ func (e *Execution) ISOMachineSpec(t, a D) D {
 		}
 		m["public_ssh"] = false
 	}
+	if e.noPublicAddress(t, a) {
+		// No public port to charge or open (#1252).
+		m["public_ssh"] = false
+	}
 	return m
 }
 

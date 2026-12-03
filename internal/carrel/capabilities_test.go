@@ -56,8 +56,8 @@ func TestCatalogListsEachSite(t *testing.T) {
 	p, _, _ := originFixture(t)
 	node := func(name string) NodeConfig { return NodeConfig{Name: name, Target: name} }
 	p.Config.Sites = []SiteConfig{
-		{Name: "alpha", Nodes: []NodeConfig{node("a1"), node("a2")}, Fetch: true},
-		{Name: "beta", Nodes: []NodeConfig{node("b1"), node("b2")}, Fetch: true, NoGateway: true},
+		{Name: "alpha", Nodes: []NodeConfig{node("a1"), node("a2")}, Fetch: true, PublicAddress: "192.0.2.10"},
+		{Name: "beta", Nodes: []NodeConfig{node("b1"), node("b2")}, Fetch: true, NoGateway: true, PublicAddress: "192.0.2.20"},
 	}
 	e := p.execution(context.Background())
 	catalog, _ := e.Dispatch("catalog_get", D{}, person("alice", false))

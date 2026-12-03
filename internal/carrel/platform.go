@@ -578,6 +578,11 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	if (len(keys) > 0 || !dry) && !(tenantImage && e.tenantImageServesPorts(t, a)) {
 		validateKeys(keys)
 	}
+	// A lab site with no public address gives no machine a public port
+	// (#1252): SSH goes through the jump host, which Validate requires.
+	// Where the site is not yet decided, placement checks it later and
+	// AllocateMachine opens no port there either.
+	noPublic := e.noPublicAddress(t, a)
 	if a["public_ssh"] == false && !e.jumpEnabled() && !(tenantImage && e.tenantImageServesPorts(t, a)) {
 		fail("invalid", "This site has no SSH jump host; every machine needs a public SSH port", D{"recovery": "revise_request"})
 	}
@@ -603,7 +608,7 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 		// Only when asked: a machine record without IPv6 stays as it was.
 		m["ipv6"] = true
 	}
-	if a["public_ssh"] == false {
+	if a["public_ssh"] == false || noPublic {
 		// Reached through the jump host only (issue #98).
 		m["public_ssh"] = false
 	}
@@ -733,7 +738,7 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 			for _, p := range ports {
 				forwards += fmt.Sprintf(" -L %d:%s:%d", p, str(m["ip"]), p)
 			}
-			safe["tunnel"] = "ssh -N" + forwards + " jump@" + publicHost
+			safe["tunnel"] = "ssh -N" + forwards + e.P.jumpPortFlag() + " jump@" + e.P.jumpHost()
 		}
 		return safe
 	}
@@ -758,18 +763,18 @@ func (e *Execution) PublicMachine(m D, ports []portGrant) D {
 	}
 	if e.jumpEnabled() {
 		// Through the platform jump host (issue #98): no public port needed.
-		jump := fmt.Sprintf("ssh -J jump@%s %s@%s", publicHost, user, str(m["ip"]))
+		jump := fmt.Sprintf("ssh -J %s %s@%s", e.P.jumpAt("jump"), user, str(m["ip"]))
 		safe["ssh_jump"] = jump
 		if ssh == nil {
 			safe["ssh"] = jump
 			safe["ssh_short"] = "ssh " + alias
-			safe["ssh_config"] = fmt.Sprintf("Host %s %s.%s\n  HostName %s\n  User %s\n  ProxyJump jump@%s\n", alias, alias, specialZone, str(m["ip"]), user, publicHost)
+			safe["ssh_config"] = fmt.Sprintf("Host %s %s.%s\n  HostName %s\n  User %s\n  ProxyJump %s\n", alias, alias, specialZone, str(m["ip"]), user, e.P.jumpAt("jump"))
 			safe["ssh_short_requires"] = "Install ssh_config on the connecting client once; this is an SSH alias, not a DNS route."
 		}
 		// With a lab certificate (step ssh login) and no saved key: the
 		// jump host's certificate user forwards to machines that trust it.
 		if str(m["ssh_user_ca"]) != "" && len(servicePortsOf(m)) == 0 {
-			safe["ssh_jump_certificate"] = fmt.Sprintf("ssh -J ca@%s %s@%s", publicHost, user, str(m["ip"]))
+			safe["ssh_jump_certificate"] = fmt.Sprintf("ssh -J %s %s@%s", e.P.jumpAt("ca"), user, str(m["ip"]))
 		}
 	}
 	return safe
@@ -785,4 +790,16 @@ func importOwnerChecks() []D {
 		{"id": "old_addresses", "check": "Rebind applications that still listen on or connect to the old addresses"},
 		{"id": "resolvers", "check": "Set the resolvers by hand if cloud-init does not rewrite them (Alpine)"},
 	}
+}
+
+// noPublicAddress reports a lab site with no public address (#1252) for the
+// machine a would create. Where the site is not yet decided, placement checks
+// it later and AllocateMachine opens no port there either.
+func (e *Execution) noPublicAddress(t, a D) bool {
+	noPublic := false
+	_ = attempt(func() {
+		at := e.siteFor(t, a)
+		noPublic = at.Kind != siteKindPrivate && at.PublicAddress == ""
+	})
+	return noPublic
 }

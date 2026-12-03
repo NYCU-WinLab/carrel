@@ -90,6 +90,11 @@ if type(private) is not bool:
     sys.exit("private in the site file must be true or false")
 if private and any(k in site for k in ("exit_nodes", "public", "public_entries", "ipv6")):
     sys.exit("a private site must not set exit_nodes, public, public_entries or ipv6")
+# Before the site file is copied: the old public exit's VLAN, routing rules
+# and bound addresses would outlive it (#1252).
+import os
+if not private and "public" not in site and os.path.exists("/etc/network/interfaces.d/carrel-public"):
+    sys.exit("this node held the site's public address: a site cannot drop public in place; reinstall the node")
 storage = storage or site.get("storage", "")
 if not re.fullmatch(r"[a-z][a-z0-9_.-]{0,62}", storage):
     sys.exit("give --storage, or storage in the site file")

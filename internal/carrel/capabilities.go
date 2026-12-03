@@ -47,6 +47,9 @@ var features = []feature{
 	// Every published name is served by the HTTPS gateway, a name in an
 	// added zone too. Listing and removing stay open.
 	{"domains", []string{"domain_add", "domain_request", "domain_transfer", "domain_proxy", "zone_add"}, func(p *Platform, s site) string {
+		if s.PublicAddress == "" {
+			return noPublicAddress
+		}
 		if s.NoGateway {
 			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
 		}
@@ -76,12 +79,20 @@ var features = []feature{
 	}, false, "IPv6"},
 	// Every site with a public address serves client VPNs: there is no
 	// setting, only the UDP ports an upstream firewall may drop.
-	{"client_vpn", []string{}, func(p *Platform, s site) string {
+	{"client_vpn", []string{"vpn_client_add"}, func(p *Platform, s site) string {
 		if s.PublicAddress == "" {
-			return "The site has no public address (public_address)"
+			return noPublicAddress
 		}
 		return ""
 	}, false, "Client VPN"},
+	// Ports and public addresses forward from the public address (#1252).
+	// Listing and closing stay open.
+	{"public_entry", []string{"port_open", "port_request", "public_ip_request", "public_ip_bind"}, func(p *Platform, s site) string {
+		if s.PublicAddress == "" {
+			return noPublicAddress
+		}
+		return ""
+	}, false, "Public entry"},
 }
 
 // reason is why site s lacks f, or "". A private site has none of these
@@ -93,6 +104,10 @@ func (f feature) reason(p *Platform, s site) string {
 	}
 	return f.check(p, s)
 }
+
+// noPublicAddress is why a site reached on its private network alone offers
+// no public entry (#1252).
+const noPublicAddress = "The site has no public address (public_address), so nothing reaches it from the internet"
 
 // noDNSProvider is why a site cannot publish names under its own domain.
 const noDNSProvider = "The site has no DNS provider (cloudflare_zone, cloudflare_token), so it cannot publish a name under its own domain"
@@ -244,7 +259,7 @@ func sshHostHasName(lines *bufio.Scanner, alias string) bool {
 // siteChoices are the features a site lacks because its operator chose so,
 // not because something broke: a refusal for one is the member's to act on
 // and stays out of the alerts (failureLevel).
-var siteChoices = map[string]bool{"domains": true, "site_names": true}
+var siteChoices = map[string]bool{"domains": true, "site_names": true, "public_entry": true, "client_vpn": true}
 
 // requireFeature fails a tool whose feature the site lacks, naming the
 // sites that have it.

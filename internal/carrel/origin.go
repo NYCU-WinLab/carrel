@@ -148,6 +148,11 @@ func (e *Execution) MaintainOrigin() {
 	}
 	host := e.P.Config.OriginHost()
 	address := e.P.home().PublicAddress
+	if address == "" {
+		// A private name points at an address only the operator knows
+		// (#1252): carrel gets the certificate and leaves the record alone.
+		return
+	}
 	records := dicts(e.CF("GET", "?name="+host, nil)["result"])
 	switch {
 	case len(records) == 0:

@@ -25,8 +25,15 @@ func (e *Execution) issueCertificate(name, domain string) {
 	defer cancel()
 	// The backstops, before the certificate authority hears of the name:
 	// every certificate here is one the gateway serves, and a site with no
-	// DNS provider cannot answer the challenge.
-	e.P.requireNamed("domains")
+	// DNS provider cannot answer the challenge. Carrel's own name needs no
+	// public address (#1252): only a gateway to serve it.
+	if name == originLineage {
+		if e.P.home().NoGateway {
+			fail("unsupported", "The site has no HTTPS gateway (no_gateway), so it cannot serve carrel's name")
+		}
+	} else {
+		e.P.requireNamed("domains")
+	}
 	if e.P.Config.dnsOff() {
 		e.zoneFor(domain)
 	}

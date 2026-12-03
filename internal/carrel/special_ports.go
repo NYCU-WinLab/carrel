@@ -104,6 +104,9 @@ func (e *Execution) approvePort(tool string, a, w, r, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	entry := r["vmid"] != nil
 	if tool == "request_approve" {
+		// No public port on a site without a public address (#1252); a
+		// rejection stays open.
+		e.P.requireNamed("public_entry")
 		if entry {
 			// The machine must still be the one asked for, on a private site.
 			m := e.Machine(t, r["machine"])

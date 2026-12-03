@@ -249,6 +249,27 @@ func TestACurrentOriginIsNotOrderedAgain(t *testing.T) {
 
 // A new origin pair starts the next maintenance pass at once, which sends
 // it to the gateway; one that is current does not (#1253).
+// A site with no public address still gets carrel's certificate through
+// DNS-01, and carrel writes no record for it: the operator's DNS points the
+// name at the private entry (#1252).
+func TestOriginWithoutAPublicAddressGetsItsCertificateAndNoRecord(t *testing.T) {
+	p, _, dns := originFixture(t)
+	p.Config.PublicAddress = ""
+	must(os.Remove(filepath.Join(p.Config.CertificateDir, "live", originLineage)))
+	e := p.execution(context.Background())
+	if e.EnsureOriginCertificate()["state"] != "ready" {
+		t.Fatal("no origin certificate without a public address")
+	}
+	if _, _, ok := e.originFiles(); !ok {
+		t.Fatal("the origin pair was not stored")
+	}
+	p.delivered.Store(map[string]any{})
+	e.MaintainOrigin()
+	if len(dns.writes) != 0 {
+		t.Fatalf("wrote a record with no public address: %v", dns.writes)
+	}
+}
+
 func TestANewOriginPairKicksMaintenance(t *testing.T) {
 	p, _, _ := originFixture(t)
 	kicked := func() bool {

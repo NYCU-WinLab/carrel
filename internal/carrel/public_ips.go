@@ -110,6 +110,9 @@ func (e *Execution) approvePublicIP(tool string, a, w, r, t D) D {
 	dry, n := boolean(a["dry_run"]), integer(t["n"])
 	var b publicIP
 	if tool == "request_approve" {
+		// No address to hand out on a site without one (#1252); a
+		// rejection stays open.
+		e.P.requireNamed("public_entry")
 		free := e.freePublicIPs()
 		if len(free) == 0 {
 			detail := D{"recovery": "resolve_prerequisite"}
