@@ -6,7 +6,8 @@
 #   2. install-network.py
 #   3. on the site's first exit node: bootstrap-platform.py (CT 100, CT 101);
 #      a site file with "private": true has none, so this step is skipped
-#   4. with --prepared-dir: build-templates.py
+#   4. build-templates.py, from --prepared-dir, or with --release v0.30.0 or
+#      newer and no --prepared-dir, from the image the release carries
 #   5. on a private site: carrel-agent and the node programs from the release
 #      archive (--agent-archive, checked against --agent-sha256), and the
 #      site's WireGuard key; the agent starts once it is paired (-pair)
@@ -40,6 +41,10 @@ die() {
 	echo "install.sh: $*" >&2
 	exit 1
 }
+# at_least vA vB: release vB is vA or newer.
+at_least() {
+	[[ $(printf '%s\n' "$1" "$2" | sort -V | head -n1) == "$1" ]]
+}
 
 while (($#)); do
 	case $1 in
@@ -54,7 +59,7 @@ while (($#)); do
 	--agent-sha256) agent_sha256=$2; shift 2 ;;
 	--release) release=$2; shift 2 ;;
 	--config) config=$2; shift 2 ;;
-	-h | --help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -118,7 +123,7 @@ if [[ -n $config ]]; then
 	[[ -f $config ]] || die "--config $config is not a file"
 	# The release checks the file with carrel -check-config (v0.30.0), before
 	# anything on this host changes.
-	if [[ $(printf '%s\n' v0.30.0 "$release" | sort -V | head -n1) != v0.30.0 ]]; then
+	if ! at_least v0.30.0 "$release"; then
 		die "--config needs a release from v0.30.0 on; with $release, write CT 100's /etc/carrel/config.json yourself"
 	fi
 fi
@@ -242,6 +247,23 @@ if [[ -n $private ]]; then
 		run sh -c "umask 077 && wg genkey > /etc/carrel/wg/site.key"
 	fi
 	run sh -c "wg pubkey < /etc/carrel/wg/site.key > /etc/carrel/wg/site.pub && chmod 644 /etc/carrel/wg/site.pub"
+fi
+if [[ -n $release && -z $prepared ]] && at_least v0.30.0 "$release"; then
+	# From v0.30.0 the release carries the prepared minimal image (#1253):
+	# fetch it once, check it against the release's SHA256SUMS, unpack it.
+	prepared=/var/lib/carrel/prepared/$release
+	base=https://github.com/NYCU-WinLab/carrel/releases/download/$release
+	if [[ ! -f $prepared/debian-13-minimal.qcow2 ]]; then
+		run install -d -m 700 "$prepared"
+		run curl -fsSLo "$prepared/SHA256SUMS" "$base/SHA256SUMS"
+		for file in debian-13-minimal.json debian-13-minimal.qcow2.zst; do
+			run curl -fsSLo "$prepared/$file" "$base/$file"
+		done
+		# Both files must be listed: a missing line must not pass the check.
+		run sh -c "cd '$prepared' && grep ' debian-13-minimal\\.' SHA256SUMS > image.sums && test \$(wc -l < image.sums) = 2 && sha256sum -c --strict --quiet image.sums"
+		# Unpacked beside, then renamed: a cut unpack is fetched again.
+		run sh -c "zstd -q -d -f '$prepared/debian-13-minimal.qcow2.zst' -o '$prepared/debian-13-minimal.qcow2.part' && mv '$prepared/debian-13-minimal.qcow2.part' '$prepared/debian-13-minimal.qcow2' && rm '$prepared/debian-13-minimal.qcow2.zst'"
+	fi
 fi
 if [[ -n $prepared ]]; then
 	# A release needs the prepared minimal template (install-control.py); without
