@@ -53,9 +53,8 @@ def template_vmid(name):
     The template this node already has under the name, so a rerun repairs;
     else the first VMID from 9010 that no node uses.
     """
-    used = set()
-    for conf in (PVE / "nodes").glob("*/qemu-server/*.conf"):
-        used.add(int(conf.stem))
+    # VMs and containers share one VMID space.
+    used = {int(conf.stem) for kind in ("qemu-server", "lxc") for conf in (PVE / "nodes").glob(f"*/{kind}/*.conf")}
     for conf in sorted((PVE / "qemu-server").glob("*.conf"), key=lambda c: int(c.stem)):
         text = conf.read_text()
         if f"name: carrel-template-{name}\n" in text and "template: 1" in text:

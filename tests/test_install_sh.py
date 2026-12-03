@@ -38,6 +38,8 @@ def install(tmp_path, node, *args, storage_type="zfspool", dry_run=True):
     env = dict(os.environ, PATH=f"{bin}:{os.environ['PATH']}")
     if dry_run:
         env["CARREL_DRY_RUN"] = "1"
+    else:
+        env["CARREL_LOCK_DIR"] = str(tmp_path / "lock")
     return subprocess.run(
         ["bash", str(ROOT / "scripts/install.sh"), "--site", str(site), *argv],
         check=False,

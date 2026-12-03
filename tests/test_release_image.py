@@ -44,9 +44,12 @@ def test_a_rerun_reuses_its_template_and_a_new_image_takes_a_free_vmid(tmp_path,
     conf(tmp_path, "n1", 9010, "name: carrel-template-debian-13-aaa\ntemplate: 1\n")
     conf(tmp_path, "n1", 9011, "name: carrel-template-ubuntu-24.04-bbb\ntemplate: 1\n")
     conf(tmp_path, "n2", 9012, "name: other\n")
-    assert module.template_vmid("debian-13-minimal-ccc") == 9013
-    conf(tmp_path, "n1", 9013, "name: carrel-template-debian-13-minimal-ccc\ntemplate: 1\n")
-    assert module.template_vmid("debian-13-minimal-ccc") == 9013
+    ct = tmp_path / "nodes" / "n2" / "lxc" / "9013.conf"
+    ct.parent.mkdir(parents=True)
+    ct.write_text("hostname: ct\n")
+    assert module.template_vmid("debian-13-minimal-ccc") == 9014
+    conf(tmp_path, "n1", 9014, "name: carrel-template-debian-13-minimal-ccc\ntemplate: 1\n")
+    assert module.template_vmid("debian-13-minimal-ccc") == 9014
 
 
 def test_an_empty_cluster_starts_at_9010(tmp_path, monkeypatch):

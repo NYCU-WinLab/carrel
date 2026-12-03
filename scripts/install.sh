@@ -69,7 +69,9 @@ done
 command -v pveversion >/dev/null || die "this is not a Proxmox host"
 # One install at a time: two runs would share the image cache and the guests.
 if [[ ${CARREL_DRY_RUN:-} != 1 ]]; then
-	exec 9>/run/lock/carrel-install.lock
+	lock=${CARREL_LOCK_DIR:-/run/carrel}
+	install -d -m 700 "$lock"
+	exec 9>"$lock/install.lock"
 	flock -n 9 || die "another install.sh is running on this host"
 fi
 
