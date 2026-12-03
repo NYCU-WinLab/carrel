@@ -76,18 +76,24 @@ func TestControlPlaneStartsFromTheExampleSite(t *testing.T) {
 // without them does not start (#1251).
 func TestTheExampleSiteNeedsDomainAndGroups(t *testing.T) {
 	base := exampleConfig(t, t.TempDir())
-	for name, edit := range map[string]func(map[string]any){
-		"no domain":        func(c map[string]any) { delete(c, "domain") },
-		"no admin groups":  func(c map[string]any) { delete(c["oidc"].(map[string]any), "admin_groups") },
-		"no member groups": func(c map[string]any) { delete(c["oidc"].(map[string]any), "member_groups") },
-		"no oidc":          func(c map[string]any) { delete(c, "oidc") },
+	groups := "oidc.admin_groups and oidc.member_groups are required"
+	for name, tc := range map[string]struct {
+		edit func(map[string]any)
+		want string
+	}{
+		"no domain": {func(c map[string]any) { delete(c, "domain") }, "domain is required"},
+		// B09's config: the origin is under winlab.tw, which was the default.
+		"no domain, WinLab origin": {func(c map[string]any) { delete(c, "domain"); c["origin"] = "https://carrel.winlab.tw" }, "domain is required"},
+		"no admin groups":          {func(c map[string]any) { delete(c["oidc"].(map[string]any), "admin_groups") }, groups},
+		"no member groups":         {func(c map[string]any) { delete(c["oidc"].(map[string]any), "member_groups") }, groups},
+		"no oidc":                  {func(c map[string]any) { delete(c, "oidc") }, groups},
 	} {
 		var c map[string]any
 		must(json.Unmarshal(base, &c))
-		edit(c)
+		tc.edit(c)
 		content, _ := json.Marshal(c)
-		if _, err := LoadConfig(content); err == nil {
-			t.Fatalf("%s: started", name)
+		if _, err := LoadConfig(content); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	// Without an issuer nobody signs in, so no groups are needed.
