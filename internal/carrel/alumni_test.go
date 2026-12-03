@@ -242,17 +242,32 @@ func TestAlumniStateFollowsSignIn(t *testing.T) {
 		{[]string{"/staff/former"}, "alumni", true},
 		{[]string{"/staff/former", "/staff/ops"}, "", false},
 		{[]string{"/lab-member/116"}, "no_lab_group", true},
+		// A subgroup of the alumni group is alumni, not a sibling.
+		{[]string{"/staff/former", "/staff/former/2025"}, "alumni", true},
+		{[]string{"/staff/former/2025", "/staff/ops"}, "", false},
 	} {
 		if r, left := e.alumniState(KeycloakMember{State: MemberEnabled, Groups: c.groups}); r != c.reason || left != c.left {
 			t.Errorf("alumni_group staff/former, %v: %q %v", c.groups, r, left)
 		}
 	}
-	for _, bad := range []string{"/staff/former", "alumni", "staff/*"} {
+	for _, bad := range []string{"/staff/former", "alumni", "staff/*", "staff/"} {
 		c := Config{Nodes: []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db",
 			KeycloakURL: "https://sso.example.org", KeycloakRealm: "r", KeycloakClientID: "c", KeycloakClientSecretFile: "/s", AlumniGroup: bad}
 		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "alumni_group") {
 			t.Errorf("alumni_group %q: %v", bad, err)
 		}
+	}
+	// Sign-in and the alumni check must not disagree (#1287 review): a
+	// member pattern that covers the alumni group is refused.
+	overlap := Config{Nodes: []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db",
+		KeycloakURL: "https://sso.example.org", KeycloakRealm: "r", KeycloakClientID: "c", KeycloakClientSecretFile: "/s", AlumniGroup: "staff/former"}
+	overlap.OIDC.MemberGroups = []string{"staff/*"}
+	if err := overlap.Validate(); err == nil || !strings.Contains(err.Error(), "alumni_group") {
+		t.Errorf("member pattern over the alumni group: %v", err)
+	}
+	overlap.OIDC.MemberGroups = []string{"staff/ops"}
+	if err := overlap.Validate(); err != nil && strings.Contains(err.Error(), "alumni_group") {
+		t.Errorf("member pattern beside the alumni group: %v", err)
 	}
 }
 

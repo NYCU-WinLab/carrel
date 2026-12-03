@@ -251,6 +251,9 @@ const (
 // LoadConfig decodes and validates a configuration file.
 func LoadConfig(content []byte) (Config, error) {
 	var c Config
+	if CheckingConfig {
+		content = renameUpgradedKeys(content)
+	}
 	dec := json.NewDecoder(bytes.NewReader(content))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
@@ -266,6 +269,43 @@ func LoadConfig(content []byte) (Config, error) {
 		c = c.fold(c.Sites[0])
 	}
 	return c, nil
+}
+
+// upgradedKeys are the keys install-control.py renames when it activates a
+// release (RENAMED_KEYS there). -check-config reads the file before that
+// step (#1268), so it reads them under their new names.
+var upgradedKeys = map[string]string{
+	"function_hosts":        "service_hosts",
+	"function_env_key":      "service_env_key",
+	"function_env_old_keys": "service_env_old_keys",
+}
+
+// renameUpgradedKeys renames the top-level upgradedKeys as activation does:
+// a key already under the new name wins. Content that is not a JSON object
+// comes back unchanged, for the decoder to refuse.
+func renameUpgradedKeys(content []byte) []byte {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(content, &top) != nil || top == nil {
+		return content
+	}
+	changed := false
+	for before, after := range upgradedKeys {
+		if value, ok := top[before]; ok {
+			delete(top, before)
+			if _, taken := top[after]; !taken {
+				top[after] = value
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return content
+	}
+	out, err := json.Marshal(top)
+	if err != nil {
+		return content
+	}
+	return out
 }
 
 // fold is the config with the site's keys in the flat fields and no list.
@@ -458,8 +498,13 @@ func (c Config) Validate() error {
 		if c.KeycloakRealm == "" || c.KeycloakClientID == "" || c.KeycloakClientSecretFile == "" {
 			return errors.New("keycloak_url needs keycloak_realm, keycloak_client_id and keycloak_client_secret_file")
 		}
-		if g := c.AlumniGroup; g != "" && (strings.HasPrefix(g, "/") || !strings.Contains(g, "/") || strings.ContainsAny(g, "*?[")) {
-			return errors.New("alumni_group must be a group path under a parent, such as lab-member/alumni, with no leading slash or pattern")
+		if g := c.AlumniGroup; g != "" && (strings.HasPrefix(g, "/") || strings.HasSuffix(g, "/") || !strings.Contains(g, "/") || strings.ContainsAny(g, "*?[")) {
+			return errors.New("alumni_group must be a group path under a parent, such as lab-member/alumni, with no leading or trailing slash or pattern")
+		}
+		// Sign-in and the alumni check must agree: a group that lets its
+		// members sign in cannot also end their membership.
+		if g := or(c.AlumniGroup, defaultAlumniGroup); matchesAny(c.OIDC.AdminGroups, g) || matchesAny(c.OIDC.MemberGroups, g) {
+			return fmt.Errorf("alumni_group %q matches an oidc admin or member group pattern: sign-in would accept the group that the alumni check suspends", g)
 		}
 		if strings.ContainsAny(c.KeycloakRealm, "/?#\\%") || c.KeycloakRealm == "." || c.KeycloakRealm == ".." || url.PathEscape(c.KeycloakRealm) != c.KeycloakRealm {
 			// The lookup sends url.PathEscape(realm); a realm that changes

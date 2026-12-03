@@ -623,3 +623,26 @@ func TestEmptySiteHasNoNodes(t *testing.T) {
 		t.Fatalf("empty site capacities = %v, %d", caps, unavailable)
 	}
 }
+
+// carrel -check-config reads the file before the upgrade renames the keys
+// of functions (#1268): it reads them under their new names, and a key
+// already under the new name wins. Serving still refuses the old name.
+func TestCheckConfigReadsUpgradedKeys(t *testing.T) {
+	const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	text := `{"origin": "https://carrel.winlab.tw", "domain": "winlab.tw", "issuer": "https://sso.test/realms/x", "oidc": {"admin_groups": ["a"], "member_groups": ["m"]}, "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}], "function_env_key": "` + key + `"}`
+	if _, err := LoadConfig([]byte(text)); err == nil || !strings.Contains(err.Error(), "function_env_key") {
+		t.Fatalf("serving took the old key: %v", err)
+	}
+	CheckingConfig = true
+	defer func() { CheckingConfig = false }()
+	c, err := LoadConfig([]byte(text))
+	if err != nil || c.ServiceEnvKey != key {
+		t.Fatalf("check-config: %v %q", err, c.ServiceEnvKey)
+	}
+	if string(renameUpgradedKeys([]byte(`{"function_env_key": "old", "service_env_key": "new"}`))) != `{"service_env_key":"new"}` {
+		t.Fatal("the new name did not win")
+	}
+	if string(renameUpgradedKeys([]byte(`[1]`))) != `[1]` {
+		t.Fatal("non-object content changed")
+	}
+}

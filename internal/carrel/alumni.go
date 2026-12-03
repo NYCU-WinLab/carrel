@@ -31,6 +31,12 @@ func (e *Execution) alumniState(m KeycloakMember) (reason string, left bool) {
 			alumni = true
 			continue
 		}
+		// A subgroup of the alumni group, such as lab-member/alumni/2025,
+		// is alumni too, not a sibling.
+		if strings.HasPrefix(g, alumniGroup+"/") {
+			alumni = true
+			continue
+		}
 		if matchesAny(c.AdminGroups, g) || matchesAny(c.MemberGroups, g) || strings.HasPrefix(g, siblings) {
 			return "", false
 		}

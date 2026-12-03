@@ -60,7 +60,7 @@ func main() {
 		slog.Error("invalid configuration", "error", err)
 		os.Exit(1)
 	}
-	if len(cfg.Sites) > 1 {
+	if len(cfg.Sites) > 1 && !*moveBack && !*moveFrozenBack {
 		slog.Error("invalid configuration", "error", "sites lists more than 1 site: per-site desired state and exit nodes come in step 3 of #1036")
 		os.Exit(1)
 	}
