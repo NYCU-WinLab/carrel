@@ -162,6 +162,7 @@ class Node:
     """Records what install-control's host part runs, and can fail one step."""
 
     restoring = False
+    config_refused = False
 
     def __init__(self, module, monkeypatch, tmp_path, fail_on=None, jump=False, clear_fails=False, key=True):
         self.calls, self.fail_on, self.key = [], fail_on, key
@@ -192,6 +193,7 @@ class Node:
         failed = failed or (not self.key and tuple(args[:5]) == ("pct", "exec", "100", "--", "test"))
         # The restore marker (#1237) is there only when a test puts it there.
         failed = failed or (args[-1] == "/var/lib/carrel/restore-in-progress" and not self.restoring)
+        failed = failed or (args[-1] == "-check-config" and self.config_refused)
         stdout = (
             self.agent_stdout
             if "--agent-service" in args
@@ -199,7 +201,8 @@ class Node:
             if args[0] == "journalctl"
             else ""
         )
-        return SimpleNamespace(returncode=1 if failed else 0, stdout=stdout, stderr="")
+        stderr = "domain is required" if failed and args[-1] == "-check-config" else ""
+        return SimpleNamespace(returncode=1 if failed else 0, stdout=stdout, stderr=stderr)
 
     def run(self, *args, **kwargs):
         args = tuple(str(a) for a in args)
@@ -1130,3 +1133,29 @@ def test_firewall_drift_is_silent_when_the_files_match_and_names_the_fix_when_no
         ("/etc/carrel/public.nft", "install-network.py"),
         ("/etc/pve/firewall/102.fw", "bootstrap-platform.py --firewall"),
     ]
+
+
+def test_a_config_the_new_release_refuses_stops_the_deploy_before_carrel_stops(tmp_path, monkeypatch):
+    # #1251: B09's config without "domain" must not leave carrel stopped.
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path)
+    node.config_refused = True
+    (node.lib / "release.json").write_text('{"version": "0.9.0"}')
+    with pytest.raises(SystemExit, match="domain is required"):
+        module.host(staged(tmp_path), "1.0.0")
+    stops = [c for c in node.calls if c[:5] == ("pct", "exec", "100", "--", "systemctl")]
+    assert stops == []
+    assert ("pct", "exec", "100", "--", "rm", "-f", module.CONFIG_CHECK) in node.calls
+    assert json.loads((node.lib / "release.json").read_text())["version"] == "0.9.0"
+    assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
+
+
+def test_the_new_binary_checks_the_config_before_carrel_stops(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path)
+    module.host(staged(tmp_path), "1.0.0")
+    check = next(i for i, c in enumerate(node.calls) if c[-1] == "-check-config")
+    stop = next(
+        i for i, c in enumerate(node.calls) if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")
+    )
+    assert check < stop

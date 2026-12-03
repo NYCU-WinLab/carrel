@@ -30,6 +30,7 @@ func main() {
 	moveFrozenBack := flag.Bool("move-frozen-back", false, "Move the frozen machine records back to core rows, for a rollback to a release before #720; run with carrel stopped")
 	trustHost := flag.String("trust-service-host-key", "", "Accept the new key a service host registered, as host=SHA256:fingerprint (#639)")
 	dryRun := flag.Bool("dry-run", false, "With -reseal-service-values: only count, change nothing")
+	checkConfig := flag.Bool("check-config", false, "Read and check the configuration, then exit; the installer runs it before it stops the running release (#1251)")
 	flag.Parse()
 	stderr := slog.NewJSONHandler(os.Stderr, nil)
 	slog.SetDefault(slog.New(stderr))
@@ -50,6 +51,10 @@ func main() {
 	if len(cfg.Sites) > 1 {
 		slog.Error("invalid configuration", "error", "sites lists more than 1 site: per-site desired state and exit nodes come in step 3 of #1036")
 		os.Exit(1)
+	}
+	if *checkConfig {
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"configuration": "ok"})
+		return
 	}
 	// From here WARN and ERROR records also go to the collector, when the
 	// configuration names one. Close sends what is queued before any exit.

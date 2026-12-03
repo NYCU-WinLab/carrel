@@ -2,8 +2,9 @@
 
 The smallest configuration the control plane starts with. It holds no WinLab value: copy
 `config.json` to `/etc/carrel/config.json` in the control plane container and replace each value
-with your own. Every optional feature (DNS provider and certificates, freeze, NetBox, telemetry and
-the rest) stays off until you add its keys.
+with your own. Every optional feature of the control plane (DNS provider and certificates, NetBox,
+telemetry and the rest) stays off until you add its keys. A node plugin's features, such as freeze
+and snapshots, come on when a node reports that plugin.
 
 | Key | What it is |
 |---|---|

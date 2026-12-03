@@ -66,6 +66,8 @@ ROLLBACK = Path("/opt/carrel/rollback")
 ETC = Path("/etc/carrel")
 UNIT_DIR = Path("/etc/systemd/system")
 BINARY = Path("/usr/local/bin/carrel")
+# In CT 100: the new binary, only while it checks the configuration.
+CONFIG_CHECK = "/usr/local/bin/carrel.check"
 UNITS = {
     "carrel.service": """[Unit]
 Description=Carrel MCP control plane
@@ -562,6 +564,26 @@ def host(stage, version):
         install(stage, version)
 
 
+def check_config(stage):
+    """Have the new binary read CT 100's config.json while the running release still serves.
+
+    A key the new release requires and the file lacks (#1251) stops the deploy here, with
+    nothing changed. Found later, the new binary would not start, and the rollback's
+    -move-frozen-back reads the same file, refuses it, and leaves carrel stopped.
+    """
+    run("pct", "push", CT, stage / "carrel", CONFIG_CHECK, "--perms", "755")
+    try:
+        checked = subprocess.run(["pct", "exec", CT, "--", "runuser", "-u", "carrel", "--", CONFIG_CHECK,
+                                  "-check-config"], capture_output=True, text=True, check=False)
+    finally:
+        subprocess.run(["pct", "exec", CT, "--", "rm", "-f", CONFIG_CHECK], check=False)
+    if checked.returncode:
+        raise SystemExit("The new release refuses /etc/carrel/config.json in CT 100, so nothing was changed and "
+                         "the running release keeps serving. Add what it names (sites/<site>/config.example.json "
+                         "lists the keys), then deploy again: "
+                         + (((checked.stderr or "") + (checked.stdout or "")).strip()[-600:] or f"exit {checked.returncode}"))
+
+
 def install(stage, version):
     stamp = stage.name.removeprefix("go-upgrade-")
     for name, expected in json.loads((stage / "hashes.json").read_text()).items():
@@ -582,6 +604,7 @@ def install(stage, version):
     ct_command("setup")
     host_name = origin_host()
     ct_command("preflight")
+    check_config(stage)
     # A first install has no units yet; stopping them is then a no-op.
     for unit in ("carrel-backup.timer", "carrel-backup.service", "carrel"):
         subprocess.run(["pct", "exec", CT, "--", "systemctl", "stop", unit], capture_output=True, check=False)
