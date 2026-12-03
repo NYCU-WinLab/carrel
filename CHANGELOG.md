@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.31.0](https://github.com/NYCU-WinLab/carrel/compare/v0.30.0...v0.31.0) (2026-12-03)
+
+
+### Features
+
+* say in catalog_get which handbook row turns each feature on ([#1254](https://github.com/NYCU-WinLab/carrel/issues/1254)) ([#1279](https://github.com/NYCU-WinLab/carrel/issues/1279)) ([7dca9fd](https://github.com/NYCU-WinLab/carrel/commit/7dca9fde2ebd2052bdac7482791b12c6ca54f83c))
+
+
+### Bug fixes
+
+* serve a new origin certificate without waiting for 2 maintenance passes ([#1253](https://github.com/NYCU-WinLab/carrel/issues/1253)) ([#1281](https://github.com/NYCU-WinLab/carrel/issues/1281)) ([505446e](https://github.com/NYCU-WinLab/carrel/commit/505446ed5e1a3fa429742348736ea452836f7908))
+
 ## [0.30.0](https://github.com/NYCU-WinLab/carrel/compare/v0.29.0...v0.30.0) (2026-12-03)
 
 
