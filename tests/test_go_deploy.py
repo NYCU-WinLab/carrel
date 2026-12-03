@@ -1173,7 +1173,7 @@ def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):
     assert not [c for c in node.calls if c[-1] == "-check-config"]
 
 
-def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, refused=False):
+def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, refused=False, installed=None):
     """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
     deploy = load("deploy-go.py")
     calls, downloads = [], []
@@ -1197,6 +1197,10 @@ def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, r
         if path.name == "SHA256SUMS":
             release_archive(path.parent, "v0.11.0")
 
+    marker = tmp_path / "installed.json"
+    if installed:
+        marker.write_text(json.dumps({"version": installed}))
+    monkeypatch.setattr(deploy, "INSTALLED", str(marker))
     monkeypatch.setattr(deploy, "run", run)
     monkeypatch.setattr(deploy, "download", download)
     monkeypatch.setattr(deploy.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
@@ -1244,9 +1248,46 @@ def test_a_config_the_release_refuses_installs_nothing(tmp_path, monkeypatch):
 
 
 def test_a_release_that_already_serves_is_left_alone(tmp_path, monkeypatch):
-    calls, downloads = deploy_local(tmp_path, monkeypatch, serving={"version": "0.11.0", "release": True})
+    calls, downloads = deploy_local(
+        tmp_path, monkeypatch, serving={"version": "0.11.0", "release": True}, installed="0.11.0"
+    )
     assert downloads == []
     assert not [c for c in calls if c[:2] == ["sh", "-c"]]
+
+
+def test_a_healthy_release_whose_last_deploy_failed_is_installed_again(tmp_path, monkeypatch):
+    # carrel answers, but the deploy stopped after the health check (plugins, agents,
+    # firewall): no completion record, so running again repairs (#1272 review).
+    calls, downloads = deploy_local(tmp_path, monkeypatch, serving={"version": "0.11.0", "release": True})
+    assert downloads
+    shells = [c[2] for c in calls if c[:2] == ["sh", "-c"]]
+    remove = next(i for i, c in enumerate(shells) if c.startswith("rm -f ") and "installed.json" in c)
+    install = next(i for i, c in enumerate(shells) if "install-control.py host" in c)
+    record = next(i for i, c in enumerate(shells) if "> " in c and "installed.json" in c)
+    assert remove < install < record
+
+
+def test_new_templates_are_installed_on_a_healthy_release(tmp_path, monkeypatch):
+    templates = tmp_path / "templates.json"
+    templates.write_text("{}")
+    _, downloads = deploy_local(
+        tmp_path,
+        monkeypatch,
+        "--templates",
+        str(templates),
+        serving={"version": "0.11.0", "release": True},
+        installed="0.11.0",
+    )
+    assert downloads
+
+
+def test_a_failing_pct_never_writes_the_config(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(
+        deploy, "run", lambda args, **kw: SimpleNamespace(returncode=255, stdout="", stderr="")
+    )
+    with pytest.raises(SystemExit, match="Could not look"):
+        deploy.place_config(tmp_path / "config.json", tmp_path)
 
 
 def test_local_needs_a_release_and_config_needs_local(tmp_path, monkeypatch):

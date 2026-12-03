@@ -39,6 +39,10 @@ FIREWALL_CHECK = ("firewall-drift.py", "install-network.py", "bootstrap-platform
 CT = "100"
 CONFIG = "/etc/carrel/config.json"
 HEALTH = "http://10.200.0.3:8080/healthz"
+# On the first exit node: the release whose deploy finished every step, the
+# node programs, plugins and firewall check included. A deploy removes it
+# first, so a run that stops after carrel answers leaves none (#1272 review).
+INSTALLED = "/var/lib/carrel/installed.json"
 
 
 def run(args, check=True, **kwargs):
@@ -98,7 +102,13 @@ class Node:
 
 
 def serving(version):
-    """The health report of CT 100's carrel when it is this release, else None."""
+    """The health report of CT 100's carrel when it is this release and its deploy
+    finished, else None."""
+    try:
+        if json.loads(Path(INSTALLED).read_text()).get("version") != version:
+            return None
+    except (OSError, ValueError):
+        return None
     code = ("import json,urllib.parse;print(urllib.parse.urlsplit("
             "json.load(open('/etc/carrel/config.json'))['origin']).hostname)")
     found = run(["pct", "exec", CT, "--", "python3", "-c", code], check=False, capture_output=True)
@@ -117,9 +127,13 @@ def place_config(config, artifacts):
 
     The release's own binary checks the file first, so a key it requires and the
     file lacks stops here, before anything is installed."""
-    if run(["pct", "exec", CT, "--", "test", "-e", CONFIG], check=False).returncode == 0:
+    found = run(["pct", "exec", CT, "--", "test", "-e", CONFIG], check=False).returncode
+    if found == 0:
         print(f"CT {CT} already has {CONFIG}; {config} was not written")
         return
+    if found != 1:
+        # Not "no file": pct itself failed, so nothing is known about the file.
+        raise SystemExit(f"Could not look for {CONFIG} in CT {CT} (exit {found}), so nothing was installed")
     checked = run([str(artifacts / "carrel"), "-check-config", "-config", str(config)], check=False,
                   capture_output=True)
     if checked.returncode:
@@ -174,7 +188,8 @@ def main():
     if args.config and not args.local:
         parser.error("--config is for --local; on a workstation, write CT 100's config.json first")
     node = Node(None if args.local else args.host)
-    if args.local and (health := serving(args.release[1:])):
+    # New templates are a change to install, whatever already serves.
+    if args.local and not args.templates and (health := serving(args.release[1:])):
         # Running again changes nothing on a healthy host (#1253).
         print(json.dumps({"version": health["version"], "unchanged": True}))
         return
@@ -210,6 +225,7 @@ def main():
     manifest.write_text(json.dumps(hashes) + "\n")
     node.shell("install -d -m 700 " + stage)
     node.copy([*sources, manifest], stage)
+    node.shell("rm -f " + INSTALLED)
     node.shell(f"python3 {stage}/install-control.py host --stage {stage} --version {version}")
     report = {"version": version, "revision": revision, "release": bool(args.release), "stamp": stamp, "sha256": hashes, "node_backup": stage,
               "control_backup": "/opt/carrel/rollback/go-" + stamp + ".tar.gz"}
@@ -221,6 +237,9 @@ def main():
         if drift.returncode:
             raise SystemExit("The control plane is upgraded, but the firewall on the node is behind this release "
                              "(see above). Run the named command on the node, then deploy again to confirm.")
+    if args.release:
+        record = json.dumps({"version": version, "stamp": stamp})
+        node.shell(f"printf '%s\\n' '{record}' > {INSTALLED}")
 
 
 if __name__ == "__main__":
