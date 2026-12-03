@@ -1,6 +1,133 @@
 # Operator handbook
 
-For lab admins who install, upgrade, back up and configure a carrel site.
+For anyone who runs a carrel site: install it, upgrade it, back it up and configure it. Start with
+[Minimal install](#minimal-install); the sections after it are the reference. WinLab's own values
+are in [B09](#b09).
+
+## Minimal install
+
+One Proxmox host becomes a site with a working MCP endpoint. Each step ends with a check and the
+output it should print. Do not go on until the check passes.
+
+You need:
+
+- A Proxmox VE host and a root shell on it.
+- Guest storage on that host: a ZFS pool, or an LVM thin pool (`local-lvm`, what the Proxmox
+  installer makes on a disk without ZFS).
+- A public IPv4 address for the host, with its gateway and VLAN.
+- A DNS name for carrel, such as `carrel.example.org`, in a zone you control.
+- An OpenID Connect issuer (such as Keycloak) whose tokens carry a `groups` claim.
+- Your SSH public key, in a file such as `admin.pub`.
+
+### 1. Get the release
+
+```sh
+tag=v0.30.0
+base=https://github.com/NYCU-WinLab/carrel/releases/download/$tag
+curl -fsSLO $base/carrel-$tag-linux-amd64.tar.gz
+curl -fsSLO $base/SHA256SUMS
+sha256sum -c SHA256SUMS
+tar xzf carrel-$tag-linux-amd64.tar.gz
+```
+
+Check: `sha256sum -c` prints `carrel-v0.30.0-linux-amd64.tar.gz: OK`.
+
+### 2. Write the 2 files
+
+```sh
+raw=https://raw.githubusercontent.com/NYCU-WinLab/carrel/$tag/sites/example
+curl -fsSLO $raw/cluster.json
+curl -fsSLO $raw/config.json
+```
+
+Replace each value with your own. [`sites/example/README.md`](../sites/example/README.md) says what
+each key is. `cluster.json` describes the host and its network; `config.json` is the control
+plane's configuration.
+
+Check:
+
+```sh
+carrel-$tag-linux-amd64/dist/carrel -check-config -config config.json
+```
+
+It prints `{"configuration":"ok"}`. Anything else names the key to fix.
+
+### 3. Name and certificate
+
+Carrel needs a certificate for its own name. Pick one:
+
+- Let carrel do it: add `cloudflare_zone` and `cloudflare_token` to `config.json`. Carrel writes
+  the DNS record and gets the certificate through DNS-01.
+- Do it yourself: point the name at the public address, and after step 4 place a certificate
+  (from any certificate authority) as `fullchain.pem` and `privkey.pem` under
+  `/var/lib/carrel/certificates/live/_origin/` in CT 100 (owner `carrel`, mode 0600 for the key).
+
+The details are under step 4 of [Install a site](#install-a-site).
+
+Check: `getent hosts carrel.example.org` prints the public address. With Cloudflare, run this
+check after step 4.
+
+### 4. Install
+
+First a dry run, which prints each change and makes none:
+
+```sh
+CARREL_DRY_RUN=1 carrel-$tag-linux-amd64/scripts/install.sh --site cluster.json \
+  --admin-key admin.pub --release $tag --config config.json
+```
+
+Check: the last line is `install.sh: <host> is installed.`
+
+Then the same command without `CARREL_DRY_RUN=1`. It sets up the network, creates the control
+plane container (CT 100) and the gateway container (CT 101), imports the default VM image that the
+release carries (checked against `debian-13-minimal.SHA256SUMS`), writes `config.json` into CT 100
+and installs the release.
+
+Check: run the same command again. Its last 2 lines are:
+
+```
+{"version": "0.30.0", "unchanged": true}
+install.sh: <host> is installed.
+```
+
+Running it again is always safe: it repairs what is missing and leaves a healthy site alone.
+
+### 5. Reach it
+
+Check:
+
+```sh
+curl -s https://carrel.example.org/healthz
+```
+
+It prints `{"modified":false,"release":true,"revision":"...","service":"carrel","status":"ok","version":"0.30.0"}`.
+
+Check that the MCP endpoint asks for sign-in:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://carrel.example.org/mcp
+```
+
+It prints `401`.
+
+### 6. Connect an agent
+
+```sh
+claude mcp add --transport http carrel https://carrel.example.org/mcp
+```
+
+Sign in through your issuer when the client asks. Any MCP client that supports OAuth works the
+same way.
+
+Check: ask the agent to run `whoami`. It answers with your username; a member of
+`oidc.admin_groups` is an admin.
+
+### Next
+
+- More nodes: [Install a site](#install-a-site), `install.sh --join`.
+- Upgrades: [Upgrade and rollback](#upgrade-and-rollback).
+- Optional features (DNS provider, telemetry, NetBox and the rest) stay off until you add their
+  keys to `config.json`.
 
 ## Templates and node configuration
 
@@ -29,7 +156,7 @@ Keep previous generations for rollback. Existing template IDs are never overwrit
 Each node keeps its own `templates.json` and imports the same prepared image at VMIDs from its own
 block of 20 (PLAN 6.1), because a linked clone works only on the node that holds its template.
 `build-templates.py` refuses a VMID that exists on another node. The guest storage id is `storage`
-in `/etc/carrel/node.json`, a ZFS pool (`local-zfs` at B09) or an LVM thin pool (`local-lvm`, what the
+in `/etc/carrel/node.json`, a ZFS pool or an LVM thin pool (`local-lvm`, what the
 Proxmox installer makes on a disk without ZFS). Set it before `configure-reader.py` and template import. `configure-reader.py` creates the read-only
 PVE API token that node-agent uses on every node; it lives in `/etc/pve/priv/carrel-reader.json`,
 which the cluster shares and only root reads.
@@ -87,16 +214,23 @@ scripts/install.sh --site sites/<site>/cluster.json --join <first node>
     drops the rest before `carrel_infra` sees them, so until then the new node's guests reach
     nothing on the old nodes.
 - `--prepared-dir`, `--image` and `--vmid-base` pass through to `build-templates.py`.
+  - With `--release` v0.30.0 or newer and no `--prepared-dir`, the image comes from the release
+    and is checked against its `debian-13-minimal.SHA256SUMS`.
+  - Without `--vmid-base`, each image reuses this node's template of the same name, or takes the
+    first VMID from 9010 that no node uses.
+- `--release <tag>` installs that release on the first exit node; `--config` writes CT 100's
+  `config.json` when it has none (v0.30.0 or newer).
 - Running `install.sh` again repairs; on the first exit node it rewrites the infra firewalls.
 - `CARREL_DRY_RUN=1` prints each change instead of making it.
 
-Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
+With `--release` and `--config`, `install.sh` also does step 4 and installs the release, as in
+[Minimal install](#minimal-install). The steps one by one (PLAN 8.1):
 
 1. Every node: copy `sites/<site>/cluster.json` to `/etc/carrel/site.json`, set `"storage"` in
    `/etc/carrel/node.json`, then run `scripts/install-network.py`. The site file's
    `content_storage` names the storage for CT templates (`vztmpl`), ISOs and imports; each kind
-   defaults to `local`. A shared storage (B09: the NFS storage `rs822rp1`) keeps one copy per site.
-   `apt_mirrors` (`debian`, `ubuntu`) points new VMs and CTs at a package mirror (B09: NYCU's);
+   defaults to `local`. A shared storage keeps one copy per site.
+   `apt_mirrors` (`debian`, `ubuntu`) points new VMs and CTs at a package mirror;
    Debian's security archive stays upstream.
 2. First exit node: `scripts/bootstrap-platform.py --admin-key <public key>` creates CT 100 and CT 101.
    After a node joins the site, or when `JUMP_FIREWALL` changes, run
@@ -105,7 +239,7 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    to `underlay_interface`.
    Optional site file fields for this step: `infra_nameserver` (CT 100 and CT 101's resolver,
    default `1.1.1.1`) and `jump_exempt_sources` (networks many members share, such as a campus
-   NAT, that the jump host's sshd never locks out; B09: `140.113.0.0/16`).
+   NAT, that the jump host's sshd never locks out).
    Each entry in `nodes` may carry an optional `mac`, the node's underlay MAC in lowercase
    `aa:bb:cc:dd:ee:ff` form. When every peer has one, the VXLAN and BGP accept rules match the
    peer's source MAC as well as its address, so a host on a shared node network cannot pass by
@@ -126,8 +260,7 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    records with its own tag as its own. Two sites that share a zone need a different `site`
    each, or each takes the other's records for its own. Set `site` before the site publishes a
    name: a site that changes it finds its existing records foreign until their comments are
-   changed to the new tag at the DNS provider. B09 has no `site`; setting it to `b09` changes
-   nothing.
+   changed to the new tag at the DNS provider.
    A config may instead list its site under `sites`, one entry with `name`, `public_address`,
    `nodes`, `fetch`, `no_gateway`, `service_hosts` and `ipv6_prefix`, in place of the flat keys
    of the same names (`site` becomes `name`). Use one form or the other. A config lists 1 site
@@ -1456,3 +1589,16 @@ To let members see their own tenants in NetBox, create a text custom field on te
 Lost-key console recovery remains unavailable. Control backups include SQLite, configuration and
 certificates, not tenant disks. Full tenant disaster restoration and install-from-scratch acceptance
 remain separate release gates.
+
+## B09
+
+WinLab's own site. Its files are `sites/b09/cluster.json` and `sites/b09/config.example.json`.
+
+- Guest storage: the ZFS pool `local-zfs`.
+- Shared storage for CT templates, ISOs and imports (`content_storage`): the NFS storage `rs822rp1`.
+- Package mirror (`apt_mirrors`): NYCU's.
+- `jump_exempt_sources`: `140.113.0.0/16`, the campus NAT.
+- `site`: `b09`, so DNS records carry `carrel:b09:`, the tag a site with no `site` also writes.
+- OIDC groups: `winlab-admin` for admins, the `lab-member/...` groups for members, and project
+  tenants under `winlab-projects/` ([Identity provider](#identity-provider)).
+- Rollout history: [b09-rollout-record.md](b09-rollout-record.md).
