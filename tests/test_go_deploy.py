@@ -1159,3 +1159,14 @@ def test_the_new_binary_checks_the_config_before_carrel_stops(tmp_path, monkeypa
         i for i, c in enumerate(node.calls) if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")
     )
     assert check < stop
+
+
+def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):
+    # A rebuilt CT 100 has no agent or pairing certificates until configure-nodes.py runs,
+    # and no release serves that the check could protect.
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path)
+    node.restoring = True
+    node.config_refused = True
+    module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[-1] == "-check-config"]

@@ -570,7 +570,15 @@ def check_config(stage):
     A key the new release requires and the file lacks (#1251) stops the deploy here, with
     nothing changed. Found later, the new binary would not start, and the rollback's
     -move-frozen-back reads the same file, refuses it, and leaves carrel stopped.
+
+    Skipped when no release serves: a first install, or a restore into a rebuilt CT 100,
+    where the files the config names (agent and pairing certificates) appear only once
+    configure-nodes.py has run, and a failed install has nothing to roll back to anyway.
     """
+    restoring = subprocess.run(["pct", "exec", CT, "--", "test", "-e", str(RESTORING)], check=False).returncode == 0
+    installed = subprocess.run(["pct", "exec", CT, "--", "test", "-x", str(BINARY)], check=False).returncode == 0
+    if restoring or not installed:
+        return
     run("pct", "push", CT, stage / "carrel", CONFIG_CHECK, "--perms", "755")
     try:
         checked = subprocess.run(["pct", "exec", CT, "--", "runuser", "-u", "carrel", "--", CONFIG_CHECK,
