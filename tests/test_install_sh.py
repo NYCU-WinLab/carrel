@@ -236,3 +236,26 @@ def test_private_site_other_node_still_needs_join(tmp_path):
     assert joined.returncode == 0, joined.stderr
     assert "run scripts/install.sh --site <site file> again" in joined.stdout
     assert "bootstrap-platform.py --firewall" not in joined.stdout
+
+
+def test_the_example_site_installs_its_first_exit_node(tmp_path):
+    # sites/example/ is the smallest site (#1253): install.sh and install-network.py accept it.
+    import importlib.util
+
+    example = json.loads((ROOT / "sites/example/cluster.json").read_text())
+    config = json.loads((ROOT / "sites/example/config.json").read_text())
+    assert example["site"] == config["site"]
+    assert "winlab" not in json.dumps(example).lower()
+    spec = importlib.util.spec_from_file_location("install_network", ROOT / "scripts/install-network.py")
+    network = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(network)
+    assert network.site_layout("pve1", example)["public"]["address"] == "192.0.2.10"
+    global SITE
+    saved = SITE
+    SITE = example
+    try:
+        result = install(tmp_path, "pve1", "--admin-key", "KEY", storage_type="lvmthin")
+    finally:
+        SITE = saved
+    assert result.returncode == 0, result.stderr
+    assert "bootstrap-platform.py --admin-key" in result.stdout

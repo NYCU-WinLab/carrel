@@ -117,8 +117,8 @@ Step 4 and the release stay separate. The steps one by one (PLAN 8.1):
    for a site whose network already uses those numbers.
 3. Every node: `scripts/build-templates.py` imports the prepared images (below).
 4. CT 100: write `/etc/carrel/config.json` from `sites/<site>/config.example.json`, mode 0640.
-   `domain` is the site's own DNS zone, where tenants get `*.<slug>.<domain>` (default
-   `winlab.tw`); `public_host` is the name members reach SSH ports and the jump host at (default
+   `domain` is the site's own DNS zone, where tenants get `*.<slug>.<domain>` (required, no
+   default); `public_host` is the name members reach SSH ports and the jump host at (default
    `carrel.<domain>`). Both are fixed for the life of a site: names already handed out keep them.
    `site` names the site in `catalog_get` and in the comment carrel writes on each DNS record
    it owns, `carrel:<site>:tenant:<n>` or `carrel:<site>:grant:<id>`. A site with no `site`
