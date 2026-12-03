@@ -169,7 +169,6 @@ func TestJobsOnABranchWaitForItsReadiness(t *testing.T) {
 	p, b := fixture(t)
 	seedDatabase(p, "db", 10101)
 	p.sshProbe = func(context.Context, D) bool { return true }
-	var created D
 	b.call = func(r D, _ string) (any, error) {
 		switch r["op"] {
 		case "inventory":
@@ -177,7 +176,6 @@ func TestJobsOnABranchWaitForItsReadiness(t *testing.T) {
 		case "branch_copy":
 			return D{"state": "copied"}, nil
 		case "create":
-			created = obj(r["machine"])
 			return D{}, nil
 		}
 		return D{"status": "running"}, nil
@@ -185,13 +183,21 @@ func TestJobsOnABranchWaitForItsReadiness(t *testing.T) {
 	runQueue(p)
 	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
 	id := str(obj(r["operation"])["id"])
+	// The job also shows waiting_for_guest right after dispatch, before the
+	// copy runs: wait for the create, which comes after the copy (#1273).
 	awaitState(t, p, id, "waiting_for_guest")
+	for deadline := time.Now().Add(20 * time.Second); b.count("create") == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the branch was never created")
+		}
+	}
 	power := member(p, "machine_power", D{"machine": "db-b", "action": "shutdown", "wait_seconds": 0})
 	waiting := awaitState(t, p, str(obj(power["operation"])["id"]), "waiting_for_machine_operation")
 	if waiting["state"] != "waiting" {
 		t.Fatalf("branch job: %s", encoded(waiting))
 	}
-	p.Store.Put("guest_reports", created["vmid"], 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
+	vmid := find(p.Store.Objects("machines"), func(m D) bool { return m["name"] == "db-b" })["vmid"]
+	p.Store.Put("guest_reports", vmid, 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
 	awaitState(t, p, id, "succeeded")
 }
 
