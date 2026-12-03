@@ -108,7 +108,8 @@ def serving(version):
     """The health report of CT 100's carrel when it is this release and its deploy
     finished, else None."""
     try:
-        if json.loads(Path(INSTALLED).read_text()).get("version") != version:
+        record = json.loads(Path(INSTALLED).read_text())
+        if not isinstance(record, dict) or record.get("version") != version:
             return None
     except (OSError, ValueError):
         return None
@@ -123,6 +124,8 @@ def serving(version):
     try:
         health = json.load(direct.open(request, timeout=5))
     except (OSError, ValueError):
+        return None
+    if not isinstance(health, dict):
         return None
     return health if health.get("version") == version and health.get("release") is True else None
 
