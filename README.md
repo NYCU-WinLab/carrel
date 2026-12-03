@@ -55,4 +55,4 @@ section 7.10.
 
 ## License
 
-Private to NYCU WinLab.
+[MIT](LICENSE)
