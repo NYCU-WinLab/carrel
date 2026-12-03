@@ -33,6 +33,12 @@ func TestNoPublicAddressRefusesPublicEntry(t *testing.T) {
 	if ports := e(p).ports(1); len(ports) != 0 {
 		t.Fatalf("allocated %s", encoded(ports))
 	}
+	// A NetBox range saved before is neither offered nor free (#1284).
+	p.Store.SitePut("public_pool", "netbox", D{"ranges": []any{D{"start": "203.0.113.10/24", "end": "203.0.113.12/24"}}})
+	pool := obj(obj(app.Call(ctx, "catalog_get", D{}, alice)["capabilities"])["public_ips"])
+	if pool["offered"] != false || integer(pool["free"]) != 0 {
+		t.Fatalf("public_ips %s", encoded(pool))
+	}
 }
 
 func e(p *Platform) *Execution { return p.execution(context.Background()) }

@@ -3,6 +3,7 @@ package carrel
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -230,6 +231,56 @@ func TestAlumniStateFollowsSignIn(t *testing.T) {
 			t.Errorf("%v: %q %v", c.groups, r, left)
 		}
 	}
+	// Another site names its own alumni group (#1268); WinLab's groups
+	// then mean nothing there.
+	p.Config.AlumniGroup = "staff/former"
+	for _, c := range []struct {
+		groups []string
+		reason string
+		left   bool
+	}{
+		{[]string{"/staff/former"}, "alumni", true},
+		{[]string{"/staff/former", "/staff/ops"}, "", false},
+		{[]string{"/lab-member/116"}, "no_lab_group", true},
+		// A subgroup of the alumni group is alumni, not a sibling.
+		{[]string{"/staff/former", "/staff/former/2025"}, "alumni", true},
+		{[]string{"/staff/former/2025", "/staff/ops"}, "", false},
+	} {
+		if r, left := e.alumniState(KeycloakMember{State: MemberEnabled, Groups: c.groups}); r != c.reason || left != c.left {
+			t.Errorf("alumni_group staff/former, %v: %q %v", c.groups, r, left)
+		}
+	}
+	for _, bad := range []string{"/staff/former", "alumni", "staff/*", "staff/"} {
+		c := Config{Nodes: []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db",
+			KeycloakURL: "https://sso.example.org", KeycloakRealm: "r", KeycloakClientID: "c", KeycloakClientSecretFile: "/s", AlumniGroup: bad}
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "alumni_group") {
+			t.Errorf("alumni_group %q: %v", bad, err)
+		}
+	}
+	// Sign-in and the alumni check must not disagree (#1287 review): a
+	// member pattern that covers the alumni group is refused.
+	overlap := Config{Nodes: []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db",
+		KeycloakURL: "https://sso.example.org", KeycloakRealm: "r", KeycloakClientID: "c", KeycloakClientSecretFile: "/s", AlumniGroup: "staff/former"}
+	overlap.OIDC.MemberGroups = []string{"staff/*"}
+	if err := overlap.Validate(); err == nil || !strings.Contains(err.Error(), "alumni_group") {
+		t.Errorf("member pattern over the alumni group: %v", err)
+	}
+	// The default alumni group is not checked, so older configs still load.
+	implicit := overlap
+	implicit.AlumniGroup = ""
+	implicit.OIDC.MemberGroups = []string{"lab-member/*"}
+	if err := implicit.Validate(); err != nil && strings.Contains(err.Error(), "alumni_group") {
+		t.Errorf("default alumni group under a member pattern: %v", err)
+	}
+	// A pattern that lets an alumni subgroup sign in keeps its members.
+	p.Config.OIDC.MemberGroups = []string{"staff/former/*"}
+	if r, left := e.alumniState(KeycloakMember{State: MemberEnabled, Groups: []string{"/staff/former", "/staff/former/2025"}}); left {
+		t.Errorf("authorized alumni subgroup: %q", r)
+	}
+	overlap.OIDC.MemberGroups = []string{"staff/ops"}
+	if err := overlap.Validate(); err != nil && strings.Contains(err.Error(), "alumni_group") {
+		t.Errorf("member pattern beside the alumni group: %v", err)
+	}
 }
 
 // One tenant Keycloak cannot answer for is skipped; the others are still
@@ -254,5 +305,20 @@ func TestCheckAlumniSkipsATenantItCannotCheck(t *testing.T) {
 	}
 	if _, r := graceOf(p, "bob"); r != "disabled" {
 		t.Fatal("bob was not checked", r)
+	}
+}
+
+// A site with project tenants and no prefix says so at start (#1268).
+func TestUnreachableProjectsNeedAPrefix(t *testing.T) {
+	p, _ := fixture(t)
+	p.Config.OIDC.ProjectGroupPrefix = ""
+	before := UnreachableProjects(p.Store, p.Config)
+	p.Store.Register(projectSubject+"newlab", "newlab")
+	if n := UnreachableProjects(p.Store, p.Config); n != before+1 || n == 0 {
+		t.Fatalf("unreachable projects: %d", n)
+	}
+	p.Config.OIDC.ProjectGroupPrefix = "winlab-projects/"
+	if n := UnreachableProjects(p.Store, p.Config); n != 0 {
+		t.Fatalf("with a prefix: %d", n)
 	}
 }

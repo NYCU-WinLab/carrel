@@ -990,6 +990,7 @@ IDENTITY = {
     "lab_root": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
     "provisioner": "5Ys6ZRy1hvsI-FHi_831uQptxvkKQ3vtGxyz-TzbwGw",
     "certificate_nodes": ["carrel02"],
+    "domain": "agent.carrel.winlab.tw",
 }
 
 
@@ -1013,6 +1014,7 @@ def test_agent_identity_is_checked_before_anything_changes():
         ({**IDENTITY, "certificate_nodes": ["carrel03"]}, "not in agent_nodes"),
         ({**IDENTITY, "token": "x"}, "takes ca_url"),
         ({**IDENTITY, "certificate_nodes": "carrel02"}, "must be a list"),
+        ({k: v for k, v in IDENTITY.items() if k != "domain"}, "domain is required"),
     ]:
         try:
             module.agent_identity({**SITE, "agent_identity": bad}, nodes, agents)

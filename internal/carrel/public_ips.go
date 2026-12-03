@@ -44,6 +44,11 @@ const publicPoolLimit = 256
 func (e *Execution) publicPool() []string {
 	out := []string{}
 	shared := e.P.home().PublicAddress
+	if shared == "" {
+		// No public address, no pool (#1284): a saved NetBox range is
+		// neither offered nor allocated there.
+		return out
+	}
 	for _, r := range dicts(obj(e.S.SiteGet("public_pool", "netbox"))["ranges"]) {
 		start, err1 := netip.ParsePrefix(str(r["start"]))
 		end, err2 := netip.ParsePrefix(str(r["end"]))

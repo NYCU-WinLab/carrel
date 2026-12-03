@@ -1414,7 +1414,9 @@ Provision the new client, put its secret in `keycloak_client_secret_file`, and b
 passes without this, so a wrong client only shows up as skipped VMs.
 
 The alumni schedule (PLAN 10.3) uses the same client once an hour, and suspends a tenant whose grace has
-run out. Give its service account `view-users` (not only `query-users`): a role that hides some of a
+run out. A member has left when the account is disabled or gone, or is in `alumni_group` (default
+`lab-member/alumni`) and in no admin group, no member group and no other group beside it (such as
+`lab-member/student`). Give its service account `view-users` (not only `query-users`): a role that hides some of a
 user's groups would make a current member look like an alumnus. Project tenants also need
 `group-by-path` and the group's members, which `view-users` covers. A 404 counts as "gone" only while the
 admin API answers other calls, and any other failure changes nothing for that tenant. Before the first

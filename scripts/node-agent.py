@@ -955,10 +955,11 @@ def grantable(public):
     )
 
 
-def ports_nft(state, address, bindings=(), jump_port=22):
+def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
     """DNAT the public address: HTTP(S) to the infra gateway, granted ports to
     machines; and each bound public address to its machine, 1:1 (issue #91).
-    A private entry (#1252) puts the jump host on jump_port."""
+    A private entry (#1252) puts the jump host on jump_port, and takes only
+    what arrives on entry_iface, the underlay (#1284)."""
     iface = public_interface() if bindings else ""
     bound = [f'iifname "{iface}" ip daddr {public} dnat to {m["ip"]}' for public, m, _ in bindings]
     rules = [f"ip daddr {address} tcp dport {{ 80, 443 }} dnat to 10.200.0.2"]
@@ -1001,7 +1002,10 @@ def ports_nft(state, address, bindings=(), jump_port=22):
             raise ValueError("port grant outside tenant network")
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
-    body = "\n".join("  " + r for r in bound + rules)
+    if entry_iface is not None and not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", entry_iface):
+        raise ValueError("invalid entry interface")
+    arriving = [f'iifname "{entry_iface}" {r}' for r in rules] if entry_iface else rules
+    body = "\n".join("  " + r for r in bound + arriving)
     egress = "".join(f'\n  oifname "{iface}" ip saddr {m["ip"]} snat to {public}' for public, m, _ in bindings)
     if entry_nets:
         # A public flow to a private site's machine takes SITE_ENTRY as its
@@ -2365,7 +2369,8 @@ table inet carrel_conntrack {{
     if address or entry:
         bindings = public_bindings(state, config.get("protected_addresses", [])) if address else []
         rules = (ports_nft(state, address, bindings) if address
-                 else ports_nft(dict(state, ports=[]), entry, jump_port=PRIVATE_JUMP_PORT))
+                 else ports_nft(dict(state, ports=[]), entry, jump_port=PRIVATE_JUMP_PORT,
+                                entry_iface=site()["underlay_interface"]))
         write("/etc/carrel/ports.nft.next", rules)
         run("nft", "-c", "-f", "/etc/carrel/ports.nft.next")
         write("/etc/carrel/ports.nft", rules)
