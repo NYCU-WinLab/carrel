@@ -196,16 +196,16 @@ if [[ -n $private && -n $agent_archive ]]; then
 	trap 'rm -rf "$unpacked"' EXIT
 	# The archive is carrel-<tag>-linux-amd64/{dist,scripts}.
 	tar -xzf "$agent_archive" -C "$unpacked" --strip-components=1
-	release=$(basename "$agent_archive" .tar.gz)
-	release=${release#carrel-}
-	release=${release%-linux-amd64}
-	release=${release#v} # the version as the lab's release.json holds it
+	agent_version=$(basename "$agent_archive" .tar.gz)
+	agent_version=${agent_version#carrel-}
+	agent_version=${agent_version%-linux-amd64}
+	agent_version=${agent_version#v} # the version as the lab's release.json holds it
 	run install -d -m 755 "$lib" /var/lib/carrel
 	run install -m 755 "$unpacked/dist/carrel-agent" "$lib/carrel-agent"
 	for program in node-agent.py guest-report.py; do
 		run install -m 755 "$unpacked/scripts/$program" "$lib/$program"
 	done
-	run sh -c "printf '{\"version\": \"%s\"}\n' '$release' > $lib/release.json"
+	run sh -c "printf '{\"version\": \"%s\"}\n' '$agent_version' > $lib/release.json"
 	# node-agent reads the PVE API with the reader token. On a lab site
 	# deploy-go.py makes it; a private site has no deploy, so it is made here.
 	run python3 "$unpacked/scripts/configure-reader.py"
@@ -238,6 +238,11 @@ if [[ -n $private ]]; then
 	run sh -c "wg pubkey < /etc/carrel/wg/site.key > /etc/carrel/wg/site.pub && chmod 644 /etc/carrel/wg/site.pub"
 fi
 if [[ -n $prepared ]]; then
+	# A release needs the prepared minimal template (install-control.py); without
+	# --image, build-templates.py would import only the development images.
+	if [[ -n $release && ${#images[@]} == 0 ]]; then
+		images=(--image debian-13-minimal)
+	fi
 	args=(--prepared-dir "$prepared" "${images[@]}")
 	[[ -n $vmid_base ]] && args+=(--vmid-base "$vmid_base")
 	run python3 "$here/build-templates.py" "${args[@]}"
@@ -247,6 +252,7 @@ if [[ -n $release ]]; then
 	args=(--local --release "$release")
 	[[ -n $config ]] && args+=(--config "$config")
 	[[ -n $prepared && -f $prepared/templates.json ]] && args+=(--templates "$prepared/templates.json")
+	# Only on a lab site's first exit node; the private-site agent version above is another value.
 	run python3 "$here/deploy-go.py" "${args[@]}"
 fi
 

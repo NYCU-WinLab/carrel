@@ -88,8 +88,11 @@ def fetch_release(tag, local=False):
 class Node:
     """The first exit node: over SSH from a workstation, or this host with --local."""
 
-    def __init__(self, host):
-        self.host = host
+    def __init__(self, host, local=False):
+        # Local only when asked for: an empty --host must never mean this host.
+        if not local and not host:
+            raise SystemExit("--host is empty")
+        self.host = None if local else host
 
     def shell(self, command, **kwargs):
         return run(["ssh", self.host, command] if self.host else ["sh", "-c", command], **kwargs)
@@ -115,8 +118,10 @@ def serving(version):
     if found.returncode:
         return None
     request = urllib.request.Request(HEALTH, headers={"Host": found.stdout.strip()})
+    # Straight to CT 100: a proxy from the environment must not answer for it.
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        health = json.load(urllib.request.urlopen(request, timeout=5))
+        health = json.load(direct.open(request, timeout=5))
     except (OSError, ValueError):
         return None
     return health if health.get("version") == version and health.get("release") is True else None
@@ -134,13 +139,24 @@ def place_config(config, artifacts):
     if found != 1:
         # Not "no file": pct itself failed, so nothing is known about the file.
         raise SystemExit(f"Could not look for {CONFIG} in CT {CT} (exit {found}), so nothing was installed")
-    checked = run([str(artifacts / "carrel"), "-check-config", "-config", str(config)], check=False,
-                  capture_output=True)
+    binary = str(artifacts / "carrel")
+    flags = run([binary, "-h"], check=False, capture_output=True)
+    if "check-config" not in (flags.stdout or "") + (flags.stderr or ""):
+        raise SystemExit("This release cannot check a configuration (carrel -check-config came in v0.30.0), so "
+                         f"nothing was installed: write {CONFIG} in CT {CT} yourself, or install a newer release")
+    checked = run([binary, "-check-config", "-config", str(config)], check=False, capture_output=True)
     if checked.returncode:
         raise SystemExit(f"{config} is refused by this release, so nothing was installed: "
                          + ((checked.stderr or "") + (checked.stdout or "")).strip()[-600:])
+    # Pushed beside it, then moved without replacing: a config.json that appeared
+    # meanwhile stays, and the copy is removed.
+    incoming = CONFIG + ".incoming"
     run(["pct", "exec", CT, "--", "install", "-d", "-m", "755", "/etc/carrel"])
-    run(["pct", "push", CT, str(config), CONFIG, "--perms", "0640"])
+    run(["pct", "push", CT, str(config), incoming, "--perms", "0640"])
+    run(["pct", "exec", CT, "--", "mv", "-n", incoming, CONFIG])
+    if run(["pct", "exec", CT, "--", "test", "-e", incoming], check=False).returncode == 0:
+        run(["pct", "exec", CT, "--", "rm", "-f", incoming])
+        print(f"CT {CT} got a {CONFIG} meanwhile; {config} was not written")
 
 
 def fetch_plugins(node, scripts, into):
@@ -181,13 +197,13 @@ def main():
     parser.add_argument("--config", type=Path,
                         help="With --local: CT 100's config.json, written only when CT 100 has none")
     args = parser.parse_args()
-    if args.host and not re.fullmatch(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]*", args.host):
+    if args.host is not None and not re.fullmatch(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]*", args.host):
         parser.error("invalid host")
     if args.local and not args.release:
         parser.error("--local installs a published release: give --release")
     if args.config and not args.local:
         parser.error("--config is for --local; on a workstation, write CT 100's config.json first")
-    node = Node(None if args.local else args.host)
+    node = Node(args.host, local=args.local)
     # New templates are a change to install, whatever already serves.
     if args.local and not args.templates and (health := serving(args.release[1:])):
         # Running again changes nothing on a healthy host (#1253).
@@ -216,6 +232,10 @@ def main():
             parser.error("candidate manifest must be named templates.json")
         sources.append(args.templates.resolve())
     if args.config:
+        # The binary names its version: a mislabeled archive stops before CT 100 gets a config.
+        built = json.loads(run([str(artifacts / "carrel"), "-version"], capture_output=True).stdout)["version"]
+        if built != version:
+            raise SystemExit(f"The release binary is version {built}, not {version}, so nothing was installed")
         place_config(args.config, artifacts)
     sources += fetch_plugins(node, scripts, artifacts)
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}

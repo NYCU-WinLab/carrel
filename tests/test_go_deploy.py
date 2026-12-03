@@ -1173,7 +1173,18 @@ def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):
     assert not [c for c in node.calls if c[-1] == "-check-config"]
 
 
-def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, refused=False, installed=None):
+def deploy_local(
+    tmp_path,
+    monkeypatch,
+    *argv,
+    has_config=False,
+    serving=None,
+    refused=False,
+    installed=None,
+    built="0.11.0",
+    can_check=True,
+    raced=False,
+):
     """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
     deploy = load("deploy-go.py")
     calls, downloads = [], []
@@ -1185,7 +1196,14 @@ def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, r
         if args[:5] == ["pct", "exec", "100", "--", "python3"]:
             code = 0 if serving else 1
         if args[:6] == ["pct", "exec", "100", "--", "test", "-e"]:
-            code = 0 if has_config else 1
+            incoming = args[-1].endswith(".incoming")
+            code = 0 if (raced if incoming else has_config) else 1
+        if args[-1] == "-h":
+            return SimpleNamespace(
+                stdout="", stderr="  -check-config\n" if can_check else "  -version\n", returncode=0
+            )
+        if args[-1] == "-version":
+            return SimpleNamespace(stdout=json.dumps({"version": built}), stderr="", returncode=0)
         if "-check-config" in args and refused:
             return SimpleNamespace(stdout="", stderr="domain is required", returncode=1)
         return SimpleNamespace(
@@ -1205,9 +1223,9 @@ def deploy_local(tmp_path, monkeypatch, *argv, has_config=False, serving=None, r
     monkeypatch.setattr(deploy, "download", download)
     monkeypatch.setattr(deploy.tempfile, "mkdtemp", lambda prefix: str(tmp_path))
     if serving:
-        monkeypatch.setattr(
-            deploy.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(json.dumps(serving).encode())
-        )
+        answer = json.dumps(serving).encode()
+        opener = SimpleNamespace(open=lambda *a, **kw: io.BytesIO(answer))
+        monkeypatch.setattr(deploy.urllib.request, "build_opener", lambda *h: opener)
     monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--local", "--release", "v0.11.0", *argv])
     deploy.main()
     return calls, downloads
@@ -1223,7 +1241,19 @@ def test_a_local_release_install_copies_and_runs_on_this_host(tmp_path, monkeypa
     ]
     assert not [c for c in calls if c[0] in ("ssh", "scp", "gh")]
     check = next(i for i, c in enumerate(calls) if "-check-config" in c)
-    push = calls.index(["pct", "push", "100", str(config), "/etc/carrel/config.json", "--perms", "0640"])
+    push = calls.index(
+        ["pct", "push", "100", str(config), "/etc/carrel/config.json.incoming", "--perms", "0640"]
+    )
+    assert calls[push + 1] == [
+        "pct",
+        "exec",
+        "100",
+        "--",
+        "mv",
+        "-n",
+        "/etc/carrel/config.json.incoming",
+        "/etc/carrel/config.json",
+    ]
     install = next(
         i for i, c in enumerate(calls) if c[:2] == ["sh", "-c"] and "install-control.py host" in c[2]
     )
@@ -1300,3 +1330,56 @@ def test_local_needs_a_release_and_config_needs_local(tmp_path, monkeypatch):
         monkeypatch.setattr(sys, "argv", ["deploy-go.py", *argv])
         with pytest.raises(SystemExit):
             deploy.main()
+
+
+def test_a_config_that_appears_meanwhile_is_kept(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    calls, _ = deploy_local(tmp_path, monkeypatch, "--config", str(config), raced=True)
+    assert ["pct", "exec", "100", "--", "rm", "-f", "/etc/carrel/config.json.incoming"] in calls
+
+
+def test_a_release_without_check_config_writes_no_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    with pytest.raises(SystemExit, match="v0.30.0"):
+        deploy_local(tmp_path, monkeypatch, "--config", str(config), can_check=False)
+
+
+def test_a_mislabeled_release_writes_no_config(tmp_path, monkeypatch):
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    with pytest.raises(SystemExit, match="version 0.10.0, not 0.11.0"):
+        deploy_local(tmp_path, monkeypatch, "--config", str(config), built="0.10.0")
+
+
+def test_an_empty_host_is_not_this_host(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--host", "", "--release", "v0.11.0"])
+    with pytest.raises(SystemExit):
+        deploy.main()
+
+
+def test_the_health_probe_ignores_a_proxy(tmp_path, monkeypatch):
+    deploy = load("deploy-go.py")
+    marker = tmp_path / "installed.json"
+    marker.write_text(json.dumps({"version": "0.11.0"}))
+    monkeypatch.setattr(deploy, "INSTALLED", str(marker))
+    monkeypatch.setattr(
+        deploy, "run", lambda args, **kw: SimpleNamespace(returncode=0, stdout="carrel.test\n")
+    )
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    seen = []
+
+    class Opener:
+        def open(self, request, timeout):
+            seen.append(request.full_url)
+            raise OSError("no carrel here")
+
+    def build_opener(*handlers):
+        assert any(isinstance(h, deploy.urllib.request.ProxyHandler) and h.proxies == {} for h in handlers)
+        return Opener()
+
+    monkeypatch.setattr(deploy.urllib.request, "build_opener", build_opener)
+    assert deploy.serving("0.11.0") is None
+    assert seen == ["http://10.200.0.3:8080/healthz"]
