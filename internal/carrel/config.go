@@ -35,7 +35,7 @@ type Config struct {
 	// tag of its DNS records, such as b09.
 	Site string `json:"site,omitempty"`
 	// Domain is the site's own DNS zone: tenants get *.<slug>.<domain>.
-	// Empty: winlab.tw.
+	// Required (#1251).
 	Domain string `json:"domain,omitempty"`
 	// PublicHost is the name members reach SSH ports and the jump host
 	// at. Empty: carrel.<domain>.
@@ -226,7 +226,6 @@ type NodeConfig struct {
 // Defaults that the readers used to supply at each call site.
 const (
 	defaultCloudflareAPI  = "https://api.cloudflare.com/client/v4"
-	defaultDomain         = "winlab.tw"
 	defaultCertificateDir = "/var/lib/carrel/certificates"
 	defaultZoneDir        = "/var/lib/carrel/zones"
 	defaultSourceDir      = "/var/lib/carrel/sources"
@@ -285,8 +284,9 @@ func (c Config) WithDefaults() Config {
 		def(&c.SiteMarksFile, filepath.Join(filepath.Dir(c.Database), "site-marks.json"))
 	}
 	def(&c.CloudflareAPI, defaultCloudflareAPI)
-	def(&c.Domain, defaultDomain)
-	def(&c.PublicHost, "carrel."+c.Domain)
+	if c.Domain != "" {
+		def(&c.PublicHost, "carrel."+c.Domain)
+	}
 	def(&c.CertificateDir, defaultCertificateDir)
 	def(&c.ZoneDir, defaultZoneDir)
 	def(&c.SourceDir, defaultSourceDir)
@@ -370,8 +370,13 @@ func (c Config) Validate() error {
 	if c.OriginHost() == "" {
 		return errors.New("origin is required")
 	}
-	if c.Domain != "" && !zonePattern.MatchString(c.Domain) {
-		return errors.New("domain must be a lower-case DNS name, such as winlab.tw")
+	// No default: a wrong zone would name every tenant's hosts and
+	// certificates after another organization (#1251).
+	if c.Domain == "" {
+		return errors.New("domain is required: the DNS zone carrel names hosts under, such as example.org")
+	}
+	if !zonePattern.MatchString(c.Domain) {
+		return errors.New("domain must be a lower-case DNS name, such as example.org")
 	}
 	// The site's name goes into the owner tag of its DNS records (#828):
 	// one DNS label, as configure-nodes.py takes it, keeps tags of two
@@ -381,14 +386,19 @@ func (c Config) Validate() error {
 	}
 	// The gateway builds the origin site in the site's own zone, where its
 	// certificate is issued, and refuses any other host (#794).
-	if zone := or(c.Domain, defaultDomain); !under(c.OriginHost(), zone) || c.OriginHost() == zone {
+	if zone := c.Domain; !under(c.OriginHost(), zone) || c.OriginHost() == zone {
 		return errors.New("origin must be a host under domain, such as carrel." + zone)
 	}
 	if c.PublicHost != "" && !zonePattern.MatchString(c.PublicHost) {
-		return errors.New("public_host must be a lower-case DNS name, such as carrel.winlab.tw")
+		return errors.New("public_host must be a lower-case DNS name, such as carrel.example.org")
 	}
 	if err := c.OIDC.Validate(); err != nil {
 		return err
+	}
+	// Who may sign in has no default: an empty list would refuse everyone,
+	// and the alumni schedule would then suspend every tenant (#1251).
+	if c.Issuer != "" && (len(c.OIDC.AdminGroups) == 0 || len(c.OIDC.MemberGroups) == 0) {
+		return errors.New("oidc.admin_groups and oidc.member_groups are required with issuer: the groups whose members are admins and members")
 	}
 	if c.IPv6Prefix != "" {
 		if _, err := ipv6Prefix(c.IPv6Prefix); err != nil {

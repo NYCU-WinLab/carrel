@@ -553,7 +553,7 @@ func TestServiceEnvOldKeysNeedTheCurrentKey(t *testing.T) {
 		{testEnvKey, []string{"short"}, "32 bytes"},
 		{testEnvKey, []string{testEnvKey}, ""},
 	} {
-		cfg := Config{PublicAddress: "192.0.2.1", Origin: "https://carrel.winlab.tw", Database: "x", Nodes: []NodeConfig{{Name: "pve1", Target: "pve1"}}, ServiceEnvKey: c.key, ServiceEnvOldKeys: c.old}
+		cfg := Config{PublicAddress: "192.0.2.1", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x", Nodes: []NodeConfig{{Name: "pve1", Target: "pve1"}}, ServiceEnvKey: c.key, ServiceEnvOldKeys: c.old}
 		err := cfg.WithDefaults().Validate()
 		if (c.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.want)) {
 			t.Fatalf("%+v: %v", c, err)

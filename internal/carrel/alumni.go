@@ -83,7 +83,13 @@ func (e *Execution) CheckAlumni(now time.Time, k alumniLookup) {
 		var left bool
 		subject := str(r["subject"])
 		if name, project := strings.CutPrefix(subject, projectSubject); project {
-			found, members, err := k.project(e.P.Config.OIDC.WithDefaults().ProjectGroupPrefix + name)
+			// With no prefix there is no group to ask about: a lookup by the
+			// bare name would find nothing and end the project (#1251).
+			prefix := e.P.Config.OIDC.ProjectGroupPrefix
+			if prefix == "" {
+				continue
+			}
+			found, members, err := k.project(prefix + name)
 			if err != nil {
 				slog.Warn("alumni_check_unknown", "type", "maintenance", "tenant", r["n"], "error", err.Error())
 				continue

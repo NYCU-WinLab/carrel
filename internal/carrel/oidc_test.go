@@ -124,9 +124,11 @@ func TestDiscoveryThatCannotBeTrustedFallsBackToKeycloakPaths(t *testing.T) {
 	}
 }
 
-func TestOIDCConfigDefaultsAreWinLabsAndPatternsAreChecked(t *testing.T) {
+// No sign-in default is a WinLab value (#1251): the groups stay empty for
+// Config.Validate to require, and projects stay off without a prefix.
+func TestOIDCConfigDefaultsAreNeutralAndPatternsAreChecked(t *testing.T) {
 	d := OIDCConfig{}.WithDefaults()
-	if d.Audience != "carrel-mcp" || d.ClientID != "carrel-mcp" || d.ProjectGroupPrefix != "winlab-projects/" || !equal(d.AdminGroups, []string{"winlab-admin"}) || len(d.MemberGroups) != 9 {
+	if d.Audience != "carrel-mcp" || d.ClientID != "carrel-mcp" || d.UsernameClaim != "preferred_username" || d.GroupsClaim != "groups" || d.ProjectGroupPrefix != "" || len(d.AdminGroups) != 0 || len(d.MemberGroups) != 0 {
 		t.Fatalf("defaults: %+v", d)
 	}
 	for _, bad := range []OIDCConfig{{AdminGroups: []string{"["}}, {MemberGroups: []string{"/lab-member/*"}}, {ProjectGroupPrefix: "/proj-"}, {ProjectGroupPrefix: "proj-*"}} {
@@ -167,7 +169,7 @@ func TestIssuerWithTrailingSlash(t *testing.T) {
 	if ep.url(p.URL, "token_endpoint") != p.URL+"/token" {
 		t.Fatal("discovery with a trailing slash issuer was dropped")
 	}
-	v := NewVerifier(p.URL, OIDCConfig{}, ep)
+	v := NewVerifier(p.URL, testOIDC, ep)
 	now := time.Now().Unix()
 	c := D{"iss": p.URL + "/", "aud": "carrel-mcp", "azp": "carrel-mcp", "sub": "u", "iat": now, "exp": now + 300, "preferred_username": "a", "groups": []any{"winlab-admin"}}
 	if _, err := v.Verify(context.Background(), signed(t, key, c)); err != nil {
@@ -233,7 +235,7 @@ func TestUpstreamSendsSecretAndRefusesRedirects(t *testing.T) {
 }
 
 func TestIssuerMustBeHTTPS(t *testing.T) {
-	c := Config{Origin: "https://carrel.winlab.tw", Issuer: "http://sso.test/realms/x", PublicAddress: "192.0.2.1", Database: "db", Nodes: []NodeConfig{{Name: "n1", Target: "n1"}}}
+	c := Config{Origin: "https://carrel.winlab.tw", Domain: defaultDomain, OIDC: testOIDC, Issuer: "http://sso.test/realms/x", PublicAddress: "192.0.2.1", Database: "db", Nodes: []NodeConfig{{Name: "n1", Target: "n1"}}}
 	if c.Validate() == nil {
 		t.Fatal("accepted an http issuer")
 	}

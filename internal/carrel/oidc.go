@@ -16,7 +16,7 @@ import (
 
 // OIDCConfig names what the identity provider at Config.Issuer calls
 // things, so a lab can run Carrel on the provider it already has (#654).
-// An empty field keeps WinLab's Keycloak value.
+// An empty name takes the common default; the groups must be set.
 type OIDCConfig struct {
 	// Audience is the aud every access token must carry.
 	Audience string `json:"audience,omitempty"`
@@ -33,7 +33,7 @@ type OIDCConfig struct {
 	AdminGroups  []string `json:"admin_groups,omitempty"`
 	MemberGroups []string `json:"member_groups,omitempty"`
 	// ProjectGroupPrefix maps a group <prefix><name> to the project tenant
-	// <name>.
+	// <name>. Empty: no project tenants.
 	ProjectGroupPrefix string `json:"project_group_prefix,omitempty"`
 }
 
@@ -42,8 +42,9 @@ type OIDCConfig struct {
 // changes.
 const projectSubject = "winlab-projects/"
 
-var winlabMemberGroups = []string{"lab-member/112", "lab-member/113", "lab-member/114", "lab-member/115", "lab-member/master", "lab-member/doctoral", "lab-member/undergrad", "lab-member/assistant", "lab-member/teacher"}
-
+// WithDefaults fills the names most providers share. The groups have no
+// default (Config.Validate requires them), and an empty ProjectGroupPrefix
+// turns project tenants off (#1251).
 func (c OIDCConfig) WithDefaults() OIDCConfig {
 	def := func(v *string, d string) {
 		if *v == "" {
@@ -54,13 +55,6 @@ func (c OIDCConfig) WithDefaults() OIDCConfig {
 	def(&c.ClientID, "carrel-mcp")
 	def(&c.UsernameClaim, "preferred_username")
 	def(&c.GroupsClaim, "groups")
-	def(&c.ProjectGroupPrefix, projectSubject)
-	if len(c.AdminGroups) == 0 {
-		c.AdminGroups = []string{"winlab-admin"}
-	}
-	if len(c.MemberGroups) == 0 {
-		c.MemberGroups = winlabMemberGroups
-	}
 	return c
 }
 
@@ -102,7 +96,7 @@ func (c OIDCConfig) identity(claims D) (D, error) {
 		g = strings.TrimPrefix(g, "/")
 		admin = admin || matchesAny(c.AdminGroups, g)
 		active = active || matchesAny(c.MemberGroups, g)
-		if name, ok := strings.CutPrefix(g, c.ProjectGroupPrefix); ok && name != "" && !strings.Contains(name, "/") {
+		if name, ok := strings.CutPrefix(g, c.ProjectGroupPrefix); c.ProjectGroupPrefix != "" && ok && name != "" && !strings.Contains(name, "/") {
 			projects = append(projects, projectSubject+name)
 		}
 	}

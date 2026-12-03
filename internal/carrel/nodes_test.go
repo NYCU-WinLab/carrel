@@ -54,18 +54,18 @@ func TestValidateNodes(t *testing.T) {
 		{[]NodeConfig{{Name: "../x", Target: "a"}}, false},
 		{[]NodeConfig{{Name: "carrel01", Target: ""}}, false},
 	} {
-		c := Config{Nodes: tc.nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Database: "x.db"}
+		c := Config{Nodes: tc.nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}
 		if err := c.Validate(); (err == nil) != tc.ok {
 			t.Fatalf("%v: %v", tc.nodes, err)
 		}
 	}
 	// A list that is not a list, or an unknown key, is refused at load.
-	for _, text := range []string{`{"nodes": "carrel01"}`, `{"origin": "https://c.test", "issuer": "https://sso.test/realms/x", "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}], "cloudflare_tokne": "x"}`} {
+	for _, text := range []string{`{"nodes": "carrel01"}`, `{"origin": "https://c.test", "domain": "test", "issuer": "https://sso.test/realms/x", "oidc": {"admin_groups": ["a"], "member_groups": ["m"]}, "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}], "cloudflare_tokne": "x"}`} {
 		if _, err := LoadConfig([]byte(text)); err == nil {
 			t.Fatalf("accepted %s", text)
 		}
 	}
-	if c, err := LoadConfig([]byte(`{"origin": "https://carrel.winlab.tw", "issuer": "https://sso.test/realms/x", "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}]}`)); err != nil || c.ZoneDir != defaultZoneDir || c.GuestReadyTimeout != defaultGuestReady {
+	if c, err := LoadConfig([]byte(`{"origin": "https://carrel.winlab.tw", "domain": "winlab.tw", "issuer": "https://sso.test/realms/x", "oidc": {"admin_groups": ["a"], "member_groups": ["m"]}, "database": "x.db", "public_address": "140.113.60.184", "nodes": [{"name": "a", "target": "b"}]}`)); err != nil || c.ZoneDir != defaultZoneDir || c.GuestReadyTimeout != defaultGuestReady {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 }
@@ -292,10 +292,10 @@ func TestReconcileContinuesPastAnUnreachableNode(t *testing.T) {
 
 func TestValidateNodesNeedsTheSiteAddressAndOrigin(t *testing.T) {
 	nodes := []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}
-	if err := (Config{Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Database: "x.db"}).Validate(); err != nil {
+	if err := (Config{Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []Config{{Nodes: nodes, Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {
+	for _, c := range []Config{{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}, {Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("accepted %+v", c)
 		}

@@ -192,7 +192,11 @@ func NewPlatform(s *Store, b Backend, c Config) *Platform {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Platform{Store: s, Backend: b, Config: c, HTTP: &http.Client{Timeout: 20 * time.Second}, ctx: ctx, cancel: cancel, reports: map[int]chan struct{}{}, backfilling: map[int]bool{}, netboxKick: make(chan struct{}, 1), maintainKick: make(chan struct{}, 1), domainKick: make(chan struct{}, 1)}
 	// One site per process: the zone and the public name are fixed at start.
-	specialZone = or(c.Domain, defaultDomain)
+	// LoadConfig requires domain; a config built in code without one keeps
+	// the zone already set.
+	if c.Domain != "" {
+		specialZone = c.Domain
+	}
 	publicHost = or(c.PublicHost, "carrel."+specialZone)
 	p.Operations = NewOperations(p)
 	p.Hub = NewAgentHub()
