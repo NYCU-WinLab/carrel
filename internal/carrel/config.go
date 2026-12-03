@@ -286,6 +286,8 @@ func (c Config) WithDefaults() Config {
 	def(&c.CloudflareAPI, defaultCloudflareAPI)
 	if c.Domain != "" {
 		def(&c.PublicHost, "carrel."+c.Domain)
+		// The control plane's own name, public or private (#1252).
+		def(&c.Origin, "https://carrel."+c.Domain)
 	}
 	def(&c.CertificateDir, defaultCertificateDir)
 	def(&c.ZoneDir, defaultZoneDir)
@@ -364,7 +366,9 @@ func (c Config) Validate() error {
 		}
 		return nil
 	}
-	if ip, err := netip.ParseAddr(c.PublicAddress); err != nil || !ip.Is4() {
+	// No public address is a site reached on its private network alone
+	// (#1252): public entry is off and SSH goes through the jump host.
+	if ip, err := netip.ParseAddr(c.PublicAddress); c.PublicAddress != "" && (err != nil || !ip.Is4()) {
 		return errors.New("public_address must be an IPv4 address")
 	}
 	if c.OriginHost() == "" {

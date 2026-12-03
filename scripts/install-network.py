@@ -121,6 +121,25 @@ table ip carrel_snat {{
 """
 
 
+def entry_snat_nft(uplink):
+    """A lab site with no public address (#1252): each exit node sends the
+    tenants out of its own uplink, masqueraded to the node's address. The
+    infra containers already leave that way (bootstrap-platform's infra
+    table). Nothing comes in this way: node-agent's private entry admits only
+    HTTPS and the jump host."""
+    if not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink):
+        raise SystemExit(f"invalid uplink interface {uplink!r}")
+    return f"""add table ip carrel_snat
+flush table ip carrel_snat
+table ip carrel_snat {{
+ chain postrouting {{
+  type nat hook postrouting priority srcnat; policy accept;
+  iifname "xvrf_tenants" oifname "{uplink}" counter masquerade
+ }}
+}}
+"""
+
+
 def underlay_rules(interface, address, peers, peer_macs=None):
     # PLAN 6.3: VXLAN and BGP only on the underlay interface, to this node's own
     # address, from another node. With no peers both stay dropped everywhere.
@@ -355,13 +374,24 @@ def site_layout(node, site):
         exits, cidr = [], None
         protected = [a + "/32" for a in addresses.values()]
         entries = []
-        uplink = site.get("uplink_interface")
-        if uplink is not None and (type(uplink) is not str or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink)):
-            raise SystemExit("uplink_interface must be an interface name")
     else:
         exits = site["exit_nodes"]
         if not exits or any(e not in addresses for e in exits):
             raise SystemExit("exit nodes must be site nodes")
+    uplink = site.get("uplink_interface")
+    if uplink is not None and (type(uplink) is not str or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", uplink)):
+        raise SystemExit("uplink_interface must be an interface name")
+    if not private and "public" not in site:
+        # A lab site with no public address (#1252): reached only on the
+        # first exit node's underlay address, inside the operator's network.
+        if any(k in site for k in ("public_entries", "ipv6")):
+            raise SystemExit("a site without public must not set public_entries or ipv6")
+        cidr = None
+        protected = [a + "/32" for a in addresses.values()]
+        # No entry: the guest firewall opens only a public address to
+        # tenants, and the underlay stays closed to them.
+        entries = []
+    elif not private:
         cidr = ipaddress.IPv4Interface(site["public"]["address"])
         if any(cidr.ip in ipaddress.IPv4Network(n) for n in NOT_PUBLIC):
             raise SystemExit(f"public.address {cidr.ip} is in a private, tenant, loopback or link-local range")
@@ -387,13 +417,16 @@ def site_layout(node, site):
             # for itself, so each sends its own tenants out of its own uplink
             # (#1113) and none of them depends on another (#1114).
             "sdn_exits": list(addresses) if private else exits, "private": private,
-            "uplink": site.get("uplink_interface") if private else None,
+            "uplink": uplink if private or cidr is None else None,
+            # Each exit node of a site without public sends egress out of
+            # its own uplink (#1252), as a private site's nodes do.
+            "entry_snat": not private and cidr is None and node in exits,
             "protected": protected, "entries": entries,
             # The first exit node holds the public address and terminates ingress.
             "public": {"interface": f'{site["underlay_interface"]}.{int(site["public"]["vlan"])}',
                        "cidr": str(cidr), "address": str(cidr.ip),
                        "gateway": str(ipaddress.IPv4Address(site["public"]["gateway"]))}
-            if exits and node == exits[0] else None,
+            if cidr is not None and node == exits[0] else None,
             "ipv6": site_ipv6(site)}
 
 
@@ -507,10 +540,11 @@ def main():
     node_config.write_text(json.dumps(config))
     # A separate owned table, never a flush of Proxmox/staging/edge rules.
     Path("/etc/carrel/tenant-host.nft").write_text(rendered_tenant_host(layout))
-    if layout["private"]:
+    if layout["private"] or layout["entry_snat"]:
         # The uplink is the site file's, else the interface of the default route.
         uplink = layout["uplink"] or json.loads(run("ip", "-j", "route", "show", "default"))[0]["dev"]
-        Path("/etc/carrel/snat.nft").write_text(private_snat_nft(uplink))
+        snat = private_snat_nft(uplink) if layout["private"] else entry_snat_nft(uplink)
+        Path("/etc/carrel/snat.nft").write_text(snat)
         run("nft", "-c", "-f", "/etc/carrel/snat.nft")
         run("nft", "-f", "/etc/carrel/snat.nft")
         Path("/etc/systemd/system/carrel-snat.service").write_text("""[Unit]

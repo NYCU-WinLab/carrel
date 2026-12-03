@@ -419,7 +419,9 @@ def templates_for(stage, node, storage):
 
 def origin_host():
     # Only the origin leaves CT 100; the configuration also holds secrets.
-    code = "import json,urllib.parse;print(urllib.parse.urlsplit(json.load(open('/etc/carrel/config.json'))['origin']).hostname)"
+    # origin defaults to carrel.<domain> (#1252), as carrel reads it.
+    code = ("import json,urllib.parse;c=json.load(open('/etc/carrel/config.json'));"
+            "print(urllib.parse.urlsplit(c.get('origin') or 'https://carrel.'+c['domain']).hostname)")
     return capture("pct", "exec", CT, "--", "python3", "-c", code).strip()
 
 

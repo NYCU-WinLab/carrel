@@ -775,10 +775,26 @@ def mirror_command(image):
 def public_ingress():
     # The first exit node holds the public address and terminates ingress (PLAN 15.15).
     # A private site has neither (PLAN 8.4).
+    # A lab site without public has a private entry instead (#1252).
     s = site()
-    if s.get("private") is True or s["exit_nodes"][0] != NODE:
+    if s.get("private") is True or "public" not in s or s["exit_nodes"][0] != NODE:
         return None
     return str(ipaddress.IPv4Interface(s["public"]["address"]).ip)
+
+
+# The jump host's port on a private entry: 22 there is the node's own SSH.
+PRIVATE_JUMP_PORT = 2222
+
+
+def private_entry():
+    """A lab site with no public address (#1252): the first exit node's
+    underlay address takes HTTPS for the gateway and the jump host's SSH on
+    PRIVATE_JUMP_PORT, from the operator's network only. No granted ports,
+    public addresses, client VPN or site tunnel: the control plane offers none."""
+    s = site() if SITE.exists() else {"private": True}
+    if s.get("private") is True or "public" in s or s["exit_nodes"][0] != NODE:
+        return None
+    return str(ipaddress.IPv4Address(next(n["address"] for n in s["nodes"] if n["name"] == NODE)))
 
 
 def public_interface():
@@ -891,8 +907,9 @@ def public_addresses_release():
     old = json.loads(PUBLIC_IPS.read_text())
     if not old:
         return
-    if not Path(f"/sys/class/net/{public_interface()}").exists():
-        # The interface went with the role: only the connections remain.
+    if "public" not in site() or not Path(f"/sys/class/net/{public_interface()}").exists():
+        # The interface went with the role, or with the site's public
+        # address (#1252): only the connections remain.
         for a in sorted(old):
             conntrack_flush(a)
         write(PUBLIC_IPS, "{}")
@@ -938,9 +955,10 @@ def grantable(public):
     )
 
 
-def ports_nft(state, address, bindings=()):
+def ports_nft(state, address, bindings=(), jump_port=22):
     """DNAT the public address: HTTP(S) to the infra gateway, granted ports to
-    machines; and each bound public address to its machine, 1:1 (issue #91)."""
+    machines; and each bound public address to its machine, 1:1 (issue #91).
+    A private entry (#1252) puts the jump host on jump_port."""
     iface = public_interface() if bindings else ""
     bound = [f'iifname "{iface}" ip daddr {public} dnat to {m["ip"]}' for public, m, _ in bindings]
     rules = [f"ip daddr {address} tcp dport {{ 80, 443 }} dnat to 10.200.0.2"]
@@ -949,7 +967,8 @@ def ports_nft(state, address, bindings=()):
         rules = []
     if SITE.exists() and site().get("ssh_jump"):
         # The platform SSH jump host (issue #98) in CT 102.
-        rules.append(f"ip daddr {address} tcp dport 22 dnat to 10.200.0.4")
+        to = "10.200.0.4" if jump_port == 22 else "10.200.0.4:22"
+        rules.append(f"ip daddr {address} tcp dport {integer(jump_port, 1, 65535)} dnat to {to}")
     if SITE.exists() and site().get("pairing_listener"):
         # A member's private site redeems its pairing token here (#1147); the
         # listener rate limits by the client address, which DNAT keeps.
@@ -990,7 +1009,7 @@ def ports_nft(state, address, bindings=()):
         egress += f"\n  ct status dnat ip daddr {{ {', '.join(sorted(entry_nets))} }} snat to {SITE_ENTRY}"
     # The node itself reaches its public address too (issue #48): its own
     # packets take the output hook, not prerouting.
-    local = "\n".join("  " + r for r in rules if "dport 22 dnat to 10.200.0.4" not in r)
+    local = "\n".join("  " + r for r in rules if not re.search(r"dnat to 10\.200\.0\.4(:22)?$", r))
     return f"""add table ip carrel_ports
 flush table ip carrel_ports
 table ip carrel_ports {{
@@ -2337,20 +2356,23 @@ table inet carrel_conntrack {{
             write(f"/etc/pve/firewall/{FETCH_CT}.fw", fetch_firewall(config))
     private_dhcp(state, serve=first_exit_node())
     address = public_ingress()
+    entry = None if address else private_entry()
     if not address:
         # Not the first exit node: a public address it still holds from
         # when it was answers ARP beside the current one (#179).
         public_addresses_release()
-    if address:
-        bindings = public_bindings(state, config.get("protected_addresses", []))
-        rules = ports_nft(state, address, bindings)
+    if address or entry:
+        bindings = public_bindings(state, config.get("protected_addresses", [])) if address else []
+        rules = (ports_nft(state, address, bindings) if address
+                 else ports_nft(dict(state, ports=[]), entry, jump_port=PRIVATE_JUMP_PORT))
         write("/etc/carrel/ports.nft.next", rules)
         run("nft", "-c", "-f", "/etc/carrel/ports.nft.next")
         write("/etc/carrel/ports.nft", rules)
         run("nft", "-f", "/etc/carrel/ports.nft")
         # The rules first: an address held without them reaches only the
-        # node, whose public input drops it.
-        public_addresses({public: m["ip"] for public, m, _ in bindings})
+        # node, whose public input drops it. A private entry holds none.
+        if address:
+            public_addresses({public: m["ip"] for public, m, _ in bindings})
         unit = """[Unit]
 Description=Carrel public port forwarding
 After=carrel-public.service
@@ -4407,7 +4429,9 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] == ["public-ips"]:
         # At boot, after carrel-ports: the addresses the last reconcile held.
-        public_addresses(json.loads(PUBLIC_IPS.read_text()) if PUBLIC_IPS.exists() else {})
+        # A private entry (#1252) has no public interface to hold them on.
+        if public_ingress():
+            public_addresses(json.loads(PUBLIC_IPS.read_text()) if PUBLIC_IPS.exists() else {})
         sys.exit(0)
     try:
         main()

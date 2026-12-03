@@ -121,8 +121,9 @@ def serving(version):
             return None
     except (OSError, ValueError):
         return None
-    code = ("import json,urllib.parse;print(urllib.parse.urlsplit("
-            "json.load(open('/etc/carrel/config.json'))['origin']).hostname)")
+    # origin defaults to carrel.<domain> (#1252), as carrel reads it.
+    code = ("import json,urllib.parse;c=json.load(open('/etc/carrel/config.json'));"
+            "print(urllib.parse.urlsplit(c.get('origin') or 'https://carrel.'+c['domain']).hostname)")
     found = run(["pct", "exec", CT, "--", "python3", "-c", code], check=False, capture_output=True)
     if found.returncode:
         return None

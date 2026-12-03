@@ -58,7 +58,9 @@ Carrel needs a certificate for its own name. Pick one:
 
 - Let carrel do it: add `cloudflare_zone` and `cloudflare_token` to `config.json`. Carrel writes
   the DNS record and gets the certificate through DNS-01.
-- Do it yourself: point the name at the public address, and after step 4 place a certificate
+- Do it yourself: point the name at the public address (on a site with
+  [no public address](../sites/example/README.md#no-public-address), at the first exit node's
+  underlay address, in your own DNS), and after step 4 place a certificate
   (from any certificate authority) as `fullchain.pem` and `privkey.pem` under
   `/var/lib/carrel/certificates/live/_origin/` in CT 100 (owner `carrel`, mode 0600 for the key).
 
@@ -150,7 +152,7 @@ What to run is one of 2 things:
 | Feature | Setting | Then run | Needs from outside carrel | Check |
 | --- | --- | --- | --- | --- |
 | DNS provider and ACME | `cloudflare_zone` and `cloudflare_token` in `config.json`, both or neither | Restart carrel | A Cloudflare zone that holds `domain`, and a token that edits its DNS | `sites[].features.site_names` is available, and the log has no `dns_provider_off` |
-| Public entry | On from the install: ports and the HTTPS gateway. `no_gateway` in both files turns the gateway off | The steps under step 4 of [Install a site](#install-a-site) | A public IPv4 address with its gateway and VLAN; for names, the DNS provider or a placed certificate | `sites[].features.domains` is available, and `curl https://<name>/healthz` answers |
+| Public entry | `public` in the site file and `public_address` in `config.json`: ports, public addresses and domains for members. Without them the site answers only on the first exit node's underlay address (see [No public address](../sites/example/README.md#no-public-address)). `no_gateway` in both files turns the gateway off | `deploy-go.py --host`, then restart carrel | A public IPv4 address with its gateway and VLAN; for names, the DNS provider or a placed certificate | `sites[].features.public_entry` and `sites[].features.domains` are available, and `curl https://<name>/healthz` answers |
 | Agent certificates | `agent_identity` in the site file | The steps in [Certificate sign-in](#certificate-sign-in) | A step-ca with a JWK provisioner for the agents | `control_plane.agent_certificates` is available, and `node_list` shows `certificate_expires` per node |
 | Control plane backup host | `backup_target` in the site file | `deploy-go.py --host`, then the forced command on the host (see [Install a site](#install-a-site)) | A host outside the cluster that takes SSH | `control_plane.backup_host` is available, and `pct exec 100 -- systemctl start carrel-backup.service` logs `backup_complete` |
 | Freeze | The release's `freeze.tar.gz` under `plugins` in the site file, and `/etc/carrel/plugins/freeze.env` on each node | `scripts/configure-freeze-plugin.py` on each node, then `deploy-go.py --host` (see [The freeze plugin](#the-freeze-plugin)) | A PVE storage for backups, shared on a cluster; a Proxmox Backup Server also verifies them | `sites[].features.machine_freeze` is available |
@@ -160,7 +162,7 @@ What to run is one of 2 things:
 | Portal keys | `portal_keys_url` and `portal_keys_token_file` in `config.json` | Restart carrel | A portal that serves members' SSH keys (see [Keys from the portal](#keys-from-the-portal)) | `control_plane.portal_keys` is available, and a machine made with no key trusts the member's portal key |
 | Alumni schedule | `keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` in `config.json` | Restart carrel | A confidential Keycloak client with the `view-users` role (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.alumni_schedule` is available, and the log has no `alumni_check_unknown` |
 | IPv6 | `ipv6` in the site file and `ipv6_prefix` in `config.json`, the same prefix | `deploy-go.py --host`, then restart carrel | A routed IPv6 prefix (/32 to /52) and a WireGuard peer that routes it | `sites[].features.ipv6` is available, and `machine_create` with `ipv6=true` works |
-| Client VPN | On from the install, with the public address | Nothing | UDP 31001 to 31254 open to the public address upstream | `vpn_client_add` returns a config, and a client completes a handshake |
+| Client VPN | On with the public address (the Public entry row) | Nothing | UDP 31001 to 31254 open to the public address upstream | `vpn_client_add` returns a config, and a client completes a handshake |
 | Services | `service_hosts` in `config.json` | Restart carrel | A service host VM that runs `carrel-svcd` | `sites[].features.services` is available, and `service_deploy` reaches `deployed` |
 
 ## Templates and node configuration
@@ -199,8 +201,8 @@ Several nodes are listed in `/etc/carrel/config.json` as
 `/etc/carrel/ssh_config`. A new machine goes to the node that admits it with the most admission
 memory left, and the new machines of one deployment share a node. Each machine record keeps its
 node, and every machine request goes to that node. The first node must reconcile; the others catch
-up on the next pass. The configuration also needs `"public_address": "<IPv4>"`, `origin`, `issuer`
-and `database`; it is decoded into a typed `Config` at startup, so a misspelt or unknown key stops
+up on the next pass. The configuration also needs `origin` (default `https://carrel.<domain>`),
+`issuer` and `database`, and `"public_address": "<IPv4>"` on a site with a public address; it is decoded into a typed `Config` at startup, so a misspelt or unknown key stops
 the control plane with an error instead of acting as an empty value (`internal/carrel/config.go`
 lists every key and its default). The
 first node terminates TLS and publishes ports on that address. The control plane issues carrel's

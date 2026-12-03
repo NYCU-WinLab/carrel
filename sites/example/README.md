@@ -19,10 +19,25 @@ and snapshots, come on when a node reports that plugin.
 | `storage` | The Proxmox storage for guest disks, the same id on every node: a ZFS pool or an LVM thin pool. `local-lvm` is what the Proxmox installer makes on a disk without ZFS. |
 | `underlay_interface` | The bridge on each node that carries the network between nodes. |
 | `nodes` | Each Proxmox node: its host name and its address on the underlay. |
-| `exit_nodes` | The nodes that hold the public address. The first one also holds the control plane. |
-| `public.address` | The public IPv4 address of the first exit node, with its prefix length. |
+| `exit_nodes` | The nodes that send the tenants' traffic out, and hold the public address. The first one also holds the control plane. |
+| `public.address` | The public IPv4 address of the first exit node, with its prefix length. Leave out the whole `public` block for a site with no public address. |
 | `public.gateway` | The router for that address. |
 | `public.vlan` | The VLAN on `underlay_interface` that carries the public address. |
+
+### No public address
+
+A site can run inside your own network, with no public address. Leave out `public` here and
+`public_address` in `config.json`. Then:
+
+- Carrel answers on the first exit node's underlay address: HTTPS on 443, and the SSH jump host
+  (with `ssh_jump` in both files) on port 2222. Port 22 stays the node's own SSH.
+- Point carrel's name at that address in your own DNS. The certificate comes as in step 3 of the
+  handbook: a DNS provider still gets one through DNS-01, or you place one.
+- The exit nodes send the tenants' traffic out of their own uplink (`uplink_interface`, else the
+  interface of the default route), masqueraded to the node's address.
+- Machines cannot reach carrel's HTTPS: the underlay stays closed to tenants.
+- Ports, public addresses, domains for members and the client VPN are off: `catalog_get` says so,
+  and its `turn_on` names the Public entry row of the handbook.
 
 ## `config.json`
 
@@ -35,7 +50,7 @@ and snapshots, come on when a node reports that plugin.
 | `oidc.member_groups` | Group patterns whose members may sign in. Required with `issuer`. A token in none of these groups is refused. |
 | `database` | The SQLite file that holds carrel's state. |
 | `site` | A short name for this site, one DNS label. It tags the DNS records carrel owns. |
-| `public_address` | The public IPv4 address of the first exit node. |
+| `public_address` | The public IPv4 address of the first exit node. Leave it out on a site with no public address. |
 | `nodes` | The Proxmox nodes: a name and the SSH target that reaches it. |
 
 `oidc` also takes `audience` and `client_id` (default `carrel-mcp`), `username_claim` (default

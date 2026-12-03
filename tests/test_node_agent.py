@@ -683,6 +683,43 @@ def test_the_jump_host_reaches_port_22_of_every_machine(monkeypatch, tmp_path):
     assert "10.200.0.4" not in module.ports_nft({"ports": []}, "140.113.60.184")
 
 
+def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
+    # #1252: the first exit node's underlay address takes HTTPS and the jump
+    # host on 2222; the node's own SSH keeps 22, and no port grant applies.
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    monkeypatch.setattr(module, "NODE", "n1")
+    nodes = [{"name": "n1", "address": "10.9.0.1"}, {"name": "n2", "address": "10.9.0.2"}]
+    (tmp_path / "site.json").write_text(json.dumps({"ssh_jump": True, "exit_nodes": ["n1"], "nodes": nodes}))
+    assert module.public_ingress() is None
+    assert module.private_entry() == "10.9.0.1"
+    rules = module.ports_nft({"ports": []}, "10.9.0.1", jump_port=module.PRIVATE_JUMP_PORT)
+    prerouting, output = rules.split("chain output")
+    assert "ip daddr 10.9.0.1 tcp dport { 80, 443 } dnat to 10.200.0.2" in prerouting
+    assert "ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22" in prerouting
+    assert "dport 22 " not in rules
+    assert "10.200.0.4" not in output.split("chain postrouting")[0]
+    monkeypatch.setattr(module, "NODE", "n2")
+    assert module.private_entry() is None
+    monkeypatch.setattr(module, "NODE", "n1")
+    (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["n1"], "nodes": nodes,
+                                                    "public": {"address": "203.0.113.5/24"}}))
+    assert module.private_entry() is None
+    assert module.public_ingress() == "203.0.113.5"
+    (tmp_path / "site.json").write_text(json.dumps({"private": True, "nodes": nodes}))
+    assert module.private_entry() is None
+    # A site that dropped its public address keeps no bound address: the
+    # interface went with it, so only the connections are flushed.
+    (tmp_path / "site.json").write_text(json.dumps({"exit_nodes": ["n1"], "nodes": nodes}))
+    monkeypatch.setattr(module, "PUBLIC_IPS", tmp_path / "public-ips.json")
+    (tmp_path / "public-ips.json").write_text(json.dumps({"203.0.113.9": "10.200.1.10"}))
+    flushed = []
+    monkeypatch.setattr(module, "conntrack_flush", flushed.append)
+    module.public_addresses_release()
+    assert flushed == ["203.0.113.9"]
+    assert json.loads((tmp_path / "public-ips.json").read_text()) == {}
+
+
 def test_a_machine_without_ssh_admits_its_declared_ports_only(monkeypatch):
     module = load("node-agent.py")
     talos = dict(MACHINE, service_ports=[50000, 6443])

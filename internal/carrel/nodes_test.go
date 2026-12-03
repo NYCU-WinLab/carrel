@@ -290,12 +290,20 @@ func TestReconcileContinuesPastAnUnreachableNode(t *testing.T) {
 	}
 }
 
-func TestValidateNodesNeedsTheSiteAddressAndOrigin(t *testing.T) {
+// A site may have no public address (#1252), and an origin defaults to
+// carrel.<domain>; a public address that is set must be IPv4.
+func TestValidateNodesChecksTheSiteAddressAndOrigin(t *testing.T) {
 	nodes := []NodeConfig{{Name: "carrel01", Target: "carrel-node"}}
 	if err := (Config{Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []Config{{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}, {Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {
+	if err := (Config{Nodes: nodes, Origin: "https://carrel.winlab.tw", Domain: defaultDomain, Database: "x.db"}).Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if c := (Config{Nodes: nodes, Domain: defaultDomain, Database: "x.db"}).WithDefaults(); c.Origin != "https://carrel."+defaultDomain || c.Validate() != nil {
+		t.Fatalf("no origin: %q %v", c.Origin, c.Validate())
+	}
+	for _, c := range []Config{{Nodes: nodes, PublicAddress: "fe80::1", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "x", Origin: "https://carrel.winlab.tw", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Database: "x.db"}, {Nodes: nodes, PublicAddress: "140.113.60.184", Origin: "https://carrel.winlab.tw"}} {
 		if err := c.Validate(); err == nil {
 			t.Fatalf("accepted %+v", c)
 		}

@@ -21,6 +21,25 @@ LAB = {
 }
 
 
+def test_lab_site_without_public_masquerades_out_of_its_exit_nodes():
+    # #1252: no public address, no public interface; each exit node sends
+    # egress out of its uplink, and tenants get no entry to the underlay.
+    site = {k: v for k, v in LAB.items() if k != "public"}
+    layout = mod.site_layout("n1", site)
+    assert layout["public"] is None
+    assert layout["entry_snat"] is True
+    assert layout["entries"] == []
+    assert layout["protected"] == ["10.9.0.1/32", "10.9.0.2/32"]
+    assert mod.site_layout("n2", site)["entry_snat"] is False
+    assert mod.site_layout("n1", LAB)["entry_snat"] is False
+    nft = mod.entry_snat_nft("vmbr0")
+    assert 'iifname "xvrf_tenants" oifname "vmbr0" counter masquerade' in nft
+    assert "10.200.0.0" not in nft
+    for extra in ({"ipv6": {}}, {"public_entries": []}, {"uplink_interface": "bad name"}):
+        with pytest.raises(SystemExit):
+            mod.site_layout("n1", dict(site, **extra))
+
+
 def test_private_site_has_no_exit_nodes_public_or_entries():
     layout = mod.site_layout("n1", PRIVATE)
     assert layout["exit_nodes"] == []
