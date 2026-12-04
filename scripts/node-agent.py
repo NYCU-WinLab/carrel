@@ -1169,7 +1169,9 @@ def site_nft(sites):
     (ct direction reply, same addresses and port). There is no blanket
     established or related accept: a forged ICMP error or a reply to a flow
     that never crossed SITE_DEV matches nothing, and when a grant goes away
-    its rules go with it, cutting the flows it allowed. Allowed: from the
+    its rules go with it, cutting the flows it allowed. The one related
+    packet let through is ICMP fragmentation-needed for an allowed flow
+    (#1143), so path MTU discovery works across the tunnel. Allowed: from the
     site, its owner's lab (both ways, network_access "tenant"), the jump
     host's SSH and its DNAT targets; into the site, SSH from the jump host.
 
@@ -1205,9 +1207,13 @@ def site_nft(sites):
         access = site.get("network_access")
         if access not in ("tenant", "restricted"):
             raise ValueError("a private site needs network_access tenant or restricted")
+        # Each allowed flow by its first direction's addresses, for the
+        # path MTU errors below.
+        flows = [(own, SITE_JUMP), (SITE_JUMP, own)]
         if access == "tenant":
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab} accept')
             egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
+            flows += [(own, lab), (lab, own)]
         for t in site.get("dnat", []):
             ip = ipaddress.IPv4Address(t["ip"])
             # The owner's own lab /24 only (#1146), never another tenant's,
@@ -1218,6 +1224,7 @@ def site_nft(sites):
                 raise ValueError("invalid DNAT protocol")
             port = integer(t["port"], 1, 65535)
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
+            flows.append((own, ip))
             egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} ct direction reply accept')
         for t in site.get("entries", []):
             # A lab port or name an admin approved for a machine of the site
@@ -1234,6 +1241,15 @@ def site_nft(sites):
             port = integer(t["port"], 1, 65535)
             egress.append(f'oifname "{dev}" ip saddr {source} ip daddr {ip} {t["proto"]} dport {port} accept')
             ingress.append(f'iifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {source} ct direction reply accept')
+            flows.append((source, ip))
+        # Fragmentation needed for a packet of an allowed flow, either way
+        # (#1143, RFC 1191): related to that flow by conntrack, whose first
+        # direction must be one this site was allowed. No blanket related
+        # accept: any other ICMP error still drops.
+        frag = "icmp type destination-unreachable icmp code frag-needed ct state related"
+        for src, dst in dict.fromkeys(flows):
+            ingress.append(f'iifname "{dev}" {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
+            egress.append(f'oifname "{dev}" {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
     return f"""add table inet carrel_site
 flush table inet carrel_site
 table inet carrel_site {{
