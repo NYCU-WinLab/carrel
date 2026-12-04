@@ -551,6 +551,23 @@ func TestPullErrorHidesTheAnswer(t *testing.T) {
 	if pullError(leaky, nil) != leaky {
 		t.Fatal("an anonymous pull keeps its error")
 	}
+	if got := pullError(errors.New("no child with platform linux/amd64 in index x"), auth).Error(); !strings.Contains(got, "no linux/amd64 variant") {
+		t.Fatalf("platform reason lost: %s", got)
+	}
+}
+
+// GitLab's token service lives on gitlab.com: the password may go there,
+// and still nowhere else (#260).
+func TestCredentialGuardKnowsGitLabsRealm(t *testing.T) {
+	next := &recordTrip{}
+	gl := guardCredentials(next, "registry.gitlab.com")
+	for raw, ok := range map[string]bool{"https://gitlab.com/jwt/auth": true, "https://registry.gitlab.com/v2/": true, "https://evil.example/jwt/auth": false} {
+		req, _ := http.NewRequest("GET", raw, nil)
+		req.Header.Set("Authorization", "Basic dTpw")
+		if _, err := gl.RoundTrip(req); (err == nil) != ok {
+			t.Fatalf("%s: %v", raw, err)
+		}
+	}
 }
 
 // A cancelled build stops the merge, not only its network reads (#234).

@@ -1659,7 +1659,9 @@ to tenant networks, one instance per `reuse` service.
    host. The desired state marks a version whose image is on that registry (`has_auth`), the host
    fetches the credentials from `GET /services/v1/agent/auth` to pull it, and an image on any
    other registry is pulled without them. The credentials belong to the tenant: any member can
-   deploy any image the stored token can read on that registry.
+   deploy any image the stored token can read on that registry. They go only to that registry
+   and its known token service: Docker Hub's `auth.docker.io` and GitLab's `gitlab.com` beside
+   registries that serve their own, such as ghcr.io and quay.io (#260).
    The image pull is built: 5.6 seconds for
    `traefik/whoami` from Docker Hub, 6.7 seconds for the 118 MB test image from a tarball, both
    from image to `asleep`.
