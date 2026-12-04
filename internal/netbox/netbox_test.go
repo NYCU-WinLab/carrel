@@ -2,7 +2,9 @@ package netbox
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,14 +73,19 @@ func TestARefusalCarriesNoBody(t *testing.T) {
 	}
 }
 
-func TestAV2TokenSecretAloneIsRedacted(t *testing.T) {
-	if got := redact("invalid secret 0123456789ABCDEF0123456789abcdef", "Bearer nbt_abcdefgh.0123456789abcdef0123456789abcdef"); strings.Contains(got, "0123456789") {
-		t.Fatal(got)
+// No body reaches the error, whatever its status or shape: an echo of the
+// token can hide in any form and any field (#1243).
+func TestNoBodyReachesTheError(t *testing.T) {
+	auth := "Token 0123456789abcdefABCDEF0123456789abcdef01"
+	b64 := base64.StdEncoding.EncodeToString([]byte(auth))
+	for _, status := range []int{400, 404, 407, 409, 500, 502} {
+		for _, body := range []string{`{"detail":"A device with this name already exists."}`, `{"` + b64 + `":["x"]}`, `<html>` + b64 + `</html>`, ``} {
+			if got := errorDetail(status, []byte(body), nil); got != "(body withheld)" {
+				t.Errorf("%d %s: %q", status, body, got)
+			}
+		}
 	}
-}
-
-func TestATokenOfOtherBytesWithholdsTheBody(t *testing.T) {
-	if got := redact("bad request", "Token \xff\xfe0123456789abcdef"); got != "(body withheld)" {
-		t.Fatal(got)
+	if got := errorDetail(400, nil, io.ErrUnexpectedEOF); got != "(body incomplete)" {
+		t.Error(got)
 	}
 }
