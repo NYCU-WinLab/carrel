@@ -81,6 +81,21 @@ func recentIssuance(s *Store) []certificateRecord {
 	return out
 }
 
+// certificateBudgetFull reports whether cap certificates were issued in the
+// last 7 days. When it is full, readyAt is when the oldest of them leaves the
+// window and one more can be issued.
+func certificateBudgetFull(s *Store, cap int) (readyAt float64, full bool) {
+	issued := recentIssuance(s)
+	if len(issued) < cap {
+		return 0, false
+	}
+	earliest := now()
+	for _, c := range issued {
+		earliest = min(earliest, float64(c.IssuedAt))
+	}
+	return earliest + 7*86400, true
+}
+
 // portGrant forwards a public port on the exit node to a machine, or to a
 // virtual address (VIP holds its id, VMID is 0, IP its address; issue #146).
 // Special marks a public port outside the tenant's block, granted through

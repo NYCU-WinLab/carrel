@@ -126,12 +126,8 @@ func (e *Execution) EnsureCertificate(t D) D {
 	n := integer(t["n"])
 	_, has := certificateOf(e.S, n, str(t["slug"]))
 	if !has {
-		if issued := recentIssuance(e.S); len(issued) >= 30 {
-			earliest := now()
-			for _, c := range issued {
-				earliest = min(earliest, float64(c.IssuedAt))
-			}
-			return D{"state": "queued", "ready_at": earliest + 7*86400}
+		if readyAt, full := certificateBudgetFull(e.S, e.P.Config.certificateCap()); full {
+			return D{"state": "queued", "ready_at": readyAt}
 		}
 	}
 	e.DomainRecord(t, false)
