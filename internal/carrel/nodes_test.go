@@ -646,3 +646,103 @@ func TestCheckConfigReadsUpgradedKeys(t *testing.T) {
 		t.Fatal("non-object content changed")
 	}
 }
+
+// A release that a node missed holds the private sites again, and a second
+// pass withdraws the peers the other nodes took (#1246). The hold row stays
+// until a clean pass, so a restart in between comes back held.
+func TestARestoreReleaseANodeMissedHoldsAgain(t *testing.T) {
+	fastGatewayRetries(t)
+	p, b, _ := nodeFixture(t)
+	id, err := p.Store.PairedSiteAdd(siteKindPrivate, 1, "alice", privatePrefix(1), []NodeConfig{{Name: "pve1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Store.PairedSiteState(id, siteActive); err != nil {
+		t.Fatal(err)
+	}
+	p.recordSiteKey("s1-pve1", keyA)
+	p.Store.SitePut(restoreHoldKind, restoreHoldID, D{"at": "then"})
+	p.loadRestoreHold()
+	var mu sync.Mutex
+	peers := []int{}
+	down, siteError := "node-02", false
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			mu.Lock()
+			defer mu.Unlock()
+			if target == "node-01" {
+				peers = append(peers, len(arr(obj(r["state"])["site_peers"])))
+				if siteError {
+					return D{"sites": D{"error": "nft failed"}}, nil
+				}
+			}
+			if target == down {
+				return nil, Failure{D{"ok": false, "error": D{"code": "backend_unavailable"}}}
+			}
+			return D{}, nil
+		}
+		return inner(r, target)
+	}
+	run := func() D {
+		settleGateway(t, p)
+		return p.execution(context.Background()).Admin("reconcile_run", D{"restore_done": true}, nil)
+	}
+	held := func(r D, want []int) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		if r["private_sites_held"] != true || r["private_sites_released"] != nil || !p.privateSitesHeld.Load() || !p.restoreHeld() ||
+			p.Store.SiteGet(restoreHoldKind, restoreHoldID)["at"] != "then" || !equal(peers, want) {
+			t.Fatalf("peers %v: %s", peers, encoded(r))
+		}
+		peers = peers[:0]
+	}
+	// node-02 is down: the first pass carries the site's peer, the second
+	// takes it away again.
+	held(run(), []int{1, 0})
+	// The exit node cannot apply the sites: the same.
+	mu.Lock()
+	down, siteError = "", true
+	mu.Unlock()
+	r := run()
+	held(r, []int{1, 0})
+	if !equal(r["release_missed_nodes"], []string{"carrel01"}) || r["private_sites_withdraw_error"] == nil {
+		t.Fatal(encoded(r))
+	}
+	// A restart while the release was unconfirmed comes back held.
+	p.privateSitesHeld.Store(false)
+	p.loadRestoreHold()
+	if !p.privateSitesHeld.Load() {
+		t.Fatal("a restart lost the hold")
+	}
+	mu.Lock()
+	siteError = false
+	mu.Unlock()
+	r = run()
+	if r["private_sites_released"] != true || p.restoreHeld() {
+		t.Fatal(encoded(r))
+	}
+	settleGateway(t, p)
+}
+
+// On a lab of 1 node the exit node's reply is result.node: its site error
+// keeps the hold too (#1246).
+func TestASingleNodeSiteErrorKeepsTheHold(t *testing.T) {
+	fastGatewayRetries(t)
+	p, b := fixture(t)
+	p.Store.SitePut(restoreHoldKind, restoreHoldID, D{"at": "then"})
+	p.loadRestoreHold()
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			return D{"sites": D{"error": "nft failed"}}, nil
+		}
+		return inner(r, target)
+	}
+	r := p.execution(context.Background()).Admin("reconcile_run", D{"restore_done": true}, nil)
+	settleGateway(t, p)
+	if r["private_sites_held"] != true || !p.restoreHeld() || len(arr(r["release_missed_nodes"])) != 1 || r["private_sites_withdraw_error"] == nil {
+		t.Fatal(encoded(r))
+	}
+}

@@ -165,9 +165,19 @@ func TestPrivateSiteCertificate(t *testing.T) {
 	if code, _ := fetchCert(t, client, srv.URL, token, key); code != 403 {
 		t.Fatalf("held fetch: %d", code)
 	}
-	p.privateSitesHeld.Store(false)
+	// A release in progress (#1246): the agent signs in, but no certificate
+	// until the release is confirmed and its row goes.
+	p.Store.SitePut(restoreHoldKind, restoreHoldID, D{"at": now()})
+	p.releaseRestoreHold()
 	if c := claimAs(pairing, node, leaf); c != 200 {
 		t.Fatalf("released sign-in: %d", c)
+	}
+	if code, _ := fetchCert(t, client, srv.URL, token, key); code != 403 {
+		t.Fatalf("fetch while the release is unconfirmed: %d", code)
+	}
+	p.commitRestoreRelease()
+	if code, _ := fetchCert(t, client, srv.URL, token, key); code != 200 {
+		t.Fatalf("fetch after the release: %d", code)
 	}
 
 	// Revoked: no sign-in and no new certificate.

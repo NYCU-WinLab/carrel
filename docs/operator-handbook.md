@@ -486,8 +486,11 @@ To restore the control plane (rehearsed on staging, #571):
      made after the archive. Let the owner save what they need, then remove them
      (`pct destroy` or `qm destroy`). A new machine can take such a VMID, and on the same tenant and
      node carrel would take the old guest for the new machine.
-8. Then run `reconcile_run` with `restore_done: true`, which lifts the hold on private sites. A
-   reconcile that fails keeps the hold: fix the cause and run it again.
+8. Then run `reconcile_run` with `restore_done: true`, which lifts the hold on private sites. The
+   hold ends only after a pass that every node took and whose exit node applied the sites. A
+   reconcile that fails, or one that lists `release_missed_nodes`, keeps the hold and takes the
+   sites' peers back: fix those nodes and run it again. No private site gets a new certificate
+   until the hold ends.
    Check that `node_list` shows every node connected and that a member's name and port answer,
    and create and delete one machine.
 
