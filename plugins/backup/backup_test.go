@@ -404,6 +404,29 @@ func TestALastingRefusalFailsTheRemoval(t *testing.T) {
 	}
 }
 
+// A refused resend of a removal whose first answer was lost proves nothing:
+// the first removal may still run, so the run waits for it (#1249).
+func TestARefusedResendOfALostRemovalWaits(t *testing.T) {
+	s, f := setup(t)
+	op, _ := start(t, s, "run", "run-0", 10100, "running", nil)
+	finish(t, s, op)
+	f.lose = true
+	op, err := start(t, s, "disable", "off", 10100, "running", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.refuseRemoval = http.StatusForbidden
+	s.now = func() time.Time { return time.Now().Add(2 * resendAfter) }
+	for range 3 {
+		if op, err = s.GetOperation(context.Background(), &pluginpb.GetRequest{IdempotencyKey: op.IdempotencyKey}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if op.Done || f.sent < 3 {
+		t.Fatalf("%+v sent %d", op, f.sent)
+	}
+}
+
 // A restore runs on a stopped machine, from a backup of this machine, only
 // while the machine's resources are as the backup has them.
 func TestARestore(t *testing.T) {
@@ -497,6 +520,7 @@ func TestComparableSeesMediaAndMissingDisks(t *testing.T) {
 		{"ide2", "local:iso/debian.iso,media=cdrom", "none,media=cdrom", false},
 		{"ide2", "local:iso/debian.iso,media=cdrom", "local:iso/debian.iso,media=cdrom", true},
 		{"ide2", "local-lvm:vm-10100-cloudinit,media=cdrom", "other:vm-10100-cloudinit,media=cdrom", true},
+		{"ide2", "/dev/sr0,media=cdrom", "/dev/sr1,media=cdrom", false},
 		{"scsi1", "", "local-lvm:vm-10100-disk-1", false},
 		{"scsi0", "local-lvm:vm-10100-disk-0,size=10G", "zfs:vm-10100-disk-0,size=10G", true},
 	} {

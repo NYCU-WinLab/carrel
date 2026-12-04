@@ -398,10 +398,13 @@ func comparable(k, v string) string {
 	// (#1249.1). A cloud-init drive is made anew, so only its kind counts.
 	if strings.Contains(v, "media=cdrom") {
 		medium, _, _ := strings.Cut(v, ",")
-		if medium == "none" || medium == "cdrom" || strings.Contains(medium, ":iso/") {
-			return "cdrom=" + medium
+		// A cloud-init drive is remade for the guest, on whatever storage:
+		// its volume, vm-<vmid>-cloudinit, may differ. Any other medium (an
+		// ISO, a host device, none, the physical drive) must be the same.
+		if _, volume, ok := strings.Cut(medium, ":"); ok && strings.HasSuffix(volume, "-cloudinit") {
+			return "cdrom"
 		}
-		return "cdrom"
+		return "cdrom=" + medium
 	}
 	for _, part := range strings.Split(v, ",") {
 		if size, ok := strings.CutPrefix(part, "size="); ok {
@@ -488,7 +491,7 @@ func (s *server) send(ctx context.Context, r *run, first bool) (refused bool, er
 	case errors.As(err, &api) && first:
 		r.Done, r.State, r.Error = true, "failed", api.Error()
 		refused = true
-	case errors.As(err, &api) && r.Phase == "remove" && lasting(api):
+	case errors.As(err, &api) && r.Phase == "remove" && lasting(api) && !r.resend:
 		// The backup is still there, so PVE refused this removal itself, and
 		// would refuse it again every time it is sent (#1249).
 		r.Done, r.State, r.Error = true, "failed", api.Error()
@@ -675,7 +678,11 @@ func (s *server) remove(ctx context.Context, r *run) {
 	}
 	if r.Removing != "" {
 		if r.UPID == "" && s.now().Sub(time.Unix(r.SentAt, 0)) >= resendAfter {
+			// The first request's answer was lost, so its removal may still
+			// run: a refusal of this one proves nothing (#1249).
+			r.resend = true
 			_, _ = s.send(ctx, r, false)
+			r.resend = false
 		} else if r.UPID != "" {
 			// The removal ended and the backup is still there.
 			r.Done, r.State, r.Error = true, "failed", "PVE could not remove backup "+r.Removing
