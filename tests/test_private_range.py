@@ -129,6 +129,8 @@ def test_a_lab_machine_reaches_its_owners_private_sites(monkeypatch, tmp_path):
                 "network_access": "tenant",
             },
             {"site": 6, "prefix": "nope", "owner_lab_prefix": "10.200.17.0/24", "network_access": "tenant"},
+            # No network_access: never read as tenant (#1146).
+            {"site": 7, "prefix": "10.7.17.0/24", "owner_lab_prefix": "10.200.17.0/24"},
         ],
     }
     from test_ipv6_off_golden import machine

@@ -3402,9 +3402,16 @@ def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
     assert not calls
 
 
-def test_site_nft_reads_a_saved_state_without_network_access_as_tenant():
-    # A state saved by a release before #1146 has no network_access; its
-    # boot replay must still bring the star up.
+def test_site_access_is_required_live_and_migrated_at_replay():
+    # A live state must name network_access; a state saved before #1146 has
+    # none and meant "tenant", which boot replay migrates.
     module = load("node-agent.py")
     legacy = {k: v for k, v in SITE_STAR[0].items() if k != "network_access"}
-    assert module.site_nft([legacy]) == module.site_nft([SITE_STAR[0]])
+    with pytest.raises(ValueError):
+        module.site_nft([legacy])
+    peer = {"site": 5, "public_key": "k", "prefix": "10.5.1.0/24"}
+    restricted = dict(peer, site=6, network_access="restricted")
+    migrated = module.legacy_site_access({"site_peers": [peer, restricted], "ports": []})
+    assert migrated["site_peers"] == [dict(peer, network_access="tenant"), restricted]
+    assert migrated["ports"] == []
+    assert module.legacy_site_access({}) == {}

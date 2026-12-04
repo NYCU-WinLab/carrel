@@ -273,7 +273,7 @@ def owner_site_prefixes(state, n):
     lab = f"10.200.{n}.0/24"
     out = []
     for p in state.get("site_peers") or []:
-        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access", "tenant") != "tenant":
+        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access") != "tenant":
             continue
         try:
             net = ipaddress.IPv4Network(p.get("prefix"))
@@ -1187,10 +1187,10 @@ def site_nft(sites):
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} tcp sport 22 ip daddr {own} ct direction reply accept')
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} tcp dport 22 accept')
         ingress.append(f'iifname "{dev}" ip saddr {own} tcp sport 22 ip daddr {SITE_JUMP} ct direction reply accept')
-        # The control plane always sends it (#1146); a state saved by an
-        # older release has none and meant "tenant", so a boot replay of it
-        # still brings the star up. Any other value is refused.
-        access = site.get("network_access", "tenant")
+        # Required (#1146): the control plane always sends it, and a missing
+        # one is never read as "tenant". A state saved before it existed is
+        # migrated at boot replay (legacy_site_access).
+        access = site.get("network_access")
         if access not in ("tenant", "restricted"):
             raise ValueError("a private site needs network_access tenant or restricted")
         if access == "tenant":
@@ -1290,10 +1290,10 @@ def sites(state):
 
 def site_apply(state):
     peers = site_peers(state)
-    access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
+    access = {integer(p["site"], 1, 99): p.get("network_access") for p in state.get("site_peers", [])}
     entries = site_entries(state, peers)
     star = [
-        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
+        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o), "entries": entries.get(prefix, [])}
         for o, _, prefix in peers
     ]
     # The filter goes first, so the interface is never up without it; with no
@@ -2102,6 +2102,16 @@ WantedBy=multi-user.target
 PENDING = STATE / "reconcile.pending"
 
 
+def legacy_site_access(state):
+    """A saved state from before #1146 sends no network_access on its site
+    peers; that release read the missing key as "tenant". Only boot replay
+    migrates it: a live reconcile must name it."""
+    peers = state.get("site_peers")
+    if not isinstance(peers, list):
+        return state
+    return dict(state, site_peers=[dict(p, network_access="tenant") if isinstance(p, dict) and "network_access" not in p else p for p in peers])
+
+
 def replay():
     """At boot, bring back what lives only in /run: private DHCP namespaces and
     VPN interfaces, from the state the last reconcile stored.
@@ -2119,7 +2129,7 @@ def replay():
         return {"replayed": False, "skipped": "pending reconcile"}
     with (STATE / "node.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads(saved.read_text())
+        state = legacy_site_access(json.loads(saved.read_text()))
         # Every node runs private_dhcp: it also turns IPv6 off on the private
         # bridges and cleans stale namespaces. Only the first exit node serves;
         # vpn() and ipv6() check public_ingress() themselves.
