@@ -37,8 +37,9 @@ func (e *Execution) ForgetPluginRecord(a D) D {
 	}
 	if found.DeletingBy != "" {
 		// A delete that failed after its start was sent, with no end heard,
-		// may still run on the node until the plugin run limit ends it. Past
-		// that limit, or once its row is pruned (30 days), nothing runs.
+		// may still run on the node. Carrel stops following it at the plugin
+		// run limit, and no plugin task holds a deleted VMID longer in normal
+		// use; the admin checks the storage before forgetting anyway.
 		if op := e.S.Get("operations", found.DeletingBy); op != nil {
 			plug := obj(op["plugin"])
 			unended := boolean(plug["start_sent"]) && !boolean(plug["ended"])
@@ -47,7 +48,7 @@ func (e *Execution) ForgetPluginRecord(a D) D {
 				since = num(op["updated_at"])
 			}
 			if !slices.Contains(terminal, str(op["state"])) || (unended && now()-since < pluginMaxRun.Seconds()) {
-				fail("conflict", "A delete of this record may still run on its node; wait for it to end, at most the plugin run limit of 2 hours", D{"recovery": "retry", "operation": found.DeletingBy, "retry_after_seconds": int(pluginMaxRun.Seconds())})
+				fail("conflict", "A delete of this record may still run on its node; try again after the plugin run limit of 2 hours from its start", D{"recovery": "retry", "operation": found.DeletingBy, "retry_after_seconds": max(int(since+pluginMaxRun.Seconds()-now()), 1)})
 			}
 		}
 	}
