@@ -1,6 +1,9 @@
 package carrel
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSiteOpenTo(t *testing.T) {
 	p, _ := fixture(t)
@@ -80,5 +83,49 @@ func TestUsableSitesAppliesAccess(t *testing.T) {
 	e.Op = D{"site": "gpu"}
 	if s := e.siteFor(D{"n": 1}, D{}); s.Name != "gpu" {
 		t.Fatalf("op site: %v", s.Name)
+	}
+}
+
+func TestCatalogSitesShowAccess(t *testing.T) {
+	p, _ := fixture(t)
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{
+		{Name: "b09", Nodes: []NodeConfig{{Name: "n1", Target: "t1"}}},
+		{Name: "gpu", Nodes: []NodeConfig{{Name: "n2", Target: "t2"}}},
+		{Name: "lab2", Nodes: []NodeConfig{{Name: "n3", Target: "t3"}}},
+	}
+	e := &Execution{P: p, S: p.Store}
+	access := func(list []D, name string) D {
+		for _, s := range list {
+			if s["name"] == name {
+				return obj(s["access"])
+			}
+		}
+		t.Fatal("no site", name)
+		return nil
+	}
+	if a := access(e.catalogSites(D{"n": 1}), "b09"); a["mode"] != "open" || a["usable"] != true {
+		t.Fatal(a)
+	}
+	p.Store.SitePut(siteAccessKind, "gpu", D{"mode": "limited", "tenants": []int{2}, "groups": []string{"secret-*"}})
+	p.Store.SitePut(siteAccessKind, "lab2", D{"mode": "request", "tenants": []int{2}})
+	list := e.catalogSites(D{"n": 1})
+	if a := access(list, "gpu"); a["mode"] != "limited" || a["usable"] != false || a["request_with"] != nil {
+		t.Fatal(a)
+	}
+	if a := access(list, "lab2"); a["mode"] != "request" || a["usable"] != false || a["request_with"] != "request_create" || a["kind"] != "site" {
+		t.Fatal(a)
+	}
+	if s := string(encoded(list)); strings.Contains(s, "secret-") {
+		t.Fatal("rule leaked", s)
+	}
+	if a := access(e.catalogSites(D{"n": 2}), "lab2"); a["usable"] != true || a["request_with"] != nil {
+		t.Fatal(a)
+	}
+	if a := access(e.catalogSites(nil), "gpu"); a["usable"] != false {
+		t.Fatal(a)
+	}
+	if a := access(e.catalogSites(nil), "b09"); a["usable"] != true {
+		t.Fatal(a)
 	}
 }

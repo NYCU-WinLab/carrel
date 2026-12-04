@@ -1845,6 +1845,11 @@ A site's capabilities and plugins are known to the control plane, and `catalog_g
 `sites[].features` and `sites[].plugins`. A tool whose feature a site lacks fails there with a
 message that says what is missing and names the sites that have it.
 
+Each `sites[]` entry also has `access: {mode, usable}` (`open`, `limited` or `request`). Closed sites are
+listed so a tenant can ask for them; the rule's tenants and groups are never shown. A `request` site the
+tenant cannot use yet adds `request_with: request_create` and `kind: site`. With no tenant, open sites
+are usable.
+
 | Group | Tools | Placement | Needs from a site |
 |---|---|---|---|
 | Machines | `machine_create`, `_list`, `_get`, `_delete`, `_power`, `_resize`, `_rename`, `_access`, `_metrics`, `_media`, `_console_url`, `_nic_attach`, `_nic_detach` | core | Proxmox and guest storage |
