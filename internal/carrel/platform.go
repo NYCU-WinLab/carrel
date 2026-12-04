@@ -617,7 +617,7 @@ func (e *Execution) MachineSpec(t, a D, dry bool) D {
 	}
 	m := merge(spec, D{"name": a["name"], "kind": kind, "image": image, "ssh_keys": keys, "nested_virt": boolean(a["nested_virt"]), "swap_mb": intAt(a, "swap_mb", swap), "packages": arr(a["packages"]), "runcmd": arr(a["runcmd"]), "health_checks": arr(a["health_checks"]), "network_access": textAt(a, "network_access", "tenant"), "readiness_token": token, "guest_management": 1, "nics": []D{}})
 	if boolean(a["ipv6"]) {
-		if e.P.home().IPv6Prefix == "" {
+		if !e.siteHasIPv6(t, a) {
 			fail("invalid", "This site has no IPv6", D{"recovery": "revise_request"})
 		}
 		if tenantImage {
@@ -812,6 +812,15 @@ func importOwnerChecks() []D {
 		{"id": "old_addresses", "check": "Rebind applications that still listen on or connect to the old addresses"},
 		{"id": "resolvers", "check": "Set the resolvers by hand if cloud-init does not rewrite them (Alpine)"},
 	}
+}
+
+// siteHasIPv6 reports whether the site the machine a would create on has
+// IPv6. A private site has none (PLAN 8.4); where the site is not yet
+// decided, the home site answers, as before sites had names.
+func (e *Execution) siteHasIPv6(t, a D) bool {
+	at := e.P.home()
+	_ = attempt(func() { at = e.siteFor(t, a) })
+	return at.IPv6Prefix != ""
 }
 
 // noPublicAddress reports a lab site with no public address (#1252) for the
