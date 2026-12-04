@@ -3715,7 +3715,6 @@ def create(m):
     integer(m["memory_mb"], 512, 131072)
     integer(m["disk_gb"], 10, 1000)
     n = m["tenant_n"]
-    new_vm = not exists
     tags = f"carrel;tenant-{n}"
     keyfile = STATE / f"{vmid}.pub"
     if not m.get("service_ports"):
@@ -3778,7 +3777,9 @@ def create(m):
             "--nameserver",
             nameserver(n),
             "--cicustom",
-            cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development"), pin=new_vm or (SNIPPETS / f"carrel-{vmid}-meta.json").exists()),
+            # No pin=True yet (#1375): migration, thaw (#1377) and reset_access
+            # (#1379) must carry the meta file first, or a pinned VM breaks.
+            cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development")),
             *([] if m.get("service_ports") else ["--ciuser", "user", "--sshkeys", keyfile]),
             "--onboot",
             "1",

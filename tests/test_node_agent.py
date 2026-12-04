@@ -3064,6 +3064,36 @@ def test_a_database_create_adds_its_data_disk_once(monkeypatch, tmp_path):
     assert not [c for c in calls if "--scsi1" in c]
 
 
+def test_create_does_not_pin_the_instance_id_yet(monkeypatch, tmp_path):
+    # The pin waits for #1377 and #1379: migrate, thaw and reset_access do not
+    # carry the meta file yet, so a new VM must not get meta= in --cicustom.
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "SNIPPETS", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
+    monkeypatch.setattr(module, "cloud_init_files", lambda m: {})
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    calls = []
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kw: calls.append(kw) or "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    monkeypatch.setattr(module, "run", lambda *a, **k: "status: running")
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(
+        module, "pve_get", lambda path: {"template": 1, "scsi0": "local-zfs:base-9010-disk-0"}
+    )
+    real_exists = module.Path.exists
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: False if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
+    )
+    assert module.create(dict(MACHINE))["state"] == "running"
+    assert calls and not any(kw.get("pin") for kw in calls)
+    assert not (tmp_path / "carrel-10100-meta.json").exists()
+
+
 def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
     module = load("node-agent.py")
     monkeypatch.setattr(module, "STATE", tmp_path)
