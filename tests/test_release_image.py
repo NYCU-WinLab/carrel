@@ -104,12 +104,16 @@ def test_a_snapshot_section_never_makes_a_tenant_vm_look_like_an_import(tmp_path
             module.build(vmid, "debian-13-minimal-ccc", "/tmp/image.qcow2", "local-lvm")
 
 
-def test_a_template_whose_conversion_stopped_is_rebuilt(tmp_path, monkeypatch):
-    # qm template writes template: 1 before the disk becomes a base volume.
+def test_a_template_whose_conversion_has_not_finished_is_left_alone(tmp_path, monkeypatch):
+    # qm template writes template: 1 before the disk becomes a base volume,
+    # and a PVE worker may still finish it (#1303 review).
     module = load_build_templates(tmp_path, monkeypatch)
     text = "name: carrel-template-debian-13-minimal-ccc\ntags: carrel-template\ntemplate: 1\nscsi0: local-lvm:vm-9010-disk-0\n"
     conf(tmp_path, "n1", 9010, text)
-    assert module.state(text, "debian-13-minimal-ccc", "local-lvm") == "unfinished"
+    assert module.state(text, "debian-13-minimal-ccc", "local-lvm") == "converting"
     assert (
         module.state(done("debian-13-minimal-ccc", 9010, "old"), "debian-13-minimal-ccc", "local-lvm") is None
     )
+    monkeypatch.setattr(module, "run", lambda *a: pytest.fail("ran " + " ".join(map(str, a))))
+    with pytest.raises(RuntimeError, match="no base disk yet"):
+        module.build(9010, "debian-13-minimal-ccc", "/tmp/image.qcow2", "local-lvm")

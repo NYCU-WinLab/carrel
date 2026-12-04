@@ -77,6 +77,10 @@ def state(text, name, storage):
         return "finished"
     if cfg.get("template") == "1" and ":base-" in cfg.get("scsi0", ""):
         return None  # a finished template on another storage stays as it is
+    if cfg.get("template") == "1":
+        # qm template writes this before the disk becomes a base volume, and
+        # a PVE worker may still finish it: never removed here (#1303 review).
+        return "converting"
     return "unfinished"
 
 
@@ -111,6 +115,11 @@ def build(vmid, name, path, storage):
         found = state(local.read_text(), name, storage) if vmid in TEMPLATE_IDS else None
         if found == "finished":
             return
+        if found == "converting":
+            raise RuntimeError(
+                f"Template {vmid} has template: 1 but no base disk yet; wait for its qm template task, "
+                f"or remove it with qm destroy {vmid} once no task runs, and run this again"
+            )
         if found != "unfinished":
             raise RuntimeError("Refusing occupied template VMID")
         run("qm", "destroy", vmid, "--purge", "1", "--destroy-unreferenced-disks", "1")
