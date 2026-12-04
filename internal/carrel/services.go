@@ -57,9 +57,10 @@ func (e *Execution) Service(t D, name any) D {
 	return f
 }
 
-// ServiceVersions lists a service's versions, newest first.
+// ServiceVersions lists a service's versions, newest first. A removed
+// version is a tombstone that only keeps its bytes charged: it is not listed.
 func (e *Execution) ServiceVersions(f D) []D {
-	vs := filter(e.S.Objects("service_versions", integer(f["tenant_n"])), func(v D) bool { return v["service"] == f["id"] })
+	vs := filter(e.S.Objects("service_versions", integer(f["tenant_n"])), func(v D) bool { return v["service"] == f["id"] && v["state"] != "removed" })
 	sort.Slice(vs, func(i, j int) bool { return integer(vs[i]["seq"]) > integer(vs[j]["seq"]) })
 	return vs
 }
@@ -245,7 +246,20 @@ func (e *Execution) prunedBytes(f D) float64 {
 			total += num(v["bytes"])
 		}
 	}
+	for _, v := range e.removedVersions(f) {
+		if str(v["version"]) != live {
+			total += num(v["bytes"])
+		}
+	}
 	return total
+}
+
+// removedVersions are f's tombstones: pruned versions whose files may still
+// be on the host, kept charged.
+func (e *Execution) removedVersions(f D) []D {
+	return filter(e.S.Objects("service_versions", integer(f["tenant_n"])), func(v D) bool {
+		return v["service"] == f["id"] && v["state"] == "removed"
+	})
 }
 
 // nextServiceVersion numbers versions across every service and every
@@ -415,12 +429,17 @@ func (e *Execution) pruneServiceVersions(f D) {
 		if i < keptServiceVersions || keep[str(v["version"])] {
 			continue
 		}
-		// Its files stay on the host until its next pass: charged until
-		// the host's report no longer lists the version.
-		if b := versionBytes(v); b > 0 {
-			e.Put("service_freeing", v["id"], integer(f["tenant_n"]), D{"id": v["id"], "service": f["id"], "version": v["version"], "bytes": b})
+		// Its files stay on the host until its next pass: the record stays
+		// as a removed tombstone and stays charged until the host's report
+		// no longer lists the version. A version with no known bytes holds
+		// nothing on disk and is deleted.
+		b := versionBytes(v)
+		if b <= 0 {
+			e.S.Remove("service_versions", v["id"])
+			continue
 		}
-		e.S.Remove("service_versions", v["id"])
+		v["state"], v["bytes"] = "removed", b
+		e.Put("service_versions", v["id"], integer(f["tenant_n"]), v)
 	}
 }
 
@@ -433,7 +452,7 @@ func (e *Execution) removeServices(fs []D) {
 // dropServices is removeServices inside the caller's transaction.
 func (tx *Execution) dropServices(fs []D) {
 	for _, f := range fs {
-		for _, v := range tx.ServiceVersions(f) {
+		for _, v := range append(tx.ServiceVersions(f), tx.removedVersions(f)...) {
 			tx.S.Remove("service_versions", v["id"])
 		}
 		// A removed service is no longer reported, so nothing would clear
@@ -596,6 +615,11 @@ func (p *Platform) ServiceReport(ctx context.Context, token, source string, body
 			for _, v := range tx.S.Objects("service_freeing", n) {
 				if v["service"] == f["id"] && !listed[str(v["version"])] {
 					tx.S.Remove("service_freeing", v["id"])
+				}
+			}
+			for _, v := range tx.removedVersions(f) {
+				if !listed[str(v["version"])] {
+					tx.S.Remove("service_versions", v["id"])
 				}
 			}
 			for _, hv := range arr(h["versions"]) {
