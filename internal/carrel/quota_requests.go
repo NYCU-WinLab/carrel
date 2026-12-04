@@ -8,13 +8,15 @@ import (
 // quotaSite is the site a quota_set or quota_request names (#1044): empty
 // for the tenant-wide limit, else a configured site and a dimension that is
 // held per site. Omitting it never needs a choice, so a call written before
-// sites keeps working on a platform with several.
-func (e *Execution) quotaSite(dim string, a D) string {
+// sites keeps working on a platform with several. A private site counts only
+// when tenant t owns it: another tenant's private site is as unknown as a name
+// that is no site at all, so its name does not leak.
+func (e *Execution) quotaSite(t D, dim string, a D) string {
 	name := str(a["site"])
 	if name == "" {
 		return ""
 	}
-	private := e.P.privateNamed(name)
+	private := e.P.privateOwnedBy(name, integer(t["n"]))
 	if _, ok := e.P.siteNamed(name); !ok && !private {
 		names := []string{}
 		for _, s := range e.P.Sites() {
@@ -81,7 +83,7 @@ var quotaRequestKind = requestKind{
 	name: "quota", quotaAfter: true,
 	fingerprint: func(a D) D { return pick(a, "dimension", "amount", "reason", "until", "site") },
 	check: func(e *Execution, a, t D) D {
-		site := e.quotaSite(str(a["dimension"]), a)
+		site := e.quotaSite(t, str(a["dimension"]), a)
 		e.validateQuotaLimit(t, str(a["dimension"]), a["amount"], true, site)
 		validateGrantExpiry(a["until"])
 		fields := D{"dimension": a["dimension"], "amount": a["amount"], "until": a["until"]}

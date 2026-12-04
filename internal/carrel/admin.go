@@ -253,7 +253,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		site := str(r["site"])
 		if tool == "request_approve" {
 			if site != "" {
-				e.quotaSite(dim, r)
+				e.quotaSite(t, dim, r)
 			}
 			e.validateQuotaLimit(t, dim, r["amount"], true, site)
 			validateGrantExpiry(r["until"])
@@ -298,7 +298,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 	switch tool {
 	case "quota_set":
 		dim := str(a["dimension"])
-		site := e.quotaSite(dim, a)
+		site := e.quotaSite(t, dim, a)
 		e.validateQuotaLimit(t, dim, a["amount"], false, site)
 		e.checkExpiring(t, dim, site)
 		limits := merge(obj(t["quota"]), D{dim: a["amount"]})

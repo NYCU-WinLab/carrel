@@ -130,6 +130,16 @@ func (p *Platform) privateNamed(name string) bool {
 	return false
 }
 
+// privateOwnedBy is whether name is a private site of tenant n, in any state.
+func (p *Platform) privateOwnedBy(name string, n int) bool {
+	for _, s := range p.privateSites(sitePending, siteActive, siteRevoked) {
+		if s.Name == name && s.Owner == n {
+			return true
+		}
+	}
+	return false
+}
+
 // sameQuotaSite is whether two site names are charged to one per-site quota
 // (#1406): the lab sites share one per tenant, a private site counts only on
 // itself. private says whether a name is a private site.

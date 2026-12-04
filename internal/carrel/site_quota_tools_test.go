@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,4 +130,37 @@ func addPrivateSite(t *testing.T, p *Platform, name, node string) string {
 	}
 	t.Fatal("private site not listed")
 	return ""
+}
+
+// TestQuotaSiteRefusesAnotherTenantsPrivateSite: a private site of another
+// tenant answers like a name that is no site, so a member cannot find out
+// other tenants' private site names, and no dead override row is written.
+func TestQuotaSiteRefusesAnotherTenantsPrivateSite(t *testing.T) {
+	p, app := siteQuotaTools(t)
+	ctx := context.Background()
+	bob := person("bob", false)
+	assertOK(t, app.Call(ctx, "whoami", D{}, bob))
+	bobN := integer(find(p.Store.Tenants(), func(t D) bool { return t["slug"] == "bob" })["n"])
+	messages := []string{}
+	for _, site := range []string{"alice", "nowhere"} {
+		r := app.Call(ctx, "quota_request", D{"dimension": "vcpu", "amount": 24, "reason": "probe", "site": site, "dry_run": true}, bob)
+		if failure(r)["code"] != "invalid" {
+			t.Fatalf("bob names %s: %s", site, encoded(r))
+		}
+		messages = append(messages, strings.Replace(str(failure(r)["message"]), site, "X", 1))
+		if r := admin(p, app, "quota_set", D{"tenant": "bob", "dimension": "vcpu", "amount": 6, "site": site}); failure(r)["code"] != "invalid" {
+			t.Fatalf("quota_set for bob on %s: %s", site, encoded(r))
+		}
+	}
+	if messages[0] != messages[1] {
+		t.Fatalf("another tenant's private site must read as unknown: %q vs %q", messages[0], messages[1])
+	}
+	if row := p.Store.Get(SiteQuotaKind, siteQuotaID(bobN, "alice")); len(row) != 0 {
+		t.Fatalf("no override row for bob on alice's site: %s", encoded(row))
+	}
+	// A request filed before the check is refused at approval too.
+	p.Store.Put("requests", "req-foreign", bobN, D{"id": "req-foreign", "kind": "quota", "status": "pending", "tenant": "bob", "dimension": "vcpu", "amount": 24, "site": "alice"})
+	if r := admin(p, app, "request_approve", D{"id": "req-foreign"}); failure(r)["code"] != "invalid" {
+		t.Fatalf("approval of a foreign private site: %s", encoded(r))
+	}
 }
