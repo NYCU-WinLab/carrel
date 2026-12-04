@@ -314,10 +314,12 @@ def test_tunnel_declared_to_ifupdown(agent):
         "vrf vrf_tenants",
         "mtu 1420",
         "address 2a14:7581:880::1/128",
-        "post-up ip -6 route replace vrf vrf_tenants default dev wg-v6",
         "post-up ip -6 route replace vrf vrf_tenants unreachable 2a14:7581:880::/48 proto 96",
     ):
         assert "    " + line + "\n" in text
+    # The default route is the watchdog's: a reload must not restore one it
+    # withdrew for a stale handshake (#350).
+    assert "default dev" not in text
 
 
 def test_tunnel_removal_drops_the_ifupdown_file(agent, monkeypatch, tmp_path):
