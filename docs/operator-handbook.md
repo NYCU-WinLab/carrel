@@ -208,7 +208,7 @@ lists every key and its default). The
 first node terminates TLS and publishes ports on that address. The control plane issues carrel's
 own certificate (live pair `_origin` under `certificate_dir`) through DNS-01. A DNS record points at
 the public address only after the gateway confirmed it holds the matching certificate.
-New VM disks are linked clones on the guest storage; guest writes remain isolated. Requested extra packages still
+New VM disks are full clones on the guest storage (only written blocks use space on ZFS), so they migrate directly. Requested extra packages still
 refresh APT and install during initialization. Daily unattended security updates stay enabled.
 Without a prepared manifest, the original templates retain their first-boot package installation.
 

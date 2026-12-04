@@ -220,7 +220,8 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     if immutable:
         assert module.create(machine)["state"] == "running"
         clone = next(c for c in calls if c[:2] == ("qm", "clone"))
-        assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "0"
+        assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "1"
+        assert clone[clone.index("--storage") + 1] == "local-zfs"
         assert clone[clone.index("--pool") + 1] == "carrel-tenants"
         assert calls.index(("ensure_pool",)) < calls.index(clone)
         # qm clone dropped the reconcile's firewall file: it is back before the first start.
