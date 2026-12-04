@@ -52,6 +52,9 @@ type Platform struct {
 	privateSitesHeld atomic.Bool
 	// siteMarksWake wakes the sync of the site marks to the backup host.
 	siteMarksWake chan struct{}
+	// siteMarksLast is the result of the latest copy attempt (D), or nil
+	// before the first one; request_approve shows it.
+	siteMarksLast atomic.Pointer[D]
 	// refusedSites are the stored site ids already logged as refused
 	// (storedSites), so a bad row is logged once, not on every lookup.
 	refusedSites sync.Map

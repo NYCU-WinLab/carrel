@@ -929,11 +929,18 @@ func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
 		return inner(r, target)
 	}
 	p.siteMarksWake = make(chan struct{}, 1)
-	site := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, person("root", true))["site"])
+	approved := p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, person("root", true))
+	site := obj(approved["site"])
+	if o := obj(approved["site_marks_offsite"]); o["status"] != "pending" {
+		t.Fatalf("approval result lacks the copy state: %v", approved)
+	}
 	select {
 	case <-p.siteMarksWake:
 	default:
 		t.Fatal("an approval did not wake the sync")
+	}
+	if st := obj(p.siteMarksOffsite())["status"]; st != "pending" {
+		t.Fatalf("before any copy: %v", st)
 	}
 	// No backup host yet: nothing goes, and one added later is used.
 	if p.syncSiteMarks() || len(sent) != 0 {
@@ -944,9 +951,15 @@ func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
 	if p.syncSiteMarks() || len(sent) != 0 {
 		t.Fatal("a failed copy counted as sent")
 	}
+	if f := obj(p.siteMarksOffsite()); f["status"] != "failed" || str(f["error"]) == "" {
+		t.Fatalf("failed copy not shown: %v", f)
+	}
 	down = false
 	if !p.syncSiteMarks() || len(sent) != 1 || integer(sent[0]["next_site_id"]) != integer(site["id"])+1 {
 		t.Fatalf("copy: %v", sent)
+	}
+	if o := obj(p.siteMarksOffsite()); o["status"] != "ok" || integer(o["next_site_id"]) != integer(site["id"])+1 || integer(o["sent_at"]) == 0 {
+		t.Fatalf("copy not shown: %v", o)
 	}
 	// Sent again each pass, for a backup host replaced meanwhile.
 	if !p.syncSiteMarks() || len(sent) != 2 {
