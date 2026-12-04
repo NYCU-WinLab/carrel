@@ -348,8 +348,8 @@ func TestPairingRedeemsOnceOverTLS(t *testing.T) {
 	}
 }
 
-// The limiter allows a burst per address, an IPv6 /64 counting as 1, then
-// 1 per interval; a full table refuses new addresses.
+// The limiter allows a burst per address, an IPv6 /56 counting as 1, then
+// 1 per interval; a full table refuses new addresses of its family.
 func TestPairingRateLimit(t *testing.T) {
 	at := time.Unix(1000, 0)
 	l := newIPLimiter(func() time.Time { return at }, 5, 12*time.Second, 3)
@@ -366,22 +366,52 @@ func TestPairingRateLimit(t *testing.T) {
 	if !l.allow(a) || l.allow(a) {
 		t.Fatal("1 per interval")
 	}
-	v6 := netip.MustParseAddr("2001:db8:1:2::1")
+	v6 := netip.MustParseAddr("2001:db8:1:200::1")
 	for range 5 {
 		l.allow(v6)
 	}
-	if l.allow(netip.MustParseAddr("2001:db8:1:2:ffff::9")) {
-		t.Fatal("a /64 is 1 address")
+	if l.allow(netip.MustParseAddr("2001:db8:1:2ff:ffff::9")) {
+		t.Fatal("a /56 is 1 address")
 	}
-	if !l.allow(netip.MustParseAddr("140.113.1.2")) {
-		t.Fatal("a third address fits")
+	if !l.allow(netip.MustParseAddr("140.113.1.2")) || !l.allow(netip.MustParseAddr("140.113.1.3")) {
+		t.Fatal("IPv4 addresses fit")
 	}
-	if l.allow(netip.MustParseAddr("140.113.1.3")) {
+	if l.allow(netip.MustParseAddr("140.113.1.4")) {
 		t.Fatal("a full table took a new address")
 	}
+	// IPv6 has a table of its own: a full IPv4 table does not refuse it.
+	if !l.allow(netip.MustParseAddr("2001:db8:2::1")) || !l.allow(netip.MustParseAddr("2001:db8:3::1")) {
+		t.Fatal("IPv6 shares the IPv4 budget")
+	}
+	if l.allow(netip.MustParseAddr("2001:db8:4::1")) {
+		t.Fatal("a full IPv6 table took a new address")
+	}
+	if !l.allow(netip.MustParseAddr("140.113.1.2")) {
+		t.Fatal("a full IPv6 table refused a known IPv4 address")
+	}
 	at = at.Add(time.Hour)
-	if !l.allow(netip.MustParseAddr("140.113.1.3")) {
+	if !l.allow(netip.MustParseAddr("140.113.1.4")) {
 		t.Fatal("refilled buckets make room")
+	}
+	// A sweep runs at most once per interval: the one above made room, so a
+	// table full again of refilled buckets waits for the next.
+	for _, s := range []string{"140.113.1.5", "140.113.1.6"} {
+		if !l.allow(netip.MustParseAddr(s)) {
+			t.Fatal(s)
+		}
+	}
+	for k, v := range l.seen {
+		if family(k) == 0 {
+			v.tokens = 5
+		}
+	}
+	at = at.Add(time.Second)
+	if l.allow(netip.MustParseAddr("140.113.1.7")) {
+		t.Fatal("a second sweep ran within the interval")
+	}
+	at = at.Add(12 * time.Second)
+	if !l.allow(netip.MustParseAddr("140.113.1.7")) {
+		t.Fatal("the next sweep made no room")
 	}
 	// Over the listener: the 6th request from 1 address is refused before
 	// its body is read.
