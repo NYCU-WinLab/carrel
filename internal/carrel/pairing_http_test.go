@@ -586,25 +586,11 @@ func TestPrivateSiteApprovalAndLabRows(t *testing.T) {
 // A restored older store hands out neither the id nor the octet of a site
 // approved after its backup: the marks file is outside the store (#1155).
 func TestPrivateSiteApprovalAfterARestore(t *testing.T) {
-	p, b := fixture(t)
+	p, _ := fixture(t)
 	withPairing(t, p)
 	srv, client := pairingServer(t, p, unlimited())
 	admin := person("root", true)
-	// Each approval copies the marks to the backup host (#1236).
-	var offsite []D
-	inner := b.call
-	b.call = func(r D, target string) (any, error) {
-		if r["op"] == "site_marks" && target == "carrel-backup" {
-			offsite = append(offsite, r)
-			return D{"next_site_id": r["next_site_id"], "next_octet": r["next_octet"]}, nil
-		}
-		return inner(r, target)
-	}
-	approved := p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)
-	first := obj(approved["site"])
-	if len(offsite) != 1 || integer(offsite[0]["next_site_id"]) != integer(first["id"])+1 || approved["site_marks_offsite"] != nil {
-		t.Fatalf("marks off site: %v %s", offsite, encoded(approved))
-	}
+	first := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)["site"])
 	// The restore: the row, the sequence and the store's mark are gone.
 	p.Store.Exec(`DELETE FROM paired_sites`)
 	p.Store.Exec(`DELETE FROM sqlite_sequence WHERE name='paired_sites'`)
@@ -614,20 +600,8 @@ func TestPrivateSiteApprovalAfterARestore(t *testing.T) {
 	if integer(second["id"]) <= integer(first["id"]) || second["prefix"] != "10.2.0.0/16" {
 		t.Fatalf("after a restore: %v then %v", first, second)
 	}
-	// A backup host that does not answer leaves the approval standing, and says so.
-	b.call = func(r D, target string) (any, error) {
-		if r["op"] == "site_marks" {
-			return nil, errors.New("unreachable")
-		}
-		return inner(r, target)
-	}
-	must(p.Store.PairedSiteState(integer(second["id"]), siteRevoked))
-	third := p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)
-	if obj(third["site"])["state"] != siteActive || obj(third["site_marks_offsite"])["stored"] != false {
-		t.Fatalf("an unreachable backup host: %s", encoded(third))
-	}
-	must(p.Store.PairedSiteState(integer(obj(third["site"])["id"]), siteRevoked))
 	// Without the file, approval refuses rather than guess.
+	must(p.Store.PairedSiteState(integer(second["id"]), siteRevoked))
 	id := fileSite(t, p, client, srv.URL)
 	p.Config.SiteMarksFile = ""
 	if r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin); failure(r)["code"] != "unavailable" {
@@ -898,5 +872,49 @@ func TestSitePairNeedsTheListener(t *testing.T) {
 	p.pairingOn.Store(false)
 	if r := p.Execute(context.Background(), "site_pair", D{}, person("alice", false)); failure(r)["code"] != "unavailable" || len(p.Store.pairingCodes()) != 0 {
 		t.Fatalf("%v", r)
+	}
+}
+
+// The marks go to the backup host once each, a failed copy is sent again,
+// and an approval wakes the sync (#1236).
+func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
+	p, b := fixture(t)
+	withPairing(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	var sent []D
+	down := false
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "site_marks" && target == "carrel-backup" {
+			if down {
+				return nil, errors.New("unreachable")
+			}
+			sent = append(sent, r)
+			return D{}, nil
+		}
+		return inner(r, target)
+	}
+	// No approval yet: nothing to send.
+	if m, ok := p.syncSiteMarks(siteMarks{}); !ok || m != (siteMarks{}) || len(sent) != 0 {
+		t.Fatalf("empty marks: %v %v %v", m, ok, sent)
+	}
+	p.siteMarksWake = make(chan struct{}, 1)
+	site := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, person("root", true))["site"])
+	select {
+	case <-p.siteMarksWake:
+	default:
+		t.Fatal("an approval did not wake the sync")
+	}
+	down = true
+	if _, ok := p.syncSiteMarks(siteMarks{}); ok || len(sent) != 0 {
+		t.Fatal("a failed copy counted as sent")
+	}
+	down = false
+	m, ok := p.syncSiteMarks(siteMarks{})
+	if !ok || len(sent) != 1 || integer(sent[0]["next_site_id"]) != integer(site["id"])+1 || m.NextSiteID != integer(site["id"])+1 {
+		t.Fatalf("copy: %v %v", m, sent)
+	}
+	if _, ok := p.syncSiteMarks(m); !ok || len(sent) != 1 {
+		t.Fatal("the same marks were sent again")
 	}
 }

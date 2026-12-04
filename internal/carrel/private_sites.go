@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 )
 
 // An admin approves a private site request filed by a redeem (#1093): the
@@ -259,27 +260,8 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		out = D{"request": publicRequests([]D{r})[0], "dry_run": false,
 			"site": D{"id": id, "name": name, "kind": siteKindPrivate, "state": siteActive, "prefix": privatePrefix(octet), "node": carrel}}
 	})
-	if problem := e.sendSiteMarks(); problem != "" {
-		out["site_marks_offsite"] = D{"stored": false, "problem": problem}
-	}
+	e.P.siteMarksChanged()
 	return out
-}
-
-// sendSiteMarks copies the marks to the backup host after an approval
-// commits (#1236): site-marks.json lives in CT 100, and a rebuilt CT 100
-// would otherwise hand the same id and octet out again. The host keeps the
-// larger of each mark. A failure is reported, not fatal: the approval
-// stands, and the next approval or the operator copies the marks again.
-func (e *Execution) sendSiteMarks() string {
-	m := e.readSiteMarks()
-	problem := attempt(func() {
-		e.Call(D{"op": "site_marks", "next_site_id": m.NextSiteID, "next_octet": m.NextOctet}, "carrel-backup")
-	})
-	if problem != nil {
-		slog.Warn("site_marks_offsite_failed", "error", describe(problem))
-		return describe(problem)
-	}
-	return ""
 }
 
 // defaultNetworks is the range NetworkSpec hands tenant n's networks from
@@ -329,4 +311,66 @@ func (e *Execution) refusePrivatePool(n int, prefix netip.Prefix) {
 			fail("invalid", "Private subnet overlaps a private site's address pool", D{"recovery": "revise_request"})
 		}
 	}
+}
+
+// siteMarksChanged wakes the sync that copies the marks to the backup host.
+func (p *Platform) siteMarksChanged() {
+	if p.siteMarksWake == nil {
+		return
+	}
+	select {
+	case p.siteMarksWake <- struct{}{}:
+	default:
+	}
+}
+
+// siteMarksSyncEvery is how often the sync retries a copy that failed.
+var siteMarksSyncEvery = time.Hour
+
+// startSiteMarksSync copies the marks to the backup host at start (which
+// seeds a site upgraded with marks already handed out), after each approval,
+// and every hour until a copy lands (#1236). site-marks.json lives in CT 100,
+// so a rebuilt CT 100 would otherwise hand the same id and octet out again.
+// It runs outside the writer: a slow backup host holds nothing.
+func (p *Platform) startSiteMarksSync() {
+	if p.Config.SiteMarksFile == "" || p.backupHostProblem() != "" {
+		return
+	}
+	p.siteMarksWake = make(chan struct{}, 1)
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		var sent siteMarks
+		for {
+			if m, ok := p.syncSiteMarks(sent); ok {
+				sent = m
+			}
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-p.siteMarksWake:
+			case <-time.After(siteMarksSyncEvery):
+			}
+		}
+	}()
+}
+
+// syncSiteMarks sends the marks unless the backup host already acknowledged
+// them, and says what it holds now.
+func (p *Platform) syncSiteMarks(sent siteMarks) (siteMarks, bool) {
+	var m siteMarks
+	if problem := attempt(func() { m = p.execution(p.ctx).readSiteMarks() }); problem != nil {
+		return sent, false
+	}
+	if m == sent || m == (siteMarks{}) {
+		return m, true
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
+	defer cancel()
+	if _, err := p.Backend.Call(ctx, D{"op": "site_marks", "next_site_id": m.NextSiteID, "next_octet": m.NextOctet}, "carrel-backup"); err != nil {
+		slog.Warn("site_marks_offsite_failed", "error", err.Error(), "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
+		return sent, false
+	}
+	slog.Info("site_marks_offsite", "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
+	return m, true
 }

@@ -10,6 +10,7 @@ of each mark, so a rebuilt CT 100 never hands a site id or octet out again (#123
 import base64
 import fcntl
 import json
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,11 +36,16 @@ def store(archive, incomplete=False):
     return {"file": name, "bytes": len(archive)}
 
 
+# The private site pool (internal/carrel private_sites.go): octets 1 to 99, so a
+# next octet of 100 marks the pool used up.
+MARK_LIMITS = {"next_site_id": 1_000_000, "next_octet": 100}
+
+
 def site_marks(req):
     new = {}
-    for key in ("next_site_id", "next_octet"):
+    for key, limit in MARK_LIMITS.items():
         value = req.get(key)
-        if type(value) is not int or not 0 <= value <= 1_000_000:
+        if type(value) is not int or not 0 <= value <= limit:
             raise ValueError(f"invalid {key}")
         new[key] = value
     path = BASE / "site-marks.json"
@@ -47,11 +53,24 @@ def site_marks(req):
         old = json.loads(path.read_text())
     except FileNotFoundError:
         old = {}
-    marks = {k: max(v, old.get(k, 0) if type(old.get(k, 0)) is int else 0) for k, v in new.items()}
+    marks = {}
+    for key, value in new.items():
+        kept = old.get(key, 0) if isinstance(old, dict) else 0
+        marks[key] = max(value, kept if type(kept) is int else 0)
+    # Durable before the answer: an acknowledged mark must survive a power cut.
     pending = BASE / "site-marks.pending"
-    pending.write_text(json.dumps(marks, sort_keys=True))
-    pending.chmod(0o600)
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps(marks, sort_keys=True))
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(pending, 0o600)
     pending.replace(path)
+    directory = os.open(BASE, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
     return marks
 
 

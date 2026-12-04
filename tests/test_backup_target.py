@@ -93,6 +93,7 @@ def test_keeps_the_larger_of_each_site_mark(tmp_path, monkeypatch, capsys):
         {"next_site_id": -1, "next_octet": 1},
         {"next_octet": 1},
         {"next_site_id": True, "next_octet": 1},
+        {"next_site_id": 1, "next_octet": 101},
     ],
 )
 def test_refuses_bad_site_marks(tmp_path, monkeypatch, capsys, bad):

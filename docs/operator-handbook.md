@@ -438,8 +438,10 @@ To restore the control plane (rehearsed on staging, #571):
    - `certificates/`, `zones/` and `sources/` in `/var/lib/carrel/`;
    - each `files/<path>` at `<path>` (the telemetry and portal keys tokens, and the private site CA, see step 5);
    - on a CT 100 that survived, the `site-marks.json` you copied aside: it is newer than the archive;
-     on a rebuilt CT 100, `/var/lib/carrel-backups/site-marks.json` from the backup host, which each
-     approval updates (#1236).
+     on a rebuilt CT 100, `/var/lib/carrel-backups/site-marks.json` from the backup host, which
+     carrel updates at start, after each approval, and every hour until a copy lands (#1236). A
+     missing file there means no site was approved since the upgrade; check the log for
+     `site_marks_offsite` before you approve a site again.
    Then set the ownership: `/var/lib/carrel` and the files under it `carrel:carrel`,
    `/etc/carrel/config.json` `root:carrel` mode 0640, keys and tokens owned by `carrel`, mode 0600.
    Create `/var/lib/carrel/restore-in-progress`: the installer then accepts operations the archive
@@ -493,8 +495,8 @@ archive at hand.
 A restore loses every change after the archive: machines made or frozen after it (step 7),
 approvals, and revocations of private sites (step 7). Site ids and octets handed out after the
 archive are not handed out again: the backup host keeps the marks (step 3). A site paired after the
-archive pairs again. An approval whose result has `site_marks_offsite.stored: false` did not reach
-the backup host: copy `site-marks.json` there by hand.
+archive pairs again. A WARN `site_marks_offsite_failed` means the latest marks have not reached the
+backup host yet; carrel retries every hour.
 
 While the control plane is down, names over HTTPS, public ports, guests' DNS and outbound traffic,
 and the jump host for saved keys (with the machines it last knew) keep working. Jump access with a

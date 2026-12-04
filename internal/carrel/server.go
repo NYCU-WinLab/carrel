@@ -341,6 +341,7 @@ func (p *Platform) Start() {
 	p.Operations.Recover()
 	p.startNetBox()
 	p.startTelemetry()
+	p.startSiteMarksSync()
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
