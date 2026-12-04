@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.34.0](https://github.com/NYCU-WinLab/carrel/compare/v0.33.0...v0.34.0) (2026-12-04)
+
+
+### Features
+
+* **carrel:** add a guest access endpoint for login-time checks ([#1403](https://github.com/NYCU-WinLab/carrel/issues/1403)) ([67df84e](https://github.com/NYCU-WinLab/carrel/commit/67df84e5e2ad984d1d1dd1cf9250b511d0d3c53d))
+* **carrel:** add a jump access endpoint for login-time checks ([#1404](https://github.com/NYCU-WinLab/carrel/issues/1404)) ([994c2be](https://github.com/NYCU-WinLab/carrel/commit/994c2bea93b0a8d3d855f1ea9f5b8a620303eacb))
+* **certificates:** count the certificate budget per registered domain ([#1410](https://github.com/NYCU-WinLab/carrel/issues/1410)) ([b7da147](https://github.com/NYCU-WinLab/carrel/commit/b7da147fa97a1fa7beeba55ddf051d75836d3953))
+* **database:** keep the Postgres data directory on a separate data disk ([#1402](https://github.com/NYCU-WinLab/carrel/issues/1402)) ([a9b10d1](https://github.com/NYCU-WinLab/carrel/commit/a9b10d1e7841a460b53b88e26eae2d9a8100dddc))
+* **images:** bind a tenant image to the site it was imported into ([#1414](https://github.com/NYCU-WinLab/carrel/issues/1414)) ([92fcece](https://github.com/NYCU-WinLab/carrel/commit/92fceceda8ab7b1ea01ef973df6bcd47a1f2ca7a))
+* keep and restore the meta snippet with the cloud-init files ([#1425](https://github.com/NYCU-WinLab/carrel/issues/1425)) ([8a5b3bd](https://github.com/NYCU-WinLab/carrel/commit/8a5b3bd574e0687119cc9eb07f10ada1ef1632b5))
+* machine_reset_access changes the pinned instance id explicitly ([#1431](https://github.com/NYCU-WinLab/carrel/issues/1431)) ([645677b](https://github.com/NYCU-WinLab/carrel/commit/645677b9a33f958694da62303e85051b00455f0c))
+* **networks:** bind a private network to one site ([#1420](https://github.com/NYCU-WinLab/carrel/issues/1420)) ([3d9b9c7](https://github.com/NYCU-WinLab/carrel/commit/3d9b9c7be6f0553fd2dfb273a75c6ca3a0abe8d9))
+* **node-agent:** write a meta snippet with a pinned instance id for new VMs ([#1401](https://github.com/NYCU-WinLab/carrel/issues/1401)) ([13d1256](https://github.com/NYCU-WinLab/carrel/commit/13d12566bbec72f911df4cbb99c4985cc4914df5))
+* **scripts:** add guest-access.py for AuthorizedPrincipalsCommand and AuthorizedKeysCommand ([#1413](https://github.com/NYCU-WinLab/carrel/issues/1413)) ([0e37500](https://github.com/NYCU-WinLab/carrel/commit/0e375002ec5b63e5853c7f14617bab0a64da7764))
+* **scripts:** add jump-access.py for the jump host's AuthorizedKeysCommand ([#1424](https://github.com/NYCU-WinLab/carrel/issues/1424)) ([57f303b](https://github.com/NYCU-WinLab/carrel/commit/57f303b4b2cc05dc6b8a0bbc073e7f3abd39103f))
+* **scripts:** make templates ask the control plane at login ([#1422](https://github.com/NYCU-WinLab/carrel/issues/1422)) ([b572071](https://github.com/NYCU-WinLab/carrel/commit/b57207188e6fd1608b38149a18b912dafa037805))
+* **scripts:** make the jump host ask the control plane at login ([#1428](https://github.com/NYCU-WinLab/carrel/issues/1428)) ([318a903](https://github.com/NYCU-WinLab/carrel/commit/318a90306d25c165a87c412aec8f5fc1863ac9ce))
+* **sites:** enforce site access in usableSites ([#1427](https://github.com/NYCU-WinLab/carrel/issues/1427)) ([9b069fd](https://github.com/NYCU-WinLab/carrel/commit/9b069fd93aeda7c4171cb16366a8a30ee106d5d5))
+* **sites:** record the site on ports, public IPs and domains ([#1423](https://github.com/NYCU-WinLab/carrel/issues/1423)) ([b5dc46d](https://github.com/NYCU-WinLab/carrel/commit/b5dc46decb145c0d228645600f3ee4b3bfa4e512))
+* **sites:** show site access in catalog_get ([#1429](https://github.com/NYCU-WinLab/carrel/issues/1429)) ([0aec4d8](https://github.com/NYCU-WinLab/carrel/commit/0aec4d8a3644d642c1d8fa038d50e944856bdb88))
+* **sites:** site access rule type and storage ([#1426](https://github.com/NYCU-WinLab/carrel/issues/1426)) ([4fc46f3](https://github.com/NYCU-WinLab/carrel/commit/4fc46f36f73ba0319f9f568cd084ca8a503ef008))
+* **sites:** site_access_set tool and site requests ([#1430](https://github.com/NYCU-WinLab/carrel/issues/1430)) ([29688f5](https://github.com/NYCU-WinLab/carrel/commit/29688f59f7d469c401aa5c58abc65271c0e0ff39))
+
+
+### Bug fixes
+
+* **agent:** refuse .. in the raw -config path before filepath.Dir ([#1352](https://github.com/NYCU-WinLab/carrel/issues/1352)) ([9a101c3](https://github.com/NYCU-WinLab/carrel/commit/9a101c38ac6661abc17f289bc62c9cd33b1bf077))
+* **machines:** create full clones so migrate is a direct move ([#1383](https://github.com/NYCU-WinLab/carrel/issues/1383)) ([62a33e9](https://github.com/NYCU-WinLab/carrel/commit/62a33e94f8491f6bce6e20f4cd292641af9dd579))
+* **quota:** sum compute over lab sites, keep private sites separate ([#1419](https://github.com/NYCU-WinLab/carrel/issues/1419)) ([c4cfda7](https://github.com/NYCU-WinLab/carrel/commit/c4cfda73be8e5210b6347bf32a79816ee4af178d))
+* **sites:** admit a move and show ipv6 on the machine's own site ([#1412](https://github.com/NYCU-WinLab/carrel/issues/1412)) ([f9d9052](https://github.com/NYCU-WinLab/carrel/commit/f9d9052fc70c770a81d553a5f6c7db5c5febead4)), closes [#1405](https://github.com/NYCU-WinLab/carrel/issues/1405)
+
 ## [0.33.0](https://github.com/NYCU-WinLab/carrel/compare/v0.32.1...v0.33.0) (2026-12-04)
 
 
