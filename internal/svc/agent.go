@@ -392,6 +392,9 @@ func (a *Agent) apply(ctx context.Context, desired Desired) {
 	// builds: the quota check counted that space as freed, and a service
 	// earlier in the list must not build into it first (#249).
 	for _, f := range desired.Services {
+		if ctx.Err() != nil {
+			return
+		}
 		if !nameRE.MatchString(f.ID) || !realDirs(a.Root, f.ID) {
 			continue
 		}
