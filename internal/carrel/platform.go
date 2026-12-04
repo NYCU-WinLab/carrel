@@ -421,7 +421,7 @@ func (e *Execution) Usage(t D, site string) D {
 	here := func(name string) bool { return site == "" || name == site }
 	for _, m := range e.S.Objects("machines", n) {
 		on := here(e.P.siteOf(m).Name)
-		for k, v := range (D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": m["disk_gb"], "machines": 1, "ips": 1}) {
+		for k, v := range (D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": diskGB(m), "machines": 1, "ips": 1}) {
 			if SiteQuotaDimensions[k] && !on {
 				continue
 			}
@@ -647,14 +647,14 @@ func machineDelta(m D) D {
 	if m["public_ssh"] == false {
 		ports = 0
 	}
-	return D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": m["disk_gb"], "machines": 1, "ips": 1, "public_ports": ports}
+	return D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": diskGB(m), "machines": 1, "ips": 1, "public_ports": ports}
 }
 func plannedMachine(m D) D {
 	req := []string{}
 	if len(arr(m["ssh_keys"])) == 0 && !unmanaged(m) {
 		req = append(req, "ssh_public_key")
 	}
-	return merge(pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "nested_virt", "packages", "health_checks", "network_access", "database"), D{"state": "planned", "reserved": false, "requirements": req})
+	return merge(pick(m, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "data_disk_gb", "swap_mb", "nested_virt", "packages", "health_checks", "network_access", "database"), D{"state": "planned", "reserved": false, "requirements": req})
 }
 func mutationResult(before, result D, dry bool) D {
 	after := obj(fallback(result, "quota_after", before))

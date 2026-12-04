@@ -3772,6 +3772,9 @@ def create(m):
             "order=20,up=3",
         )
         run("qm", "resize", vmid, "scsi0", f"{m['disk_gb']}G")
+        if m.get("data_disk_gb") and "scsi1" not in pve_get(f"/nodes/{NODE}/qemu/{vmid}/config"):
+            # A database's data disk (#1374): a second disk on the same storage.
+            run("qm", "set", vmid, "--scsi1", f"{storage_id()}:{integer(m['data_disk_gb'], 5, 1000)},iothread=1,discard=on,ssd=1")
         for nic in m["nics"]:
             run("qm", "set", vmid, f"--net{integer(nic['index'], 1, 7)}", nic_value(m, nic))
         first_firewall(m)

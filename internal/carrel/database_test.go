@@ -208,7 +208,41 @@ func TestABranchSetupNamesItsParent(t *testing.T) {
 		t.Fatalf("branch step: %v", step)
 	}
 	m = withDatabase(D{"kind": "vm", "image": "debian-13"}, D{"database": D{"name": "shop"}}, nil)
-	if step := arr(arr(m["runcmd"])[0]); len(step) != 5 {
+	if step := arr(arr(m["runcmd"])[0]); len(step) != 7 || step[5] != "" || step[6] != "data" {
 		t.Fatalf("database step: %v", step)
+	}
+}
+
+// A new database gets a data disk of its own, counted in quota; its setup
+// mounts it before Postgres restarts; a parent with one cannot be branched yet.
+func TestADatabaseKeepsItsDataOnADataDisk(t *testing.T) {
+	m := withDatabase(D{"kind": "vm", "image": "debian-13", "disk_gb": 10}, D{"database": D{}}, nil)
+	if m["data_disk_gb"] != 20 || obj(m["database"])["data_disk"] != true || diskGB(m) != 30 {
+		t.Fatalf("default data disk: %s", encoded(m))
+	}
+	if delta := machineDelta(m); num(delta["disk_gb"]) != 30 {
+		t.Fatalf("quota delta: %v", delta)
+	}
+	m = withDatabase(D{"kind": "vm", "image": "debian-13", "disk_gb": 10}, D{"database": D{"data_disk_gb": 50}}, nil)
+	if m["data_disk_gb"] != 50 || diskGB(m) != 60 {
+		t.Fatalf("data disk size: %s", encoded(m))
+	}
+	for _, size := range []int{4, 1001} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("data_disk_gb %d was accepted", size)
+				}
+			}()
+			withDatabase(D{"kind": "vm", "image": "debian-13"}, D{"database": D{"data_disk_gb": size}}, nil)
+		}()
+	}
+	mount, restart := strings.Index(databaseSetup, "mount /var/lib/postgresql"), strings.Index(databaseSetup, "systemctl restart postgresql")
+	if mount < 0 || restart < 0 || mount > restart || !strings.Contains(databaseSetup, "LABEL=carrel-pgdata /var/lib/postgresql ext4 defaults,nofail") {
+		t.Fatalf("the setup must mount the data disk by label before it restarts Postgres")
+	}
+	m = withDatabase(D{"kind": "vm", "image": "debian-13"}, D{"database": D{}}, D{"vmid": 1, "image": "debian-13", "disk_gb": 20, "database": D{"name": "shop"}})
+	if m["data_disk_gb"] != nil || obj(m["database"])["data_disk"] != nil {
+		t.Fatalf("a branch has no data disk of its own: %s", encoded(m))
 	}
 }
