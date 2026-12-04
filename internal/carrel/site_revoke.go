@@ -31,7 +31,7 @@ func (e *Execution) RevokeSite(a D) D {
 			kept++
 		}
 	}
-	out := D{"site": st.Name, "state_before": st.State, "machines_kept": kept, "dry_run": dry}
+	out := D{"site": st.Name, "state_before": e.P.privateSiteState(*st), "machines_kept": kept, "dry_run": dry}
 	if st.State == siteRevoked || dry {
 		out["state"] = st.State
 		if dry {
