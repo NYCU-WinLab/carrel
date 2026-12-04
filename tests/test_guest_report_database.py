@@ -240,3 +240,34 @@ def test_a_failed_reload_is_tried_again(guest, tmp_path, monkeypatch):
     module.apply_database(answer)
     assert ["systemctl", "reload", "postgresql"] in calls
     assert not (etc / "carrel" / ".reload").exists()
+
+
+def test_a_new_ca_asks_for_new_certificates(guest, tmp_path):
+    module, _, _, _ = guest
+    authority = ca(tmp_path)
+    entry = {
+        "key": "db/shop",
+        "machine": "db",
+        "host": "10.200.1.20",
+        "port": 5432,
+        "database": "shop",
+        "role": "shop",
+    }
+    server = {"name": "shop", "rules": [{"role": "shop", "ip": "10.200.1.10"}]}
+    module.apply_database({"database_ca": authority, "database": server, "database_clients": [entry]})
+    asked = module.database_requests()
+    module.apply_database(
+        {
+            "database_ca": authority,
+            "database": {**server, "cert": sign(tmp_path, asked["server"], "10.200.1.20", days=7)},
+            "database_clients": [{**entry, "cert": sign(tmp_path, asked["clients"]["db/shop"], "shop")}],
+        }
+    )
+    assert module.database_requests() == {}
+    # The control plane rotates its CA: both certificates are asked for at
+    # once, though neither is near its end.
+    rotated = ca(tmp_path)
+    assert rotated != authority
+    module.apply_database({"database_ca": rotated, "database": server, "database_clients": [entry]})
+    asked = module.database_requests()
+    assert "server" in asked and "db/shop" in asked["clients"]

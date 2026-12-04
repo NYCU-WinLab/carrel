@@ -126,12 +126,19 @@ def openssl(*args):
     return subprocess.run(["openssl", *args], capture_output=True, text=True, check=True, timeout=30).stdout
 
 
-def spent(cert, seconds):
-    """Whether the certificate is missing or ends within seconds."""
+def spent(cert, seconds, ca):
+    """Whether the certificate is missing, ends within seconds, or no longer
+    verifies against the CA kept in ca: after a CA rotation it is asked for
+    again at the next report, not when it nears its end (#1258)."""
     if not cert.exists():
         return True
     check = ["openssl", "x509", "-in", str(cert), "-noout", "-checkend", str(seconds)]
-    return subprocess.run(check, capture_output=True, check=False, timeout=30).returncode != 0
+    if subprocess.run(check, capture_output=True, check=False, timeout=30).returncode != 0:
+        return True
+    if not ca.exists():
+        return False
+    verify = ["openssl", "verify", "-partial_chain", "-CAfile", str(ca), str(cert)]
+    return subprocess.run(verify, capture_output=True, check=False, timeout=30).returncode != 0
 
 
 def certificate_request(key, owner=None):
@@ -199,7 +206,7 @@ def is_certificate(text):
 
 def database_requests():
     asked = {}
-    if PG_CARREL.is_dir() and spent(PG_CARREL / "server.crt", SERVER_RENEW):
+    if PG_CARREL.is_dir() and spent(PG_CARREL / "server.crt", SERVER_RENEW, PG_CARREL / "ca.pem"):
         postgres = pwd.getpwnam("postgres")
         asked["server"] = certificate_request(PG_CARREL / "server.key", postgres)
     if (CLIENT_DIR / "index.json").exists():
@@ -220,7 +227,7 @@ def client_requests():
         machine, _, role = str(key).partition("/")
         if MACHINE_NAME.fullmatch(machine) and DB_NAME.fullmatch(role):
             base = CLIENT_DIR / f"{machine}-{role}"
-            if spent(base.with_suffix(".crt"), CLIENT_RENEW):
+            if spent(base.with_suffix(".crt"), CLIENT_RENEW, CLIENT_DIR / "root.crt"):
                 clients[key] = certificate_request(base.with_suffix(".key"))
     return clients
 
