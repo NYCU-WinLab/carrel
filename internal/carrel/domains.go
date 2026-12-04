@@ -257,16 +257,26 @@ func (e *Execution) domainName(a, t D, vmid int, vip vipRecord, service string) 
 	// under one of its grants (PLAN 6.10).
 	name = str(a["sub"]) + "." + str(t["slug"]) + "." + specialZone
 	if a["name"] == nil {
+		e.P.requireNamed("domains")
 		e.checkNameGrant(domainGrant{}, vmid, integer(a["target_port"]), false)
 		e.requireSiteNames()
 		return name, ""
 	}
 	name = strings.ToLower(strings.TrimSuffix(str(a["name"]), "."))
-	g := e.grantCovering(n, name)
+	// The gate let a name through on srv_names alone (srvCall): any other
+	// kind, or no grant, is the gateway's, and a site with none says so first.
+	var g domainGrant
+	err := attempt(func() { g = e.grantCovering(n, name) })
+	if err != nil || g.Kind != "srv" {
+		e.P.requireNamed("domains")
+	}
+	if err != nil {
+		panic(err)
+	}
 	e.checkNameGrant(g, vmid, integer(a["target_port"]), true)
 	// A grant in the site's zone outlives a provider that was turned off.
 	if g.zone() == specialZone {
-		e.requireSiteNames()
+		e.requireSiteNamesFor(g.Kind)
 	}
 	if g.Kind == "delegated" && service != "" {
 		fail("invalid", "A delegated name asks its target before a certificate; publish a service under sub or an exact or wildcard grant", D{"recovery": "revise_request"})

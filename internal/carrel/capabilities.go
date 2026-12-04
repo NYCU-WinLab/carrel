@@ -51,7 +51,17 @@ var features = []feature{
 			return noPublicAddress
 		}
 		if s.NoGateway {
-			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name"
+			return "The site has no HTTPS gateway (no_gateway), so it cannot serve a name; SRV names still work (srv_names)"
+		}
+		return ""
+	}, false, "Public entry"},
+	// An SRV name points at a public port the node forwards: it needs the
+	// public address and DNS, not the gateway (#1005). domain_request with
+	// kind srv and domain_add of a name under an SRV grant use this one
+	// instead of domains (srvCall).
+	{"srv_names", []string{}, func(p *Platform, s site) string {
+		if s.PublicAddress == "" {
+			return noPublicAddress
 		}
 		return ""
 	}, false, "Public entry"},
@@ -259,7 +269,20 @@ func sshHostHasName(lines *bufio.Scanner, alias string) bool {
 // siteChoices are the features a site lacks because its operator chose so,
 // not because something broke: a refusal for one is the member's to act on
 // and stays out of the alerts (failureLevel).
-var siteChoices = map[string]bool{"domains": true, "site_names": true, "public_entry": true, "client_vpn": true}
+var siteChoices = map[string]bool{"domains": true, "srv_names": true, "site_names": true, "public_entry": true, "client_vpn": true}
+
+// srvCall is a call the gate checks against srv_names, not domains: a
+// domain_request of kind srv, or a domain_add by name, whose grant's kind
+// domainName checks once the tenant is known (#1005).
+func srvCall(tool string, a D) bool {
+	switch tool {
+	case "domain_request":
+		return str(a["kind"]) == "srv"
+	case "domain_add":
+		return a["name"] != nil && a["sub"] == nil
+	}
+	return false
+}
 
 // requireFeature fails a tool whose feature the site lacks, naming the
 // sites that have it.
@@ -324,7 +347,14 @@ func GatewayConflict(s *Store, c Config) string {
 	if !c.NoGateway {
 		return ""
 	}
-	if n := len(s.Objects("domains")); n > 0 {
+	// An SRV name needs no gateway (#1005): only the others count.
+	srv := map[string]bool{}
+	for _, g := range s.Objects("domain_grants") {
+		if g["kind"] == "srv" {
+			srv[str(g["id"])] = true
+		}
+	}
+	if n := len(filter(s.Objects("domains"), func(d D) bool { return !srv[str(d["grant"])] })); n > 0 {
 		return fmt.Sprintf("no_gateway is set and %d published names remain; remove them with domain_remove first, or unset no_gateway", n)
 	}
 	return ""
