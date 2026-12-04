@@ -657,6 +657,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		fail("not_found", "No frozen machine of this name in this tenant")
 	}
 	e.P.requireAt("machine_freeze", e.P.frozenSite(f))
+	e.recordSite(e.P.frozenSite(f))
 	after := e.Quota(t, e.P.frozenSite(f).Name, thawDelta(f))
 	var node nodeRef
 	var admission D
@@ -833,6 +834,7 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 	delta := D{"ips": -1, "frozen_gb": -num(f["disk_gb"]), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
 	e.pluginObjectsFreed(n, f, delta)
 	if !dry {
+		e.recordSite(e.P.frozenSite(f))
 		params := D{"volid": f["backup_volid"], "note": f["backup_note"]}
 		if name := str(f["thaw_node"]); name != "" {
 			// A thaw was begun: the machine may be restored there, wholly or
