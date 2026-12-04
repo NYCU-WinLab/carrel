@@ -201,6 +201,25 @@ def test_a_storage_no_node_uses_loses_its_acl(node, monkeypatch, capsys):
     assert "/storage/pbs-old" not in paths(state) and paths(state)["/storage/pbs-new"] == "CarrelFreezeBackup"
 
 
+@pytest.mark.parametrize("name", ["pbs-olf", "pbs-new"])
+def test_forgetting_a_storage_that_is_not_former_is_refused(node, monkeypatch, name):
+    # A typo, or the current storage (#1263).
+    m, state, _ = node
+    run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "rs822rp1")
+    with pytest.raises(SystemExit, match="Not a former backup storage of this node: " + name):
+        run(
+            m,
+            monkeypatch,
+            "--backup-storage",
+            "pbs-new",
+            "--guest-storage",
+            "rs822rp1",
+            "--forget-backup-storage",
+            name,
+        )
+    assert "/storage/pbs-old" in paths(state)
+
+
 def test_an_expiring_token_is_replaced(node, monkeypatch, capsys):
     m, state, _ = node
     run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")

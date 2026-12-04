@@ -104,6 +104,9 @@ def test_infra_firewall_lets_the_control_plane_reach_import_sources_only():
     # Before the private-range drop, which would take them otherwise.
     assert rules.index("ip daddr 192.168.20.5 tcp dport 8006 accept") < rules.index("ip daddr { 10.0.0.0/8,")
     assert "IMPORT_SOURCES" not in module.infra_nft(SITE, "carrel01")
+    # The drop is written from INFRA_DROPPED, the list backup_target checks (#1236).
+    drop = 'iifname "vmbr98" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop'
+    assert drop in rules and "INFRA_DROPPED" not in rules
     for bad in (["not-an-address"], ["10.0.0.1:0"], ["10.0.0.1/24"]):
         with pytest.raises((SystemExit, ValueError)):
             module.import_sources({**SITE, "import_sources": bad})
