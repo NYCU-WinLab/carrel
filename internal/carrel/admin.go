@@ -393,6 +393,11 @@ func servicesActive(services map[string]any) bool {
 // tenant_suspend does; the alumni schedule uses it too (#864).
 func (e *Execution) suspendTenant(t D) {
 	for _, m := range e.S.Objects("machines", integer(t["n"])) {
+		// A database branch still copying has no VM to stop yet; its create
+		// step refuses the suspended tenant (RequireActive), #1265.
+		if m["branch_copy"] != nil {
+			continue
+		}
 		stop := func() { e.Call(D{"op": "action", "machine": m, "action": "stop"}) }
 		if e.P.siteOf(m).Kind == siteKindPrivate {
 			// Its owner's host may be off or revoked: the suspension

@@ -513,7 +513,18 @@ func TestCredentialGuard(t *testing.T) {
 			t.Fatalf("%s refused: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"https://evil.example/token", "http://auth.docker.io/token"} {
+	// The default https port names the same host (#260).
+	if err := send("https://index.docker.io:443/v2/", "Basic dTpw"); err != nil {
+		t.Fatalf("default port refused: %v", err)
+	}
+	ghcr := guardCredentials(next, "ghcr.io:443")
+	req, _ := http.NewRequest("GET", "https://ghcr.io/v2/", nil)
+	req.Header.Set("Authorization", "Basic dTpw")
+	if _, err := ghcr.RoundTrip(req); err != nil {
+		t.Fatalf("a registry bound with :443 refused its own host: %v", err)
+	}
+	next.hosts = next.hosts[:2]
+	for _, bad := range []string{"https://evil.example/token", "http://auth.docker.io/token", "https://index.docker.io:8443/v2/"} {
 		if err := send(bad, "Basic dTpw"); err == nil {
 			t.Fatalf("%s got the password", bad)
 		}

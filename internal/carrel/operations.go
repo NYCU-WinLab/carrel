@@ -453,6 +453,27 @@ func (o *Operations) apply(id string) {
 		}
 	}()
 }
+
+// operationSite is the site an operation ran on: the one placement chose,
+// else its machine's, else "" for the home site (#1198).
+func (o *Operations) operationSite(e *Execution) (name string) {
+	if s := str(e.Op["site"]); s != "" {
+		return s
+	}
+	id := obj(e.Op["machine_target"])["vmid"]
+	if id == nil {
+		return ""
+	}
+	_ = attempt(func() {
+		if m := e.S.Get("machines", str(id)); m != nil {
+			name = o.p.siteOf(m).Name
+		} else if f := frozenRow(e.S, id); f != nil {
+			name = o.p.frozenSite(f).Name
+		}
+	})
+	return name
+}
+
 func (o *Operations) handleError(e *Execution, err any) {
 	if o.p.ctx.Err() != nil {
 		return
@@ -466,7 +487,7 @@ func (o *Operations) handleError(e *Execution, err any) {
 	}
 	op["state"] = "failed"
 	op["phase"] = "failed"
-	op["error"] = o.p.failureResult(err)["error"]
+	op["error"] = o.p.failureResultAt(err, o.operationSite(e))["error"]
 	if op["plugin"] != nil {
 		if problem := attemptLogged("plugin_object_settle", func() { e.settlePluginObject(false) }); problem != nil {
 			op["error"] = merge(obj(op["error"]), D{"plugin_object": "not_settled"})

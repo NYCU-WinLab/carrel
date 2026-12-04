@@ -138,13 +138,17 @@ func failureResult(v any) D {
 // It is the one place the site is added: the failure is raised without it at
 // the many fail calls, and the one site a request runs on is the home site
 // until placement takes another (#1053).
-func (p *Platform) failureResult(v any) D {
+func (p *Platform) failureResult(v any) D { return p.failureResultAt(v, "") }
+
+// failureResultAt is failureResult naming site, or the home site when site
+// is empty: an operation on a private site's machine names that site (#1198).
+func (p *Platform) failureResultAt(v any, site string) D {
 	r := failureResult(v)
 	e := obj(r["error"])
 	if e == nil || e["site"] != nil {
 		return r
 	}
-	return merge(r, D{"error": merge(e, D{"site": p.home().Name})})
+	return merge(r, D{"error": merge(e, D{"site": or(site, p.home().Name)})})
 }
 
 // logPanic reports a recovered value that is neither a Failure nor a Waiting:

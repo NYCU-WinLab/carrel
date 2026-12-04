@@ -141,15 +141,19 @@ type credentialGuard struct {
 }
 
 func guardCredentials(next http.RoundTripper, registry string) http.RoundTripper {
-	allowed := map[string]bool{registry: true}
-	for _, h := range authRealms[registry] {
-		allowed[h] = true
+	allowed := map[string]bool{httpsHost(registry): true}
+	for _, h := range authRealms[httpsHost(registry)] {
+		allowed[httpsHost(h)] = true
 	}
 	return &credentialGuard{next: next, allowed: allowed}
 }
 
+// httpsHost is host without the default https port, so a registry bound as
+// ghcr.io:443 is the same host as ghcr.io (#260).
+func httpsHost(host string) string { return strings.TrimSuffix(strings.ToLower(host), ":443") }
+
 func (g *credentialGuard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if strings.HasPrefix(req.Header.Get("Authorization"), "Basic ") && (req.URL.Scheme != "https" || !g.allowed[req.URL.Host]) {
+	if strings.HasPrefix(req.Header.Get("Authorization"), "Basic ") && (req.URL.Scheme != "https" || !g.allowed[httpsHost(req.URL.Host)]) {
 		return nil, fmt.Errorf("the registry's credentials would go to %s://%s, which is not the registry", req.URL.Scheme, req.URL.Host)
 	}
 	return g.next.RoundTrip(req)

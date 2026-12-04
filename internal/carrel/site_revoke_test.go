@@ -137,3 +137,19 @@ func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
 		t.Fatal("the released site has no peer")
 	}
 }
+
+// A failed operation on a private site's machine names that site, not the
+// lab's home site (#1198). One with no machine names the home site.
+func TestAFailedOperationNamesItsMachinesSite(t *testing.T) {
+	e, st, _, _ := privateStateFixture(t)
+	o := &Operations{p: e.P}
+	failed := Failure{D{"ok": false, "error": D{"code": "backend_unavailable", "message": "down"}}}
+	e.Op = D{"id": "op-1198", "machine_target": D{"vmid": 10110}}
+	if got := obj(e.P.failureResultAt(failed, o.operationSite(e))["error"])["site"]; got != st.Name {
+		t.Fatalf("site %v, want %s", got, st.Name)
+	}
+	e.Op = D{"id": "op-1198b"}
+	if got := obj(e.P.failureResultAt(failed, o.operationSite(e))["error"])["site"]; got != e.P.home().Name {
+		t.Fatalf("site %v, want the home site", got)
+	}
+}
