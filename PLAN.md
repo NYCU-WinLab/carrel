@@ -1409,6 +1409,17 @@ migration. The files stay on each node's `local` storage, never on shared storag
 hold keys, member commands and the readiness token. Deletion removes them on every node.
 `machine_reset_access` is the one action that stores new bytes.
 
+A machine created after #1372 does not depend on those bytes for its instance id. node-agent
+generates `carrel-<uuid4>` once at creation (never derived from the user-data, because a vmid is
+reused after a delete) and writes it to the snippet `local:snippets/carrel-<vmid>-meta.json`, mode
+`0600`, as the YAML `instance-id: <id>`, attached as `meta=` in `--cicustom`. The snippet is kept
+and restored with the other cloud-init files, so editing the user-data or migrating the machine
+does not rerun first boot. The exact-bytes copy above stays only for older machines: one that
+already exists keeps its stored bytes path and is never given a pinned id, because a different id
+would rerun first boot and regenerate the host keys. Pinning an older machine to the SHA-1 it
+already has is a later backfill, not done yet. `machine_reset_access` changes the pinned id
+explicitly (a new id derived from the reset), so first boot runs again on purpose.
+
 New machines are full clones of their node's base template (7.2), which Proxmox migrates directly
 (`qm migrate --with-local-disks`). Proxmox refuses to migrate a linked clone on local storage, and
 a machine created before full clones are still one. `machine_migrate` (admin) moves such a machine in three steps,
