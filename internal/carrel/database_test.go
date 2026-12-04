@@ -74,7 +74,11 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	guest := filepath.Join(dir, "guest.json")
 	must(os.WriteFile(guest, []byte(`{"vmid": 10101, "token": "t"}`), 0o600))
 	script = strings.ReplaceAll(script, "/etc/carrel/guest.json", guest)
-	script = strings.ReplaceAll(script, "find /home/user", "find "+home)
+	machineID := filepath.Join(dir, "machine-id")
+	must(os.WriteFile(machineID, []byte("parent\n"), 0o444))
+	script = strings.ReplaceAll(script, "/etc/machine-id", machineID)
+	script = strings.ReplaceAll(script, "/var/lib/dbus/machine-id", filepath.Join(dir, "dbus-machine-id"))
+	stub("systemd-machine-id-setup", "echo branch > "+machineID)
 	run := func() {
 		cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
@@ -108,6 +112,13 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	carrel := filepath.Join(dir, "etc", "postgresql", "carrel")
 	must(os.MkdirAll(carrel, 0o755))
 	must(os.WriteFile(filepath.Join(carrel, "hba.conf"), []byte("hostssl shop shop 10.200.1.10/32 cert\n"), 0o644))
+	// The parent's client files, listed in its index, go; a member's own stays.
+	clients := filepath.Join(home, ".postgresql", "carrel")
+	must(os.MkdirAll(clients, 0o755))
+	must(os.WriteFile(filepath.Join(clients, "index.json"), []byte(`["orders/app", "stock-db/read_only"]`), 0o644))
+	for _, f := range []string{"database-orders-app.env", "database-stock-db-read_only.env", "database-mine.env"} {
+		must(os.WriteFile(filepath.Join(home, f), []byte("x\n"), 0o600))
+	}
 	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.14 uid 0'")
 	stub("openssl", "echo fedcba9876543210")
 	// A branch whose first run fails halfway, after carrel.conf has its new
@@ -126,6 +137,14 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(carrel, "hba.conf")); err == nil {
 		t.Fatal("the parent's rules stayed")
+	}
+	for f, kept := range map[string]bool{"database-orders-app.env": false, "database-stock-db-read_only.env": false, "database-mine.env": true} {
+		if _, err := os.Stat(filepath.Join(home, f)); (err == nil) != kept {
+			t.Fatalf("%s kept=%v: %v", f, kept, err)
+		}
+	}
+	if id, _ := os.ReadFile(machineID); string(id) != "branch\n" {
+		t.Fatalf("machine-id: %q", id)
 	}
 	if altered, _ := os.ReadFile(roles + ".altered"); !strings.Contains(string(altered), "alter role shop password") {
 		t.Fatalf("password not changed: %q", altered)

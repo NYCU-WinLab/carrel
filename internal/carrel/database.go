@@ -84,8 +84,17 @@ if [ -e /etc/postgresql/carrel-branch ]; then
   # branch's, and the branch gets a password of its own.
   branch=1
   rm -f /etc/postgresql/carrel/hba.conf /etc/postgresql/carrel/server.crt /etc/postgresql/carrel/server.key /etc/postgresql/carrel/ca.pem "$dir/conf.d/carrel-tls.conf"
+  # Only the client files guest-report.py wrote, as its index lists them
+  # ("machine/role"); the member's own database-*.env files stay (#1260).
+  if [ -f /home/user/.postgresql/carrel/index.json ]; then
+    grep -o '"[a-z][a-z0-9-]*/[a-z][a-z0-9_]*"' /home/user/.postgresql/carrel/index.json | tr -d '"' | while IFS=/ read -r m r; do
+      rm -f "/home/user/database-$m-$r.env"
+    done
+  fi
   rm -rf /home/user/.postgresql/carrel
-  find /home/user -maxdepth 1 -type f -name 'database-*.env' -delete
+  # The parent's machine-id is its DHCP DUID and journal name (#1260).
+  rm -f /etc/machine-id /var/lib/dbus/machine-id
+  systemd-machine-id-setup >/dev/null
 fi
 systemctl restart postgresql
 pw=$(openssl rand -hex 24)
