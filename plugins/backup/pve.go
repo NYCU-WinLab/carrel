@@ -106,12 +106,12 @@ func (p *pve) version(ctx context.Context) error {
 // needed are the privileges the token must hold, by the path they are held
 // on. VM.Backup and Datastore.AllocateSpace write a backup; Datastore.Allocate
 // removes one; VM.Backup restores over the guest with force; SDN.Use
-// lets a restore keep the guest's NICs on their networks.
-func needed(storage, guestStorage, node string) map[string][]string {
+// lets a restore keep the guest's NICs on their networks. The token reads
+// only the tasks it started, which needs no Sys.Audit on the node.
+func needed(storage, guestStorage string) map[string][]string {
 	need := map[string][]string{
 		"/vms":                {"VM.Audit", "VM.Backup"},
 		"/storage/" + storage: {"Datastore.Audit", "Datastore.AllocateSpace", "Datastore.Allocate"},
-		"/nodes/" + node:      {"Sys.Audit"},
 	}
 	for _, zone := range []string{"tenants", "private"} {
 		need["/sdn/zones/"+zone] = []string{"SDN.Use"}
@@ -124,7 +124,7 @@ func needed(storage, guestStorage, node string) map[string][]string {
 
 // missing are the needed privileges the token does not hold, as "<priv> on <path>".
 func (p *pve) missing(ctx context.Context, storage, guestStorage string) ([]string, error) {
-	need := needed(storage, guestStorage, p.node)
+	need := needed(storage, guestStorage)
 	paths := make([]string, 0, len(need))
 	for path := range need {
 		paths = append(paths, path)
