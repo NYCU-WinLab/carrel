@@ -249,7 +249,8 @@ func TestSuspendSkipsABranchBeingCopied(t *testing.T) {
 	m := p.Store.Get("machines", "10101")
 	m["branch_copy"] = "pending"
 	p.Store.Put("machines", "10101", 1, m)
-	// Copied: create may have started its VM, so it stops.
+	// Copied: create may have started its VM, so it is asked to stop; an
+	// untagged clone refuses, and the suspend still finishes.
 	seedMachine(p, "copied", 10102)
 	c := p.Store.Get("machines", "10102")
 	c["branch_copy"] = "copied"
@@ -257,6 +258,10 @@ func TestSuspendSkipsABranchBeingCopied(t *testing.T) {
 	b.call = func(r D, _ string) (any, error) {
 		if r["op"] == "action" && integer(obj(r["machine"])["vmid"]) == 10101 {
 			return nil, errors.New("no VM yet")
+		}
+		if r["op"] == "action" && integer(obj(r["machine"])["vmid"]) == 10102 {
+			// The clone before create tagged it.
+			return nil, errors.New("refusing unowned VMID")
 		}
 		return D{}, nil
 	}

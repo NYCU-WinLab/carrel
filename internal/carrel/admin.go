@@ -400,9 +400,11 @@ func (e *Execution) suspendTenant(t D) {
 			continue
 		}
 		stop := func() { e.Call(D{"op": "action", "machine": m, "action": "stop"}) }
-		if e.P.siteOf(m).Kind == siteKindPrivate {
-			// Its owner's host may be off or revoked: the suspension
-			// stands, and the site loses its tunnel and entries.
+		// A private site's host may be off or revoked: the suspension
+		// stands, and the site loses its tunnel and entries. A copied
+		// branch may still be the untagged clone, which the node refuses
+		// to touch; it has onboot 0 and create refuses the tenant now.
+		if e.P.siteOf(m).Kind == siteKindPrivate || m["branch_copy"] != nil {
 			if err := attempt(stop); err != nil {
 				slog.Warn("suspend_private_stop_failed", "tenant", t["n"], "vmid", m["vmid"], "error", describe(err))
 			}
