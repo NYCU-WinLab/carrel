@@ -750,7 +750,9 @@ def site():
 def entry_interfaces(s):
     """Where a private entry's traffic arrives: the underlay, and the uplink
     when the site file names another one (#1289)."""
-    return [s["underlay_interface"]] + ([s["uplink_interface"]] if s.get("uplink_interface") else [])
+    # Only a missing or null uplink is absent; any other value is checked.
+    uplink = s.get("uplink_interface")
+    return [s["underlay_interface"]] + ([] if uplink is None else [uplink])
 
 
 def mirror_url(distro):

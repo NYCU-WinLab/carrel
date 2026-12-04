@@ -35,7 +35,8 @@ A site can run inside your own network, with no public address. Leave out `publi
   port 2222. Port 22 stays the node's own SSH. Connect from another host on that network.
 - Point carrel's name (the host of `origin`) at that address in your own DNS. The certificate comes as in step 3 of the
   handbook: a DNS provider still gets one through DNS-01, or you place one.
-- The entry takes only what arrives on `underlay_interface`.
+- The entry takes only what arrives on `underlay_interface`, and on `uplink_interface` when the
+  site file names one (a site that already names it takes the entry there after an upgrade).
 - The exit nodes send the tenants' traffic out of their own uplink (`uplink_interface`, else the
   interface of the default route), masqueraded to the node's address.
 - Machines cannot reach carrel's HTTPS or any host on the underlay network: it stays closed to

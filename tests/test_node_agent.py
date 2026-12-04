@@ -716,6 +716,13 @@ def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
     )
     assert 'iifname { "eno2", "vmbr0" } ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22' in both
     assert module.entry_interfaces({"underlay_interface": "vmbr0"}) == ["vmbr0"]
+    for bad in ("", False):
+        with pytest.raises(ValueError):
+            module.ports_nft(
+                {"ports": []},
+                "10.9.0.1",
+                entry_iface=module.entry_interfaces({"underlay_interface": "vmbr0", "uplink_interface": bad}),
+            )
     assert "dport 22 " not in rules
     assert str(module.PAIRING_PORT) not in rules
     assert "10.200.0.4" not in output.split("chain postrouting")[0]
