@@ -74,7 +74,7 @@ func (e *Execution) AllocateMachine(t, spec D) (D, portGrant) {
 		return m, portGrant{}
 	}
 	port := e.AllocatePort(t)
-	grant := portGrant{ID: fmt.Sprintf("%d-%d-tcp", n, port), TenantN: n, VMID: vmid, IP: str(m["ip"]), PublicPort: port, Port: 22, Proto: "tcp"}
+	grant := portGrant{ID: fmt.Sprintf("%d-%d-tcp", n, port), TenantN: n, VMID: vmid, IP: str(m["ip"]), PublicPort: port, Port: 22, Proto: "tcp", Site: e.P.recordedSite(at)}
 	e.Put("ports", grant.ID, n, grant)
 	return m, grant
 }
