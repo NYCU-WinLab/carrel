@@ -484,6 +484,11 @@ func TestAPluginRecordOfAnotherSiteIsNotSettled(t *testing.T) {
 	p, _ := withCopyPlugin(t)
 	home := p.home()
 	node := home.Nodes[0].Name
+	// A second configured site, so "other" names a site carrel knows.
+	p.Config.Sites = []SiteConfig{
+		{Name: home.Name, Nodes: p.Config.Nodes, PublicAddress: p.Config.PublicAddress},
+		{Name: "other", Nodes: []NodeConfig{{Name: "o1", Target: "o1"}}, PublicAddress: "192.0.2.20"},
+	}
 	settle := func(site string) (string, pluginObject) {
 		id := "copies/copy/10100/x"
 		e := &Execution{P: p, S: p.Store, Ctx: context.Background(), Op: D{"id": "op1", "tenant_n": 1,
@@ -497,7 +502,8 @@ func TestAPluginRecordOfAnotherSiteIsNotSettled(t *testing.T) {
 	if !strings.Contains(refusal, "other") || !strings.Contains(refusal, home.Name) || row.State != "creating" {
 		t.Fatalf("refusal %q, row %+v", refusal, row)
 	}
-	for _, site := range []string{"", home.Name} {
+	// A name no site has any more reads as the first site (a renamed site).
+	for _, site := range []string{"", home.Name, "renamed"} {
 		if refusal, row := settle(site); refusal != "" || row.State != "ready" {
 			t.Fatalf("site %q: refusal %q, row %+v", site, refusal, row)
 		}

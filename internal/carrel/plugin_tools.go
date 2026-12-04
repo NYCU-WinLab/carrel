@@ -850,7 +850,7 @@ func (e *Execution) runPlugin() {
 		e.P.Operations.Save(e.Op)
 		e.P.writer.Unlock()
 		if refusal != "" {
-			fail("site_mismatch", refusal, D{"recovery": "none"})
+			fail("site_mismatch", refusal, D{"recovery": "contact_administrator"})
 		}
 	case "cancelled":
 		fail("cancelled", fmt.Sprintf("Plugin %s cancelled the operation", name), D{"recovery": "retry"})
@@ -872,7 +872,7 @@ func (e *Execution) FinishPlugin() D {
 	plug := obj(e.Op["plugin"])
 	out := obj(e.Op["plugin_outcome"])
 	if refusal := e.settlePluginObject(true); refusal != "" {
-		fail("site_mismatch", refusal, D{"recovery": "none"})
+		fail("site_mismatch", refusal, D{"recovery": "contact_administrator"})
 	}
 	// The plugin's result keys at the top, as a core tool's; carrel's own win.
 	r := merge(pluginResult(out["result"], str(plug["object_kind"])), D{"plugin": plug["plugin"], "operation": plug["operation"], "node": plug["node"],

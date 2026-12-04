@@ -501,7 +501,13 @@ func (e *Execution) settlePluginObject(succeeded bool) (refusal string) {
 		return ""
 	}
 	if node := str(plug["node"]); row.Site != "" {
-		if opSite := e.P.siteOfNode(node).Name; opSite != row.Site {
+		// An unknown name is the first site, as objectSite reads it: a
+		// renamed site must not refuse every record written before.
+		held := e.P.home().Name
+		if s, ok := e.P.siteNamed(row.Site); ok {
+			held = s.Name
+		}
+		if opSite := e.P.siteOfNode(node).Name; opSite != held {
 			return fmt.Sprintf("Plugin object %s belongs to site %s, but the operation ran on node %s of site %s", id, row.Site, node, opSite)
 		}
 	}
