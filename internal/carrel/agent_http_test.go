@@ -4,9 +4,13 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -339,16 +343,13 @@ func TestABadPluginReportStillConnectsTheNode(t *testing.T) {
 // An open console stream ends once its agent is no longer allowed, such as
 // a revoked private site (#1162), and its watcher ends with the stream.
 func TestAgentStreamEndsWhenItsAgentIsNoLongerAllowed(t *testing.T) {
-	old := streamRecheck
-	streamRecheck = 5 * time.Millisecond
-	t.Cleanup(func() { streamRecheck = old })
 	a, b := net.Pipe()
 	defer b.Close()
 	var allowed atomic.Bool
 	allowed.Store(true)
 	c := &bufferedConn{Conn: a, r: bufio.NewReader(a), closed: make(chan struct{})}
 	done := make(chan struct{})
-	go func() { watchStream(c, allowed.Load); close(done) }()
+	go func() { watchStream(c, 5*time.Millisecond, allowed.Load); close(done) }()
 	time.Sleep(30 * time.Millisecond)
 	select {
 	case <-c.closed:
@@ -369,11 +370,72 @@ func TestAgentStreamEndsWhenItsAgentIsNoLongerAllowed(t *testing.T) {
 	defer b2.Close()
 	c2 := &bufferedConn{Conn: a2, r: bufio.NewReader(a2), closed: make(chan struct{})}
 	done2 := make(chan struct{})
-	go func() { watchStream(c2, func() bool { return true }); close(done2) }()
+	go func() { watchStream(c2, 5*time.Millisecond, func() bool { return true }); close(done2) }()
 	c2.Close()
 	select {
 	case <-done2:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the watcher outlived its stream")
+	}
+}
+
+// Through the route: a console stream an agent opened closes once its
+// agent is refused, and a recheck that panics closes it too, without
+// ending the process (#1162).
+func TestAgentStreamRouteCutsARevokedAgent(t *testing.T) {
+	for _, mode := range []string{"refused", "panics"} {
+		p, _ := fixture(t)
+		p.Hub = NewAgentHub()
+		p.streamRecheck = 5 * time.Millisecond
+		var state atomic.Value
+		state.Store("allowed")
+		mux := http.NewServeMux()
+		p.agentRoutes(mux, func(r *http.Request, node string) bool {
+			switch state.Load() {
+			case "panics":
+				panic("store read failed")
+			case "refused":
+				return false
+			}
+			return node == "n1"
+		})
+		srv := httptest.NewServer(mux)
+		opened := make(chan error, 1)
+		go func() {
+			_, err := p.Hub.Stream(context.Background(), D{"op": "console"}, "n1")
+			opened <- err
+		}()
+		jobs := p.Hub.Claim(context.Background(), "n1", "s1", 1, nil, time.Second)
+		if len(jobs) != 1 || !jobs[0].Stream {
+			t.Fatalf("claim = %v", jobs)
+		}
+		c, err := net.Dial("tcp", srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(c, "GET /sites/v1/agent/streams/%s?node=n1 HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", jobs[0].ID, agentStreamUpgrade)
+		reader := bufio.NewReader(c)
+		status, _ := reader.ReadString('\n')
+		if !strings.Contains(status, "101") {
+			t.Fatalf("%s: upgrade answered %q", mode, status)
+		}
+		for line, _ := reader.ReadString('\n'); line != "\r\n" && line != ""; line, _ = reader.ReadString('\n') {
+		}
+		fmt.Fprint(c, `{"ok":true}`+"\n")
+		if err := <-opened; err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		_ = c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+		if _, err := reader.ReadByte(); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%s: an allowed stream was cut: %v", mode, err)
+		}
+		state.Store(mode)
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := reader.ReadByte(); !errors.Is(err, io.EOF) {
+			t.Fatalf("%s: the stream outlived its agent: %v", mode, err)
+		}
+		c.Close()
+		srv.Close()
 	}
 }
