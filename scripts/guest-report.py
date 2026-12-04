@@ -289,7 +289,8 @@ def end_revoked_sessions(name, lines):
     sql = (
         "select count(pg_terminate_backend(a.pid)) from pg_stat_activity a"
         " join pg_stat_ssl s using (pid) join pg_roles r on r.rolname = a.usename"
-        " where a.backend_type = 'client backend' and s.ssl and s.client_dn is not null and not r.rolsuper"
+        f" where a.backend_type = 'client backend' and a.datname = '{name}'"
+        " and s.ssl and s.client_dn is not null and not r.rolsuper"
         " and a.client_addr is not null and not (a.client_addr <<= inet '127.0.0.0/8')"
         " and a.client_addr <> inet '::1'"
     )

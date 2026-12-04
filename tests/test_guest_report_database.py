@@ -250,7 +250,8 @@ def test_a_revoke_ends_the_sessions_it_no_longer_allows(guest, tmp_path):
     ends = [c for c in calls if "pg_terminate_backend" in c[-1]]
     assert len(ends) == 1
     assert ends[0][-1].endswith("not in (('shop', 'shop', '10.200.1.10'))")
-    assert "not r.rolsuper" in ends[0][-1] and "s.client_dn is not null" in ends[0][-1]
+    for part in ("not r.rolsuper", "s.client_dn is not null", "a.datname = 'shop'"):
+        assert part in ends[0][-1]
     # No rule left: every carrel session ends.
     calls.clear()
     module.apply_database({"database_ca": authority, "database": {"name": "shop", "rules": []}})
