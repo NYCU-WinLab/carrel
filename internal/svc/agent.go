@@ -75,7 +75,7 @@ type Desired struct {
 // HeldVersion is a version the host holds, or failed to build.
 type HeldVersion struct {
 	Version string `json:"version"`
-	// State is "ready" or "failed".
+	// State is "ready", "failed", or "kept": on disk, but no longer named.
 	State  string `json:"state"`
 	Bytes  int64  `json:"bytes,omitempty"`
 	Digest string `json:"digest,omitempty"`
@@ -654,6 +654,16 @@ func (a *Agent) inventory(desired Desired) Inventory {
 				version.Digest = built.Digest
 			}
 			held.Versions = append(held.Versions, version)
+		}
+		// A version the state no longer names but whose files are still
+		// here: the control plane keeps it charged until it is gone.
+		named := namedVersions(f)
+		if dirs, err := os.ReadDir(filepath.Join(a.Root, f.ID, "v")); err == nil {
+			for _, d := range dirs {
+				if d.IsDir() && versionRE.MatchString(d.Name()) && !named[d.Name()] {
+					held.Versions = append(held.Versions, HeldVersion{Version: d.Name(), State: "kept"})
+				}
+			}
 		}
 		inv.Services = append(inv.Services, held)
 	}

@@ -676,6 +676,63 @@ func TestResealServiceValuesMovesStoredValuesToTheCurrentKey(t *testing.T) {
 
 // A deploy counts the version it prunes as freed: the host deletes it
 // before it builds (#249), so a tenant at its limit can still redeploy.
+func TestPrunedBytesStayChargedToOtherServicesUntilTheHostDropsThem(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',7) WHERE n=1`)
+	deploy := func(name string) D {
+		return a.Call(context.Background(), "service_deploy", D{"name": name, "image": "x/y:1"}, alice)
+	}
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy("z"))
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, versions))
+	}
+	// z's redeploy prunes v1 and is credited for it: 3 - 1 + 2.5 GiB.
+	assertOK(t, deploy("z"))
+	// a builds before the host prunes z/v1, so v1 still counts for a.
+	if out := deploy("a"); out["ok"] != false || obj(out["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("a deployed into space z has not freed yet: %v", out)
+	}
+	// The host pruned v1 and reports z without it.
+	report(t, a, `{"services":[{"id":"t1-z","current":"v3","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824}]}]}`)
+	assertOK(t, deploy("a"))
+}
+
+func TestAKeptVersionStaysCharged(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',20) WHERE n=1`)
+	deploy := func() D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice)
+	}
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy())
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, versions))
+	}
+	assertOK(t, deploy())
+	e := p.execution(context.Background())
+	before := e.serviceBytes(1)
+	// The host still holds v1 (kept, live or a busy lock): it stays charged.
+	report(t, a, `{"services":[{"id":"t1-z","current":"v1","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824},{"version":"v1","state":"kept"}]}]}`)
+	if got := e.serviceBytes(1); got != before {
+		t.Fatalf("charged %v, want %v while v1 is on the host", got, before)
+	}
+	report(t, a, `{"services":[{"id":"t1-z","current":"v3","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824}]}]}`)
+	if got := e.serviceBytes(1); got != before-GiB {
+		t.Fatalf("charged %v, want %v once v1 is gone", got, before-GiB)
+	}
+}
+
 func TestARedeployDoesNotCountTheLiveVersionAsFreed(t *testing.T) {
 	p, a := serviceFixture(t)
 	alice := person("alice", false)
@@ -718,6 +775,8 @@ func TestARedeployCountsTheVersionItPrunes(t *testing.T) {
 	}
 	// 3 GiB kept, plus a 2.5 GiB build, is over 5 GiB; v1 is pruned.
 	assertOK(t, deploy())
+	// The host prunes v1 before it builds and reports it gone.
+	report(t, a, `{"services":[{"id":"t1-a","current":"v3","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824}]}]}`)
 	e := p.execution(context.Background())
 	if used := e.serviceBytes(1); used > 5*GiB {
 		t.Fatalf("kept %v bytes, over the limit", used)

@@ -597,3 +597,23 @@ func TestAgentPrunesEveryServiceBeforeAnyBuild(t *testing.T) {
 		t.Fatalf("builds %v", builds)
 	}
 }
+
+func TestInventoryListsAVersionStillOnDisk(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"v1", "v2"} {
+		if err := os.MkdirAll(filepath.Join(root, "t1-z", "v", v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &Agent{Root: root, failed: map[string]string{}}
+	inv := a.inventory(Desired{Services: []DesiredService{{ID: "t1-z", Versions: []DesiredVersion{version("v2")}}}})
+	var kept []string
+	for _, v := range inv.Services[0].Versions {
+		if v.State == "kept" {
+			kept = append(kept, v.Version)
+		}
+	}
+	if len(kept) != 1 || kept[0] != "v1" {
+		t.Fatalf("kept %v, want [v1]", kept)
+	}
+}
