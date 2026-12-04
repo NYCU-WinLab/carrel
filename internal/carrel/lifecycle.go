@@ -492,6 +492,9 @@ func (e *Execution) keepCloudInit(m D, files any) {
 		return
 	}
 	r := cloudInitRecord{VMID: integer(m["vmid"]), User: user, UserSHA256: digest(user), Network: network, NetworkSHA256: digest(network)}
+	if meta := str(f["meta"]); meta != "" {
+		r.Meta, r.MetaSHA256 = meta, digest(meta)
+	}
 	e.S.Put("cloud_init", m["vmid"], integer(m["tenant_n"]), decode(string(encoded(r))))
 }
 
@@ -502,7 +505,14 @@ func (e *Execution) cloudInitFiles(m D) D {
 	if !ok || m["kind"] != "vm" || digest(r.User) != r.UserSHA256 || digest(r.Network) != r.NetworkSHA256 {
 		return nil
 	}
-	return D{"user": r.User, "network": r.Network}
+	files := D{"user": r.User, "network": r.Network}
+	if r.Meta != "" {
+		if digest(r.Meta) != r.MetaSHA256 {
+			return nil
+		}
+		files["meta"] = r.Meta
+	}
+	return files
 }
 
 // keepDiskVolume records the root disk's Proxmox volume a node reported, the

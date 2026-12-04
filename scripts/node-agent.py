@@ -2982,6 +2982,10 @@ def cloud_init_files(m):
     paths = {kind: SNIPPETS / f"carrel-{vmid}-{kind}.json" for kind in ("user", "network")}
     if m.get("kind") != "vm" or not all(p.exists() for p in paths.values()):
         return {}
+    # A VM made after #1372 also has a meta file that pins its instance id.
+    meta = SNIPPETS / f"carrel-{vmid}-meta.json"
+    if meta.exists():
+        paths["meta"] = meta
     return {"cloud_init": {kind: p.read_text() for kind, p in paths.items()}}
 
 
@@ -2989,9 +2993,10 @@ def restore_cloud_init(m, files):
     # Only a missing file is written back: one that exists is what this VM
     # booted with, and replacing it would change its instance id.
     vmid = machine(m)
-    for kind in ("user", "network"):
+    # The meta file is optional: a VM made before #1372 has none.
+    for kind in ("user", "network", "meta"):
         path = SNIPPETS / f"carrel-{vmid}-{kind}.json"
-        if path.exists():
+        if path.exists() or (kind == "meta" and files.get("meta") is None):
             continue
         data = files[kind]
         if not isinstance(data, str) or len(data) > 4_000_000:

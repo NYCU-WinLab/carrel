@@ -62,3 +62,24 @@ func TestCollectCloudInitReadsOnlyVMsWithoutACopy(t *testing.T) {
 		t.Fatal("collect must read each VM once", reads)
 	}
 }
+
+func TestCloudInitMetaIsKeptOnlyWhenPresent(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	m := seedMachine(p, "web", 10100)
+	e.keepCloudInit(m, D{"user": "u", "network": "n"})
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); !equal(got, D{"user": "u", "network": "n"}) {
+		t.Fatal("a record without meta must send no meta", got)
+	}
+	files := D{"user": "u", "network": "n", "meta": "instance-id: carrel-x\n"}
+	e.keepCloudInit(m, files)
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); !equal(got, files) {
+		t.Fatal("meta must come back with the files", got)
+	}
+	r, _ := rowOf[cloudInitRecord](p.Store, "cloud_init", "10100")
+	r.Meta += "x"
+	p.Store.Put("cloud_init", 10100, 1, decode(string(encoded(r))))
+	if e.cloudInitFiles(p.Store.Get("machines", "10100")) != nil {
+		t.Fatal("sent a meta that does not match its checksum")
+	}
+}
