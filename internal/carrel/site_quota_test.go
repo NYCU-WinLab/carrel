@@ -51,7 +51,8 @@ func TestQuotaGetReportsUsagePerSite(t *testing.T) {
 	if r["site"] != nil || len(sites) != 2 {
 		t.Fatalf("two sites: %s", encoded(r))
 	}
-	for name, want := range map[string]float64{"b09": 2, "gpu": 4} {
+	// The lab sites share one quota: each reports the lab-wide usage (#1406).
+	for name, want := range map[string]float64{"b09": 6, "gpu": 6} {
 		s := obj(sites[name])
 		if num(obj(s["used"])["vcpu"]) != want || num(obj(s["limit"])["vcpu"]) != num(DefaultQuota["vcpu"]) || num(obj(s["remaining"])["vcpu"]) != num(DefaultQuota["vcpu"])-want {
 			t.Fatalf("%s: %s", name, encoded(s))

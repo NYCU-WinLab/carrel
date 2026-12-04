@@ -1158,6 +1158,11 @@
               "raw_l2"
             ]
           },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Site the network belongs to, from catalog_get sites[].name. Only machines on that site can attach. Omit while the tenant can use 1 site."
+          },
           "tenant": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,31}$"
@@ -2278,6 +2283,11 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Lab site to import into, from catalog_get sites[].name. The file stays on that site: machine_create refuses it on another. Omit while the tenant can use 1 site."
+          },
           "tenant": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9-]{0,31}$"
@@ -2342,6 +2352,11 @@
           "sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+            "description": "Lab site to import into, from catalog_get sites[].name. The file stays on that site: machine_create refuses it on another. Omit while the tenant can use 1 site."
           },
           "tenant": {
             "type": "string",

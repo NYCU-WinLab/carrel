@@ -65,7 +65,10 @@ func (e *Execution) networkCreate(a, t D) D {
 	e.Quota(t, "", delta)
 	network := old
 	if network == nil {
+		// The network belongs to the site siteFor picks, as a machine does.
+		at := e.siteFor(t, a)
 		network = e.NetworkSpec(t, a, nil)
+		network["site"] = at.Name
 	}
 	if !dry {
 		e.Put("networks", network["id"], n, network)
@@ -120,6 +123,11 @@ func (e *Execution) nicAttach(a, t D) D {
 	network := find(e.S.Objects("networks", n), func(v D) bool { return v["id"] == a["network"] || v["name"] == a["network"] })
 	if network == nil {
 		fail("not_found", "Network not found in this tenant")
+	}
+	// A network reaches only machines on its own site; a network from before
+	// sites were recorded belongs to the home site.
+	if at, home := e.P.siteOf(m).Name, e.P.home().Name; or(str(network["site"]), home) != at {
+		fail("invalid", "This network belongs to site "+or(str(network["site"]), home)+" and this machine is on "+at+"; cross-site traffic uses the primary network", D{"recovery": "revise_request", "site": at})
 	}
 	existing := find(nics, func(v D) bool { return v["network"] == network["id"] })
 	if existing != nil && !e.sameOperation(existing) {
