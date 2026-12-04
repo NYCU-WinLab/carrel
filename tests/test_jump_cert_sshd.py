@@ -125,20 +125,23 @@ def jump(tmp_path_factory):
     check = subprocess.run([SSHD, "-t", "-f", config], capture_output=True, text=True, check=False)
     skip_if_older_sshd(check.stderr)
     assert check.returncode == 0, check.stderr
-    server = subprocess.Popen([SSHD, "-D", "-e", "-f", config], stderr=subprocess.PIPE, text=True)
-    try:
-        for _ in range(50):
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                break
-            except OSError:
-                time.sleep(0.1)
-        else:
-            raise AssertionError("sshd did not start")
-        yield tmp, port
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
+    # The log goes to a file: a pipe nobody reads fills after about 50
+    # connections and then blocks sshd (#656).
+    with open(tmp / "sshd.log", "w") as log:
+        server = subprocess.Popen([SSHD, "-D", "-e", "-f", config], stderr=log, text=True)
+        try:
+            for _ in range(50):
+                try:
+                    socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise AssertionError("sshd did not start")
+            yield tmp, port
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
 
 
 def forward(jump, identity, target):
