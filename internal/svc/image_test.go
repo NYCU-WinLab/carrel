@@ -554,6 +554,11 @@ func TestPullErrorHidesTheAnswer(t *testing.T) {
 	if got := pullError(errors.New("no child with platform linux/amd64 in index x"), auth).Error(); !strings.Contains(got, "no linux/amd64 variant") {
 		t.Fatalf("platform reason lost: %s", got)
 	}
+	// A token answer that only quotes those words stays masked.
+	token := errors.New(`token response: {"error_description":"no child with platform"}`)
+	if got := pullError(token, auth).Error(); got != "pulling with the registry's credentials failed" {
+		t.Fatalf("a token answer read as a platform error: %s", got)
+	}
 }
 
 // GitLab's token service lives on gitlab.com: the password may go there,

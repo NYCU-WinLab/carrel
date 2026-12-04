@@ -183,7 +183,7 @@ func pullError(err error, auth *RegistryAuth) error {
 	if errors.As(err, &te) {
 		return maskedError{fmt.Sprintf("pulling with the registry's credentials failed: the registry answered %d", te.StatusCode), err}
 	}
-	if strings.Contains(err.Error(), "no child with platform") {
+	if strings.HasPrefix(err.Error(), "no child with platform ") {
 		// The library's own words about the index, not the registry's.
 		return maskedError{"the image has no linux/amd64 variant", err}
 	}
