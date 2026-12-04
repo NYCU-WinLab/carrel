@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -81,5 +82,30 @@ func TestCloudInitMetaIsKeptOnlyWhenPresent(t *testing.T) {
 	p.Store.Put("cloud_init", 10100, 1, decode(string(encoded(r))))
 	if e.cloudInitFiles(p.Store.Get("machines", "10100")) != nil {
 		t.Fatal("sent a meta that does not match its checksum")
+	}
+}
+
+func TestCloudInitKeepsOnlyBoundedStrings(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	m := seedMachine(p, "web", 10100)
+	good := D{"user": "u", "network": "n", "meta": "instance-id: carrel-x\n"}
+	e.keepCloudInit(m, good)
+	big := strings.Repeat("a", maxCloudInitFile)
+	for name, files := range map[string]D{
+		"array meta":     {"user": "u", "network": "n", "meta": []any{big, big}},
+		"object meta":    {"user": "u", "network": "n", "meta": D{"a": big}},
+		"long meta":      {"user": "u", "network": "n", "meta": big + "a"},
+		"array user":     {"user": []any{big, big}, "network": "n"},
+		"number network": {"user": "u", "network": 1.0},
+	} {
+		e.keepCloudInit(m, files)
+		if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); !equal(got, good) {
+			t.Fatal(name + " replaced the stored files")
+		}
+	}
+	e.keepCloudInit(m, D{"user": "u", "network": "n", "meta": big})
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); str(got["meta"]) != big {
+		t.Fatal("a meta at the cap must be kept")
 	}
 }

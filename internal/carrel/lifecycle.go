@@ -484,18 +484,32 @@ func reporterFeature(body D, feature string) bool {
 	return len(list) <= 20 && slices.Contains(list, any(feature))
 }
 
-// keepCloudInit stores the files a node reported for a VM, unchanged.
+// keepCloudInit stores the files a node reported for a VM, unchanged. Each
+// file must be a string of at most maxCloudInitFile bytes (#1212); otherwise
+// nothing is stored and any earlier record stays.
 func (e *Execution) keepCloudInit(m D, files any) {
 	f := obj(files)
-	user, network := str(f["user"]), str(f["network"])
-	if user == "" || network == "" {
+	user, okUser := cloudInitFile(f["user"])
+	network, okNetwork := cloudInitFile(f["network"])
+	meta, okMeta := cloudInitFile(f["meta"])
+	if !okUser || !okNetwork || !okMeta || user == "" || network == "" {
 		return
 	}
 	r := cloudInitRecord{VMID: integer(m["vmid"]), User: user, UserSHA256: digest(user), Network: network, NetworkSHA256: digest(network)}
-	if meta := str(f["meta"]); meta != "" {
+	if meta != "" {
 		r.Meta, r.MetaSHA256 = meta, digest(meta)
 	}
 	e.S.Put("cloud_init", m["vmid"], integer(m["tenant_n"]), decode(string(encoded(r))))
+}
+
+// cloudInitFile reads one reported cloud-init file: absent is "", a string
+// within maxCloudInitFile is itself, anything else is refused.
+func cloudInitFile(v any) (string, bool) {
+	if v == nil {
+		return "", true
+	}
+	s, ok := v.(string)
+	return s, ok && len(s) <= maxCloudInitFile
 }
 
 // cloudInitFiles returns the stored files of a VM, for a node to write back
