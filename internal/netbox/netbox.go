@@ -7,6 +7,7 @@ package netbox
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -286,7 +287,89 @@ func errorDetail(status int, raw []byte, readErr error, auth string) string {
 	if readErr != nil {
 		return "(body incomplete)"
 	}
-	return redact(strings.TrimSpace(string(raw)), auth)
+	// NetBox answers a request it refuses with 400, 404 or 409 and a JSON
+	// body of its own; a proxy or gateway answers with 407 or 5xx and its
+	// own text, which may echo the token encoded or cut short (#1243).
+	if status != http.StatusBadRequest && status != http.StatusNotFound && status != http.StatusConflict {
+		return "(body withheld)"
+	}
+	text, ok := netboxErrors(raw)
+	if !ok {
+		return "(body withheld)"
+	}
+	return redact(text, auth)
+}
+
+// netboxField is a field name in a NetBox error body.
+var netboxField = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,63}$`)
+
+// tokenLike says whether s holds a run that could be a token or part of one, plain, hex or
+// base64: 8 or more letters, digits and token punctuation, with both a
+// letter and a digit. NetBox's own messages are words.
+var tokenRun = regexp.MustCompile(`[A-Za-z0-9+/=_.-]{8,}`)
+
+func tokenLike(s string) bool {
+	for _, run := range tokenRun.FindAllString(s, -1) {
+		if strings.ContainsAny(run, "0123456789") && strings.IndexFunc(run, func(r rune) bool { return r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' }) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// netboxErrors keeps only NetBox's own error text: a "detail" message, or
+// field errors as {"field": ["message", ...]}, for one object or a list of
+// them (a bulk request). Any other shape, and any message with a token-like
+// run, withholds the whole body.
+func netboxErrors(raw []byte) (string, bool) {
+	var body any
+	if json.Unmarshal(bytes.TrimSpace(raw), &body) != nil {
+		return "", false
+	}
+	objects := []any{body}
+	if list, ok := body.([]any); ok {
+		objects = list
+	}
+	var out []string
+	for _, o := range objects {
+		fields, ok := o.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		keys := make([]string, 0, len(fields))
+		for k := range fields {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if !netboxField.MatchString(k) {
+				return "", false
+			}
+			var messages []any
+			switch v := fields[k].(type) {
+			case string:
+				if k != "detail" {
+					return "", false
+				}
+				messages = []any{v}
+			case []any:
+				messages = v
+			default:
+				return "", false
+			}
+			for _, m := range messages {
+				text, ok := m.(string)
+				if !ok || tokenLike(text) {
+					return "", false
+				}
+				out = append(out, k+": "+text)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return "", false
+	}
+	return strings.Join(out, "; "), true
 }
 
 // redact removes every part of the Authorization value from body, and each

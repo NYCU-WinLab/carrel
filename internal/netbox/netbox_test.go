@@ -2,6 +2,7 @@ package netbox
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -80,5 +81,43 @@ func TestAV2TokenSecretAloneIsRedacted(t *testing.T) {
 func TestATokenOfOtherBytesWithholdsTheBody(t *testing.T) {
 	if got := redact("bad request", "Token \xff\xfe0123456789abcdef"); got != "(body withheld)" {
 		t.Fatal(got)
+	}
+}
+
+// Only NetBox's own error text reaches the error: a proxy's echo of the
+// token, encoded or cut short, never does (#1243).
+func TestOnlyNetBoxErrorTextReachesTheError(t *testing.T) {
+	auth := "Token 0123456789abcdefABCDEF0123456789abcdef01"
+	token := strings.Fields(auth)[1]
+	b64 := base64.StdEncoding.EncodeToString([]byte(auth))
+	for _, c := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{400, `{"detail":"A device with this name already exists."}`, "detail: A device with this name already exists."},
+		{400, `{"slug":["Enter a valid slug."],"name":["This field is required."]}`, "name: This field is required.; slug: Enter a valid slug."},
+		{400, `[{"name":["This field is required."]},{}]`, "name: This field is required."},
+		{409, `{"detail":"Conflict."}`, "detail: Conflict."},
+		// A NetBox-shaped body that carries a token form, in any field.
+		{400, `{"token":["` + b64 + `"]}`, "(body withheld)"},
+		{400, `{"detail":"denied for ` + token[:12] + `"}`, "(body withheld)"},
+		{400, `{"detail":"denied for Token ` + token + `"}`, "(body withheld)"},
+		{400, `{"name":[{"nested":"` + token + `"}]}`, "(body withheld)"},
+		{400, `{"Bad-Key":["x"]}`, "(body withheld)"},
+		// A proxy's statuses and its own text.
+		{407, `{"detail":"Proxy authentication required."}`, "(body withheld)"},
+		{502, `<html>upstream said ` + b64 + `</html>`, "(body withheld)"},
+		{500, `{"detail":"Server error."}`, "(body withheld)"},
+		{400, `denied for "` + auth + `"`, "(body withheld)"},
+		{400, ``, "(body withheld)"},
+	} {
+		got := errorDetail(c.status, []byte(c.body), nil, auth)
+		if got != c.want {
+			t.Errorf("%d %s: got %q, want %q", c.status, c.body, got, c.want)
+		}
+		if strings.Contains(strings.ToLower(got), strings.ToLower(token[:8])) {
+			t.Errorf("%d %s: a part of the token got through: %q", c.status, c.body, got)
+		}
 	}
 }
