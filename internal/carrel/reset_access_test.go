@@ -64,6 +64,27 @@ func TestResetAccessStoresTheNewFilesAndRestartsARunningVM(t *testing.T) {
 	}
 }
 
+func TestResetAccessStoresTheNewMetaOfAPinnedVM(t *testing.T) {
+	p, b := fixture(t)
+	seedMachine(p, "web", 10100)
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "status":
+			return D{"status": "stopped"}, nil
+		case "action":
+			if r["action"] == "reset_access" {
+				return D{"cloud_init": D{"user": "#cloud-config\n{}", "network": "{}", "meta": "instance-id: carrel-new\n"}}, nil
+			}
+		}
+		return D{}, nil
+	}
+	e := p.execution(context.Background())
+	e.ResetAccess(D{"machine": "web", "confirm": "web", "ssh_keys": []any{"ssh-ed25519 AAAAnew owner@laptop"}}, D{"sub": "alice"}, p.Store.TenantN(1))
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); got["meta"] != "instance-id: carrel-new\n" {
+		t.Fatal("the record must hold the new meta with the keys", got)
+	}
+}
+
 func TestResetAccessOnAStoppedVMDoesNotStartIt(t *testing.T) {
 	p, b := fixture(t)
 	var actions []D

@@ -11,8 +11,10 @@ import (
 // cloud-init user file from the one it booted with: the new keys in the
 // login user's entry, and none of the steps that ran at creation (member
 // commands, packages, apt sources, written files, swap), with the SSH host
-// keys kept. New bytes give the VM a new cloud-init instance id, so the next
-// boot runs the user and SSH modules again and adds the keys; keys already in
+// keys kept. A new cloud-init instance id makes the next boot run the user and
+// SSH modules again and add the keys. A VM with a pinned id (a meta file,
+// #1372) gets the new id in that file, derived from the reset id; an older VM
+// gets new user-data bytes, whose SHA-1 is its id. Keys already in
 // authorized_keys stay. This is the one action that stores new cloud-init
 // bytes (PLAN 7.10): the record, the node's file and the machine's keys change
 // together, and a running VM is shut down and started for the change to take.

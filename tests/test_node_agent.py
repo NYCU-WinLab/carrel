@@ -2557,6 +2557,53 @@ def test_the_reset_action_writes_the_file_and_returns_both(monkeypatch, tmp_path
         )
 
 
+def test_a_reset_changes_a_pinned_vms_instance_id_in_the_meta_file(monkeypatch, tmp_path):
+    root = Path(__file__).parents[1]
+    module = load("node-agent.py")
+    created = created_user_file(monkeypatch, module, root)
+    monkeypatch.setattr(module, "SNIPPETS", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "write", lambda path, data, mode: Path(path).write_text(data))
+    (tmp_path / "carrel-10100-user.json").write_text(created)
+    (tmp_path / "carrel-10100-network.json").write_text('{"version": 2}')
+    meta = tmp_path / "carrel-10100-meta.json"
+    meta.write_text("instance-id: carrel-original\n")
+
+    def reset(reset_id):
+        request = {"machine": MACHINE, "action": "reset_access", "ssh_keys": [KEY], "reset_id": reset_id}
+        return module.action(request)["cloud_init"]
+
+    first = reset("op-00000001")
+    assert meta.read_text() == f"instance-id: {module.reset_instance_id('10100', 'op-00000001')}\n"
+    assert meta.read_text() != "instance-id: carrel-original\n"
+    assert first["meta"] == meta.read_text()
+    # A pinned VM's user file has no reset comment line.
+    assert "# carrel reset" not in first["user"]
+    # A retry of the same reset changes nothing.
+    assert reset("op-00000001") == first
+    # A second reset with the same keys is a new id, though the user bytes are the same.
+    second = reset("op-00000002")
+    assert second["user"] == first["user"]
+    assert second["meta"] != first["meta"]
+
+
+def test_a_reset_of_a_vm_without_a_meta_file_keeps_the_comment_line(monkeypatch, tmp_path):
+    root = Path(__file__).parents[1]
+    module = load("node-agent.py")
+    created = created_user_file(monkeypatch, module, root)
+    monkeypatch.setattr(module, "SNIPPETS", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "write", lambda path, data, mode: Path(path).write_text(data))
+    (tmp_path / "carrel-10100-user.json").write_text(created)
+    (tmp_path / "carrel-10100-network.json").write_text('{"version": 2}')
+    got = module.action(
+        {"machine": MACHINE, "action": "reset_access", "ssh_keys": [KEY], "reset_id": "op-00000001"}
+    )["cloud_init"]
+    assert "# carrel reset op-00000001" in got["user"]
+    assert "meta" not in got
+    assert not (tmp_path / "carrel-10100-meta.json").exists()
+
+
 def test_a_reset_after_a_thaw_writes_the_stored_files_back_first(monkeypatch, tmp_path):
     root = Path(__file__).parents[1]
     module = load("node-agent.py")
