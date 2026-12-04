@@ -223,11 +223,20 @@ func TestBackupRoundTripPreservesDatabaseConfigAndSymlinks(t *testing.T) {
 	if _, err := p.Backup(context.Background(), config); err != nil {
 		t.Fatal(err)
 	}
+	// A complete archive is when carrel.backup.age starts (#1233).
+	landed := p.Store.SiteGet(backupKind, backupLastID)["at"]
+	if num(landed) == 0 {
+		t.Fatal("a complete backup left no time")
+	}
 	// One node down: everything else is still backed up, and the node is named.
 	nodeDown = true
 	result, err := p.Backup(context.Background(), config)
 	if err != nil || !equal(result["missing_nodes"], []any{"carrel-node"}) {
 		t.Fatalf("%v %v", err, encoded(result))
+	}
+	// An incomplete one does not count.
+	if p.Store.SiteGet(backupKind, backupLastID)["at"] != landed {
+		t.Fatal("an incomplete backup moved the time")
 	}
 }
 

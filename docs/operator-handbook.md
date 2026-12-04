@@ -1561,6 +1561,7 @@ Every record carries the resource attributes `service.name` (`carrel`), `service
 |---|---|---|
 | Logs | every WARN and ERROR record, at most 20 a minute per message | the record's own, such as `code` |
 | Metrics | `carrel.node.*` gauges, once a minute per node (PLAN 9.1 lists them) | `node` |
+| Metrics | `carrel.backup.age`, once a minute: seconds since the last complete control backup landed, or since the service started when none has | none |
 | Traces | one span per tool call; arguments and results stay out | `carrel.tool`, `carrel.outcome`, `carrel.tenant` (a number) |
 
 The gauges are what the Proxmox metric server does not export: admission's committed and limit
@@ -1578,6 +1579,7 @@ carrel sends no alerts itself. Point an alerting service at the collector's back
 | Memory saturated | `carrel.node.memory.utilization` above 0.9 |
 | Node unreadable | `carrel.node.reachable` below 1 |
 | Repair or backup failed | ERROR records such as `reconcile_failed`, `backup_failed`, `certificate_issuance_failed`, `gateway_config_rejected` |
+| No backup | `carrel.backup.age` above 93600 (26 hours) is an error |
 | Out of room, guest not up | WARN `operation_failed` with `code` `capacity_exhausted` or `guest_not_ready` |
 | Site silent | no new `carrel.node.reachable` point for 10 minutes; run the alerting outside the site |
 

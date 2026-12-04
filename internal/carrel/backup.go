@@ -226,7 +226,23 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 	if len(missing) > 0 {
 		return merge(obj(response), D{"missing_nodes": missing}), nil
 	}
+	// A complete archive landed: carrel.backup.age counts from here (#1233).
+	p.Store.SitePut(backupKind, backupLastID, D{"at": now()})
 	return obj(response), nil
+}
+
+// The site row that holds when the last complete archive landed.
+const backupKind, backupLastID = "backup", "last"
+
+// reportBackupAge hands telemetry the seconds since the last complete
+// archive landed, or since since when none has (#1233): an alert above
+// 26 hours hears of a nightly backup that fails or never runs.
+func (p *Platform) reportBackupAge(since time.Time) {
+	from := float64(since.Unix())
+	if at := num(p.Store.SiteGet(backupKind, backupLastID)["at"]); at > 0 {
+		from = at
+	}
+	p.Telemetry.Gauge("carrel.backup.age", "s", max(now()-from, 0))
 }
 
 var errNotSmallFile = errors.New("not a regular file within the limit")
