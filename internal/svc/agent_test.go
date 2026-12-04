@@ -550,3 +550,70 @@ func TestOnlyATransientBuildErrorIsTriedAgain(t *testing.T) {
 		}
 	}
 }
+
+// A version the state no longer names is gone before a new one builds, so
+// the space the control plane counted as freed is free (#249).
+func TestAgentPrunesBeforeItBuilds(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, "t1-api", "v", "v1")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var builds []string
+	build := fakeBuild(root, &builds, nil)
+	a := &Agent{Root: root, Lock: noLock, Forget: func(string) {}, failed: map[string]string{},
+		Build: func(ctx context.Context, f Service, image string, env []string, auth *RegistryAuth) error {
+			if _, err := os.Stat(old); err == nil {
+				t.Error("v1 still on disk while v2 builds")
+			}
+			return build(ctx, f, image, env, auth)
+		}}
+	a.apply(context.Background(), Desired{Revision: 1, Services: []DesiredService{{ID: "t1-api", Current: "v2", Versions: []DesiredVersion{version("v2")}}}})
+	if len(builds) != 1 {
+		t.Fatalf("builds %v", builds)
+	}
+}
+
+func TestAgentPrunesEveryServiceBeforeAnyBuild(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, "t1-z", "v", "v1")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var builds []string
+	build := fakeBuild(root, &builds, nil)
+	a := &Agent{Root: root, Lock: noLock, Forget: func(string) {}, failed: map[string]string{},
+		Build: func(ctx context.Context, f Service, image string, env []string, auth *RegistryAuth) error {
+			if _, err := os.Stat(old); err == nil {
+				t.Errorf("t1-z v1 still on disk while %s builds", f.Name)
+			}
+			return build(ctx, f, image, env, auth)
+		}}
+	a.apply(context.Background(), Desired{Revision: 1, Services: []DesiredService{
+		{ID: "t1-a", Current: "v3", Versions: []DesiredVersion{version("v3")}},
+		{ID: "t1-z", Current: "v2", Versions: []DesiredVersion{version("v2")}},
+	}})
+	if len(builds) != 2 {
+		t.Fatalf("builds %v", builds)
+	}
+}
+
+func TestInventoryListsAVersionStillOnDisk(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"v1", "v2"} {
+		if err := os.MkdirAll(filepath.Join(root, "t1-z", "v", v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &Agent{Root: root, failed: map[string]string{}}
+	inv := a.inventory(Desired{Services: []DesiredService{{ID: "t1-z", Versions: []DesiredVersion{version("v2")}}}})
+	var kept []string
+	for _, v := range inv.Services[0].Versions {
+		if v.State == "kept" {
+			kept = append(kept, v.Version)
+		}
+	}
+	if len(kept) != 1 || kept[0] != "v1" {
+		t.Fatalf("kept %v, want [v1]", kept)
+	}
+}

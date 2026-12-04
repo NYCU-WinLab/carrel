@@ -75,7 +75,7 @@ type Desired struct {
 // HeldVersion is a version the host holds, or failed to build.
 type HeldVersion struct {
 	Version string `json:"version"`
-	// State is "ready" or "failed".
+	// State is "ready", "failed", or "kept": on disk, but no longer named.
 	State  string `json:"state"`
 	Bytes  int64  `json:"bytes,omitempty"`
 	Digest string `json:"digest,omitempty"`
@@ -388,17 +388,30 @@ func (a *Agent) call(ctx context.Context, method, path string, in, out any) erro
 // under the service's lock; a service whose lock is held waits for the
 // next pass.
 func (a *Agent) apply(ctx context.Context, desired Desired) {
+	// Every service sheds the versions it no longer keeps before any
+	// builds: the quota check counted that space as freed, and a service
+	// earlier in the list must not build into it first (#249).
+	for _, f := range desired.Services {
+		if ctx.Err() != nil {
+			return
+		}
+		if !nameRE.MatchString(f.ID) || !realDirs(a.Root, f.ID) {
+			continue
+		}
+		if unlock, err := a.Lock(f.ID); err == nil {
+			a.prune(f.ID, namedVersions(f))
+			unlock()
+		}
+	}
 	wanted := map[string]map[string]bool{}
 	for _, f := range desired.Services {
 		if !nameRE.MatchString(f.ID) {
 			slog.Warn("desired service has an invalid id", "id", f.ID)
 			continue
 		}
-		keep := map[string]bool{}
+		keep := namedVersions(f)
 		for _, v := range f.Versions {
-			if versionRE.MatchString(v.Version) {
-				keep[v.Version] = true
-			} else {
+			if !versionRE.MatchString(v.Version) {
 				slog.Warn("desired version is invalid", "service", f.ID, "version", v.Version)
 			}
 		}
@@ -455,6 +468,7 @@ func clip(message string) string {
 
 // applyService runs with the service's lock held.
 func (a *Agent) applyService(ctx context.Context, f DesiredService, keep map[string]bool) {
+	a.prune(f.ID, keep)
 	for _, v := range f.Versions {
 		key := f.ID + "/" + v.Version
 		// The live version stays, even one built before versions kept
@@ -535,15 +549,33 @@ func (a *Agent) applyService(ctx context.Context, f DesiredService, keep map[str
 		a.Forget(f.ID)
 		slog.Info("service has no live version", "service", f.ID)
 	}
-	// Versions the state no longer names go, except the live one.
-	live := liveVersion(a.Root, f.ID)
-	versions, err := os.ReadDir(filepath.Join(a.Root, f.ID, "v"))
+	// Again after a new version went live: the one it replaced may go now.
+	a.prune(f.ID, keep)
+}
+
+// namedVersions is the set of valid versions the state names for f.
+func namedVersions(f DesiredService) map[string]bool {
+	keep := map[string]bool{}
+	for _, v := range f.Versions {
+		if versionRE.MatchString(v.Version) {
+			keep[v.Version] = true
+		}
+	}
+	return keep
+}
+
+// prune deletes the versions the state no longer names, except the live
+// one. It runs before the builds too, so the space a deploy's quota check
+// counted as freed is free before the new version takes it (#249).
+func (a *Agent) prune(id string, keep map[string]bool) {
+	live := liveVersion(a.Root, id)
+	versions, err := os.ReadDir(filepath.Join(a.Root, id, "v"))
 	if err != nil {
 		return
 	}
 	for _, v := range versions {
 		if v.IsDir() && !keep[v.Name()] && v.Name() != live {
-			_ = os.RemoveAll(filepath.Join(a.Root, f.ID, "v", v.Name()))
+			_ = os.RemoveAll(filepath.Join(a.Root, id, "v", v.Name()))
 		}
 	}
 }
@@ -622,6 +654,16 @@ func (a *Agent) inventory(desired Desired) Inventory {
 				version.Digest = built.Digest
 			}
 			held.Versions = append(held.Versions, version)
+		}
+		// A version the state no longer names but whose files are still
+		// here: the control plane keeps it charged until it is gone.
+		named := namedVersions(f)
+		if dirs, err := os.ReadDir(filepath.Join(a.Root, f.ID, "v")); err == nil {
+			for _, d := range dirs {
+				if d.IsDir() && versionRE.MatchString(d.Name()) && !named[d.Name()] {
+					held.Versions = append(held.Versions, HeldVersion{Version: d.Name(), State: "kept"})
+				}
+			}
 		}
 		inv.Services = append(inv.Services, held)
 	}
