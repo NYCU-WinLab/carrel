@@ -64,7 +64,7 @@ func (e *Execution) EnsureOriginCertificate() D {
 		return D{"state": "ready"}
 	}
 	if !ok {
-		if _, full := certificateBudgetFull(e.S, e.P.Config.certificateCap()); full {
+		if _, full := certificateBudgetFull(e.S, e.P.Config, host); full {
 			return D{"state": "queued"}
 		}
 	}

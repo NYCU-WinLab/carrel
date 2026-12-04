@@ -39,6 +39,10 @@ type Config struct {
 	// Domain is the site's own DNS zone: tenants get *.<slug>.<domain>.
 	// Required (#1251).
 	Domain string `json:"domain,omitempty"`
+	// DomainIsPublicSuffix says domain is on the Public Suffix List, so each
+	// tenant's <slug>.<domain> is its own registered domain at Let's Encrypt
+	// and has its own certificate limits. Default false.
+	DomainIsPublicSuffix bool `json:"domain_is_public_suffix,omitempty"`
 	// PublicHost is the name members reach SSH ports and the jump host
 	// at. Empty: carrel.<domain>.
 	PublicHost string       `json:"public_host,omitempty"`
@@ -669,4 +673,16 @@ func (c Config) certificateCap() int {
 		return defaultCertificateBudget
 	}
 	return c.CertificateBudget
+}
+
+// registeredDomain is the name Let's Encrypt counts a certificate for name
+// against. With domain_is_public_suffix it is the label under domain plus
+// domain (afc.<base>); otherwise, and for a name outside domain, it is domain.
+func (c Config) registeredDomain(name string) string {
+	name = strings.TrimPrefix(name, "*.")
+	if !c.DomainIsPublicSuffix || name == c.Domain || !strings.HasSuffix(name, "."+c.Domain) {
+		return c.Domain
+	}
+	labels := strings.Split(strings.TrimSuffix(name, "."+c.Domain), ".")
+	return labels[len(labels)-1] + "." + c.Domain
 }

@@ -126,7 +126,7 @@ func (e *Execution) EnsureCertificate(t D) D {
 	n := integer(t["n"])
 	_, has := certificateOf(e.S, n, str(t["slug"]))
 	if !has {
-		if readyAt, full := certificateBudgetFull(e.S, e.P.Config.certificateCap()); full {
+		if readyAt, full := certificateBudgetFull(e.S, e.P.Config, str(t["slug"])+"."+specialZone); full {
 			return D{"state": "queued", "ready_at": readyAt}
 		}
 	}
