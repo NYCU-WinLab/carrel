@@ -361,7 +361,7 @@ func (e *Execution) domainAdd(a, t D) D {
 		requireHolder(vip)
 		delta["domains"] = 1
 		e.Quota(t, "", delta)
-		record = domainRecord{ID: randomID()[:16], TenantN: n, VMID: vmid, VIP: vip.ID, Service: service, Sub: str(a["sub"]), Grant: grant, Slug: str(t["slug"]), Name: name, TargetPort: integer(a["target_port"]), State: "queued", ReadyAt: float64(time.Now().Unix())}
+		record = domainRecord{ID: randomID()[:16], TenantN: n, VMID: vmid, VIP: vip.ID, Service: service, Sub: str(a["sub"]), Grant: grant, Slug: str(t["slug"]), Name: name, TargetPort: integer(a["target_port"]), State: "queued", ReadyAt: float64(time.Now().Unix()), Site: e.targetSite(t, vmid, vip)}
 	}
 	if dry {
 		return e.domainResult(t, e.domainPlanned(a, t, name, vip, service), delta, dry)

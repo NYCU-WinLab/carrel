@@ -235,7 +235,7 @@ func (e *Execution) portOpen(a, t D) D {
 	if !special {
 		public = e.AllocatePort(t)
 	}
-	opened := portGrant{ID: fmt.Sprintf("%d-%d-%s", n, public, str(a["proto"])), TenantN: n, VMID: vmid, VIP: vip.ID, IP: ip, PublicPort: public, Port: integer(a["port"]), Proto: str(a["proto"]), Special: special}
+	opened := portGrant{ID: fmt.Sprintf("%d-%d-%s", n, public, str(a["proto"])), TenantN: n, VMID: vmid, VIP: vip.ID, IP: ip, PublicPort: public, Port: integer(a["port"]), Proto: str(a["proto"]), Special: special, Site: e.targetSite(t, vmid, vip)}
 	grant := opened.D()
 	if !dry {
 		e.Put("ports", opened.ID, n, opened)

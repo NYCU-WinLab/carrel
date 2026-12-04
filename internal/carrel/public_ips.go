@@ -26,9 +26,12 @@ type publicIP struct {
 	ID        string   `json:"id"`
 	Ports     []string `json:"ports,omitempty"`
 	RequestID string   `json:"request_id"`
-	State     string   `json:"state,omitempty"`
-	TenantN   int      `json:"tenant_n"`
-	VMID      int      `json:"vmid,omitempty"`
+	// Site is the site of the machine the address is bound to; empty reads
+	// as the home site (#1411).
+	Site    string `json:"site,omitempty"`
+	State   string `json:"state,omitempty"`
+	TenantN int    `json:"tenant_n"`
+	VMID    int    `json:"vmid,omitempty"`
 }
 
 func (b publicIP) D() D { return decode(string(encoded(b))) }
@@ -231,7 +234,7 @@ func (e *Execution) PublicIPAction(tool string, a, t D) D {
 		fail("conflict", "NetBox no longer assigns "+b.Address+" to carrel; release it", D{"recovery": "revise_request"})
 	}
 	// Binding again moves the address or changes its ports.
-	b.VMID, b.Ports, b.BoundAt = integer(m["vmid"]), publicPorts(a["ports"]), now()
+	b.VMID, b.Ports, b.BoundAt, b.Site = integer(m["vmid"]), publicPorts(a["ports"]), now(), e.P.recordedSite(e.P.siteOf(m))
 	if dry {
 		out := e.publicPublicIP(b)
 		out["state"] = "planned"
