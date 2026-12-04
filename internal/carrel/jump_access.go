@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -21,10 +20,6 @@ import (
 // time: nothing is stored or counted here, so a revoked grant is gone on the
 // next call.
 
-// lookupHost resolves a name for the source check. A variable so tests can
-// pin the jump host's address.
-var lookupHost = net.LookupHost
-
 // jumpAccessToken is the shared token, or "" when none is configured.
 func (p *Platform) jumpAccessToken() string {
 	if p.Config.JumpAccessTokenFile == "" {
@@ -37,20 +32,18 @@ func (p *Platform) jumpAccessToken() string {
 	return strings.TrimSpace(string(b))
 }
 
-// jumpSource reports whether source is an address of the jump host.
-func (p *Platform) jumpSource(source string) bool {
-	if source == "" {
-		return false
-	}
-	addrs, err := lookupHost(p.jumpHost())
-	return err == nil && slices.Contains(addrs, source)
+// jumpSource reports whether source is the jump host (CT 102). It compares
+// the socket address with the jump host's fixed infra address, not with the
+// name members connect to, which resolves to the entry address.
+func jumpSource(source string) bool {
+	return source == siteJumpAddress
 }
 
 // JumpAccess answers one login check: the authorized_keys lines for the
 // offered key (user "jump") or certificate (user "ca"), "" when none fit.
 func (e *Execution) JumpAccess(body D, token, source string) string {
 	want := e.P.jumpAccessToken()
-	if !e.jumpEnabled() || want == "" || !secureEqual(token, want) || !e.P.jumpSource(source) {
+	if !e.jumpEnabled() || want == "" || !secureEqual(token, want) || !jumpSource(source) {
 		fail("forbidden", "Invalid jump access call")
 	}
 	kind, key := str(body["type"]), str(body["key"])
@@ -117,9 +110,12 @@ func (e *Execution) jumpCertLine(kind, blob string) string {
 		strings.Join(names, ","), strings.Join(opens, ","), str(certs["ca"]))
 }
 
+// jumpAccessRoutes serves the check under /internal/, so networkGate refuses
+// any source off the infra network and the HTTPS gateway (10.200.0.2) before
+// the handler runs, whatever DNS says.
 func (a *App) jumpAccessRoutes(mux *http.ServeMux) {
 	p := a.Platform
-	mux.HandleFunc("POST /apps/v1/jump/access", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /internal/jump-access", func(w http.ResponseWriter, r *http.Request) {
 		var body D
 		var lines string
 		err := attempt(func() {

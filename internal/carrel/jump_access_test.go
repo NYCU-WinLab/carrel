@@ -14,10 +14,9 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const jumpHostAddr = "203.0.113.7"
+const jumpHostAddr = siteJumpAddress
 
-// jumpAccessFixture enables the jump host, writes a token file and pins the
-// jump host's address.
+// jumpAccessFixture enables the jump host and writes a token file.
 func jumpAccessFixture(t *testing.T) (*Platform, struct{}) {
 	t.Helper()
 	p, _ := fixture(t)
@@ -27,16 +26,13 @@ func jumpAccessFixture(t *testing.T) (*Platform, struct{}) {
 		t.Fatal(err)
 	}
 	p.Config.JumpAccessTokenFile = file
-	old := lookupHost
-	lookupHost = func(string) ([]string, error) { return []string{jumpHostAddr}, nil }
-	t.Cleanup(func() { lookupHost = old })
 	return p, struct{}{}
 }
 
 func jumpAccessCall(p *Platform, body D, token, source string) (code int, text string) {
 	mux := http.NewServeMux()
 	(&App{Platform: p}).jumpAccessRoutes(mux)
-	req := httptest.NewRequest("POST", "/apps/v1/jump/access", strings.NewReader(string(encoded(body))))
+	req := httptest.NewRequest("POST", "/internal/jump-access", strings.NewReader(string(encoded(body))))
 	req.RemoteAddr = source + ":4000"
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -84,6 +80,7 @@ func TestJumpAccessRefusesBadCallers(t *testing.T) {
 		"wrong token":  {"nope", jumpHostAddr},
 		"no token":     {"", jumpHostAddr},
 		"wrong source": {"s3cret", "10.200.1.10"},
+		"the gateway":  {"s3cret", "10.200.0.2"},
 	} {
 		if code, text := jumpAccessCall(p, body, c.token, c.source); code != 403 || strings.Contains(text, "ssh-") {
 			t.Fatal(name, code, text)
@@ -155,5 +152,23 @@ func TestJumpAccessCertificateLineFollowsTheStore(t *testing.T) {
 	p.Config.SSHUserCA = ""
 	if _, text := ask("ca", kind, blob); text != "" {
 		t.Fatal(text)
+	}
+}
+
+// Through the full middleware chain, a call relayed by the HTTPS gateway
+// (10.200.0.2) is refused even with a valid token, and so is one from the
+// internet; only the jump host's own address is served.
+func TestJumpAccessThroughTheAppOnlyServesTheJumpHost(t *testing.T) {
+	p, _ := jumpAccessFixture(t)
+	a := NewApp(p, nil)
+	for source, want := range map[string]int{"10.200.0.2": 403, "198.51.100.9": 403, "10.200.1.10": 403, siteJumpAddress: 200} {
+		req := httptest.NewRequest("POST", "http://10.200.0.3:8080/internal/jump-access", strings.NewReader(`{"user":"jump","type":"ssh-ed25519","key":"AAAA"}`))
+		req.RemoteAddr = source + ":40000"
+		req.Header.Set("Authorization", "Bearer s3cret")
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("from %s: status %d, want %d", source, w.Code, want)
+		}
 	}
 }

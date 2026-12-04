@@ -1741,7 +1741,7 @@
         }
       }
     },
-    "/apps/v1/jump/access": {
+    "/internal/jump-access": {
       "post": {
         "x-carrel-audience": "internal",
         "summary": "The jump host's sshd helper asks which authorized_keys lines fit the key or certificate a client offered",
