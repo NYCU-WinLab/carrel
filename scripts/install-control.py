@@ -408,13 +408,16 @@ def templates_for(stage, node, storage):
     minimal = templates.get("debian-13-minimal", {})
     if minimal.get("prepared") is not True or minimal.get("environment") != "minimal":
         raise SystemExit("Install the prepared Debian minimal template before deploying")
-    for entry in templates.values():
+    bad = []
+    for name, entry in templates.items():
         vmid = entry["vmid"]
         if not isinstance(vmid, int) or not 9000 <= vmid <= 9999:
             raise SystemExit("Invalid template VMID")
         cfg = json.loads(capture("pvesh", "get", f"/nodes/{node}/qemu/{vmid}/config", "--output-format", "json"))
         if cfg.get("template") != 1 or not cfg.get("scsi0", "").startswith(storage + ":base-"):
-            raise SystemExit(f"Template {vmid} is not an immutable template on {storage} of this node")
+            bad.append(f"{name} (VMID {vmid})")
+    if bad:
+        raise SystemExit(f"Not an immutable template on {storage} of this node, rebuild: " + ", ".join(bad))
     return templates
 
 
@@ -834,6 +837,8 @@ def main():
     h = sub.add_parser("host")
     h.add_argument("--stage", type=Path, required=True)
     h.add_argument("--version", required=True)
+    t = sub.add_parser("templates", help="check the merged template map against the node's storage; changes nothing")
+    t.add_argument("--stage", type=Path, required=True)
     r = sub.add_parser("rollback", help="undo the upgrade that installed the running release")
     r.add_argument("--database", action="store_true",
                    help="also restore the database copy taken before it; writes since are lost")
@@ -846,6 +851,8 @@ def main():
         raise SystemExit("Run as root")
     if a.where == "host":
         host(a.stage, a.version)
+    elif a.where == "templates":
+        templates_for(a.stage, socket.gethostname().split(".")[0], json.loads(NODE_JSON.read_text())["storage"])
     elif a.where == "rollback":
         rollback(a.database)
     elif a.command == "backup":
