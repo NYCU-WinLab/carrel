@@ -133,7 +133,7 @@ func run() error {
 		copies.Add(1)
 		go func() {
 			defer copies.Done()
-			_, _ = io.Copy(stream.from, read)
+			relay(read, stream.from)
 		}()
 	}
 	cmd.Stdout, cmd.Stderr = cmdStdout, cmdStderr
@@ -446,3 +446,60 @@ func lookup(file string, index int, value string) []string {
 	}
 	return nil
 }
+
+// The console is a serial port, trapped on every byte (about 14 KB/s, #236).
+// relay keeps up to relayChunks chunks of output for it; past that it drops
+// output and says how much, so a chatty command never waits on its own
+// writes.
+const (
+	relayChunk  = 32 << 10
+	relayChunks = 64
+)
+
+// relay copies from the command's pipe to the console until the pipe ends,
+// reading at once whatever the console has not taken yet.
+func relay(from io.Reader, to io.Writer) {
+	chunks := make(chan []byte, relayChunks)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for c := range chunks {
+			_, _ = to.Write(c)
+		}
+	}()
+	dropped := 0
+	buf := make([]byte, relayChunk)
+	for {
+		n, err := from.Read(buf)
+		if n > 0 {
+			c := append([]byte(nil), buf[:n]...)
+			if dropped > 0 {
+				// The note takes a slot of its own, so it lands before the
+				// output that follows the gap.
+				select {
+				case chunks <- []byte(fmt.Sprintf("\n[carrel: %d bytes of output dropped, the console is slow]\n", dropped)):
+					dropped = 0
+				default:
+				}
+			}
+			if dropped > 0 {
+				dropped += n
+			} else {
+				select {
+				case chunks <- c:
+				default:
+					dropped += n
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if dropped > 0 {
+		chunks <- []byte(fmt.Sprintf("\n[carrel: %d bytes of output dropped, the console is slow]\n", dropped))
+	}
+	close(chunks)
+	<-done
+}
+
