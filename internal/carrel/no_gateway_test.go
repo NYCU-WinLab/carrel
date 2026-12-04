@@ -291,6 +291,11 @@ func TestNoGatewayServesSRVNames(t *testing.T) {
 	rec.startGuests(t)
 	runQueue(p)
 	p.Config.NoGateway = true
+	// The SRV path publishes no certificate: nothing may reach the authority.
+	p.issue = func(context.Context, string) ([]byte, []byte, error) {
+		t.Error("issued a certificate on the SRV path of a site with no gateway")
+		return nil, nil, context.Canceled
+	}
 	app := NewApp(p, nil)
 	ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
 	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGoldenGoldenGoldenGoldenGoldenGoldenGold golden"
@@ -322,6 +327,16 @@ func TestNoGatewayServesSRVNames(t *testing.T) {
 	if !strings.Contains(string(records), `"SRV"`) || !strings.Contains(string(records), "25565") {
 		t.Fatalf("SRV record: %s", records)
 	}
+	// Only the SRV record is written: no A record for the name.
+	dns.mu.Lock()
+	for name, list := range dns.records {
+		for _, r := range list {
+			if r["type"] == "A" {
+				t.Errorf("A record written for %s: %s", name, encoded(r))
+			}
+		}
+	}
+	dns.mu.Unlock()
 	if problem := GatewayConflict(p.Store, p.Config); problem != "" {
 		t.Fatalf("an SRV name stopped the start: %s", problem)
 	}
@@ -333,5 +348,75 @@ func TestNoGatewayServesSRVNames(t *testing.T) {
 	features := obj(sites[0]["features"])
 	if obj(features["srv_names"])["available"] != true || obj(features["domains"])["available"] != false {
 		t.Fatalf("catalog: %s", encoded(features))
+	}
+}
+
+// A grant the site holds from before the gateway went away (exact or
+// wildcard) is not served: domain_add by name is refused with feature
+// domains, writes no record and issues no certificate, and a domain on that
+// grant still stops the start while one on an SRV grant does not.
+func TestNoGatewayRefusesNonSRVGrantByName(t *testing.T) {
+	for _, kind := range []string{"exact", "wildcard"} {
+		t.Run(kind, func(t *testing.T) {
+			p, b, _ := originFixture(t)
+			dns := &statefulDNS{records: map[string][]D{}, list: true}
+			p.Config.CloudflareAPI = dns.serve(t).URL
+			p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
+			rec := &recorder{fakeBackend: b, p: p}
+			p.Backend = rec
+			rec.startGuests(t)
+			runQueue(p)
+			app := NewApp(p, nil)
+			ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
+			key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGoldenGoldenGoldenGoldenGoldenGoldenGold golden"
+			assertOK(t, app.Call(ctx, "machine_create", D{"name": "web", "image": "debian-13", "size": "small", "ssh_keys": []any{key}}, alice))
+			// The grant is approved while the site still has a gateway.
+			name := map[string]string{"exact": "mc.winlab.tw", "wildcard": "*.mc.winlab.tw"}[kind]
+			domain := map[string]string{"exact": "mc.winlab.tw", "wildcard": "app.mc.winlab.tw"}[kind]
+			request := app.Call(ctx, "domain_request", D{"name": name, "kind": kind, "reason": "a name"}, alice)
+			assertOK(t, request)
+			assertOK(t, app.Call(ctx, "request_approve", D{"id": obj(request["request"])["id"]}, admin))
+			if len(p.Store.Objects("domain_grants")) != 1 {
+				t.Fatalf("grants: %s", encoded(p.Store.Objects("domain_grants")))
+			}
+
+			// Then the site drops its gateway.
+			p.Config.NoGateway = true
+			p.issue = func(context.Context, string) ([]byte, []byte, error) {
+				t.Error("issued a certificate on a site with no gateway")
+				return nil, nil, context.Canceled
+			}
+			dns.mu.Lock()
+			dns.log = nil
+			dns.mu.Unlock()
+			added := app.Call(ctx, "domain_add", D{"machine": "web", "name": domain, "target_port": 8080}, alice)
+			failure := obj(added["error"])
+			if failure["code"] == nil {
+				failure = obj(obj(added["operation"])["error"])
+			}
+			if failure["code"] != "unsupported" || failure["feature"] != "domains" {
+				t.Fatalf("domain_add: %s", encoded(added))
+			}
+			if n := len(p.Store.Objects("domains")); n != 0 {
+				t.Fatalf("a domain was stored: %d", n)
+			}
+			dns.mu.Lock()
+			for _, line := range dns.log {
+				if !strings.HasPrefix(line, "GET ") {
+					t.Errorf("DNS write: %s", line)
+				}
+			}
+			dns.mu.Unlock()
+			if problem := GatewayConflict(p.Store, p.Config); problem != "" {
+				t.Fatal(problem)
+			}
+
+			// A non-SRV domain on the grant counts at start.
+			grant := p.Store.Objects("domain_grants")[0]
+			p.Store.Put("domains", "d1", 1, D{"id": "d1", "tenant_n": 1, "name": domain, "grant": grant["id"], "state": "ready"})
+			if problem := GatewayConflict(p.Store, p.Config); !strings.Contains(problem, "1 published names remain") {
+				t.Fatalf("a %s domain did not stop the start: %q", kind, problem)
+			}
+		})
 	}
 }
