@@ -34,6 +34,11 @@ func siteQuotaID(n int, site string) string { return str(n) + "/" + site }
 // limits unchanged.
 func (e *Execution) siteLimits(t D, site string) D {
 	limits := merge(obj(t["quota"]))
+	// The lab sites share one quota per tenant (#1406). With one lab site
+	// a row keeps working as before.
+	if len(e.P.Sites()) > 1 && !e.P.privateNamed(site) {
+		return limits
+	}
 	row := e.S.Get(SiteQuotaKind, siteQuotaID(integer(t["n"]), site))
 	for k, v := range row {
 		if SiteQuotaDimensions[k] {

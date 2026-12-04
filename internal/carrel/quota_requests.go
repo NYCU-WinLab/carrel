@@ -14,12 +14,18 @@ func (e *Execution) quotaSite(dim string, a D) string {
 	if name == "" {
 		return ""
 	}
-	if _, ok := e.P.siteNamed(name); !ok {
+	private := e.P.privateNamed(name)
+	if _, ok := e.P.siteNamed(name); !ok && !private {
 		names := []string{}
 		for _, s := range e.P.Sites() {
 			names = append(names, s.Name)
 		}
 		fail("invalid", "Unknown site "+name+"; the sites are "+strings.Join(names, ", "), D{"sites": names, "recovery": "revise_request"})
+	}
+	// The lab sites share one quota per tenant; only a private site holds
+	// its own (#1406). With one lab site the name is accepted as before.
+	if !private && len(e.P.Sites()) > 1 {
+		fail("invalid", "The lab sites share one quota per tenant; omit site", D{"site": name, "recovery": "revise_request"})
 	}
 	if !SiteQuotaDimensions[dim] {
 		fail("invalid", "Quota dimension "+dim+" counts once per tenant, over all sites; omit site", D{"dimension": dim, "recovery": "revise_request"})

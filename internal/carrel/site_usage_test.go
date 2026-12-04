@@ -17,33 +17,46 @@ func usageFixture(t *testing.T) (*Execution, D) {
 	return e, alice
 }
 
-func TestUsageCountsPerSite(t *testing.T) {
+// The lab sites share one quota per tenant, a private site counts only on
+// itself (#1406).
+func TestUsageSumsLabSitesAndKeepsPrivateSeparate(t *testing.T) {
 	e, alice := usageFixture(t)
-	if got := num(e.Usage(alice, "a")["vcpu"]); got != 4 {
-		t.Fatalf("site a vcpu = %v", got)
+	n := integer(alice["n"])
+	node := addPrivateSite(t, e.P, "alice", "pve1")
+	e.S.Put("machines", "102", n, D{"vmid": 102, "name": "m2", "node": "nb", "cpu": 2, "memory_mb": 1024, "disk_gb": 10})
+	e.S.Put("machines", "103", n, D{"vmid": 103, "name": "m3", "node": node, "cpu": 8, "memory_mb": 1024, "disk_gb": 10})
+	for site, want := range map[string]float64{"a": 6, "b": 6, "alice": 8, "": 14} {
+		if got := num(e.Usage(alice, site)["vcpu"]); got != want {
+			t.Fatalf("vcpu on %q = %v, want %v", site, got, want)
+		}
 	}
-	if got := num(e.Usage(alice, "b")["vcpu"]); got != 0 {
-		t.Fatalf("site b vcpu = %v", got)
-	}
-	if got := num(e.Usage(alice, "")["vcpu"]); got != 4 {
-		t.Fatalf("tenant vcpu = %v", got)
-	}
-	for _, site := range []string{"a", "b", ""} {
-		if got := num(e.Usage(alice, site)["machines"]); got != 1 {
+	for _, site := range []string{"a", "b", "alice", ""} {
+		if got := num(e.Usage(alice, site)["machines"]); got != 3 {
 			t.Fatalf("machines on %q = %v: a tenant dimension counts every site", site, got)
 		}
 	}
+	// One limit for both lab sites, a row of its own for the private site.
+	e.S.Put(SiteQuotaKind, siteQuotaID(n, "alice"), n, D{"vcpu": 8})
+	tight := merge(alice, D{"quota": merge(obj(alice["quota"]), D{"vcpu": 6})})
+	for _, site := range []string{"a", "b"} {
+		if problem := attempt(func() { e.Quota(tight, site, D{"vcpu": 1}) }); problem == nil {
+			t.Fatalf("site %s: both lab sites count against one limit", site)
+		}
+	}
+	if problem := attempt(func() { e.Quota(tight, "alice") }); problem != nil {
+		t.Fatalf("the private site keeps its own limit: %v", problem)
+	}
+	if problem := attempt(func() { e.Quota(tight, "alice", D{"vcpu": 1}) }); problem == nil {
+		t.Fatal("the private site is full at its own limit")
+	}
 }
 
-func TestQuotaFillingOneSiteLeavesTheOther(t *testing.T) {
+func TestUsageCountsLabSitesTogether(t *testing.T) {
 	e, alice := usageFixture(t)
-	n := integer(alice["n"])
-	e.S.Put(SiteQuotaKind, siteQuotaID(n, "a"), n, D{"vcpu": 4})
-	if problem := attempt(func() { e.Quota(alice, "a", D{"vcpu": 1}) }); problem == nil {
-		t.Fatal("site a is full")
-	}
-	if problem := attempt(func() { e.Quota(alice, "b", D{"vcpu": 1}) }); problem != nil {
-		t.Fatalf("site b has room: %v", problem)
+	for _, site := range []string{"a", "b", ""} {
+		if got := num(e.Usage(alice, site)["vcpu"]); got != 4 {
+			t.Fatalf("vcpu on %q = %v", site, got)
+		}
 	}
 }
 
@@ -81,23 +94,24 @@ func TestUsageTenantTotalsReadAFrozenRowOnAnUnknownSite(t *testing.T) {
 	}
 }
 
-// A deployment admits its new machines against their site's limits (#1042).
+// A deployment admits its new machines against the lab-wide limit (#1042, #1406).
 func TestDeploymentPlanAdmitsAgainstItsSite(t *testing.T) {
 	p, _, _ := nodeFixture(t)
 	twoSites(p)
 	seedMachine(p, "box", 10100)
-	p.Store.Put(SiteQuotaKind, siteQuotaID(1, "b09"), 1, D{"vcpu": 2})
+	tenantVCPU(p, 2)
 	plan := func(site string) D {
 		return member(p, "deployment_plan", D{"machines": []any{D{"name": "fresh"}}, "site": site})
 	}
-	assertOK(t, plan("gpu"))
-	if f := failure(plan("b09")); f["code"] != "quota_exceeded" {
-		t.Fatalf("site b09 is full: %s", encoded(f))
+	for _, site := range []string{"gpu", "b09"} {
+		if f := failure(plan(site)); f["code"] != "quota_exceeded" {
+			t.Fatalf("site %s: the lab sites share one limit: %s", site, encoded(f))
+		}
 	}
 }
 
-// A freeze charges frozen_gb to its own site only: frozen disk on another
-// site does not refuse it (#1042).
+// A freeze charges frozen_gb to the lab sites together: frozen disk on
+// another lab site counts (#1042, #1406).
 func TestFreezeIsAdmittedAgainstItsSite(t *testing.T) {
 	p, _, _ := freezeSite(t)
 	p.Config.Sites = []SiteConfig{
@@ -106,5 +120,7 @@ func TestFreezeIsAdmittedAgainstItsSite(t *testing.T) {
 	}
 	p.Config.Nodes = nil
 	putFrozen(p.Store, 1, D{"vmid": 10101, "name": "elsewhere", "node": "nb", "site": "b", "cpu": 1, "memory_mb": 512, "disk_gb": DefaultQuota["frozen_gb"], "ip": "10.200.1.11"})
-	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box", "dry_run": true}))
+	if f := failure(member(p, "machine_freeze", D{"machine": "box", "confirm": "box", "dry_run": true})); f["code"] != "quota_exceeded" {
+		t.Fatalf("the frozen disk on site b counts: %s", encoded(f))
+	}
 }
