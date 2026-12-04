@@ -487,16 +487,29 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 }
 
 // settlePluginObject brings the record in line with how the operation
-// ended. It runs under the writer.
-func (e *Execution) settlePluginObject(succeeded bool) {
+// ended. It runs under the writer. A record of another site than the
+// operation's node is left as it is and the refusal comes back as a message
+// naming both sites (#1047); the caller fails the operation with it.
+func (e *Execution) settlePluginObject(succeeded bool) (refusal string) {
 	plug := obj(e.Op["plugin"])
 	id := str(plug["object"])
 	if id == "" {
-		return
+		return ""
 	}
 	row, ok := rowOf[pluginObject](e.S, pluginObjectRows, id)
 	if !ok {
-		return
+		return ""
+	}
+	if node := str(plug["node"]); row.Site != "" {
+		// An unknown name is the first site, as objectSite reads it: a
+		// renamed site must not refuse every record written before.
+		held := e.P.home().Name
+		if s, ok := e.P.siteNamed(row.Site); ok {
+			held = s.Name
+		}
+		if opSite := e.P.siteOfNode(node).Name; opSite != held {
+			return fmt.Sprintf("Plugin object %s belongs to site %s, but the operation ran on node %s of site %s", id, row.Site, node, opSite)
+		}
 	}
 	self := str(e.Op["id"])
 	// refused: the first start was refused, or none was sent, so the run
@@ -506,7 +519,7 @@ func (e *Execution) settlePluginObject(succeeded bool) {
 	switch plug["object_effect"] {
 	case "create":
 		if row.OperationID != self || row.State != "creating" {
-			return
+			return ""
 		}
 		if succeeded {
 			row.State = "ready"
@@ -518,7 +531,7 @@ func (e *Execution) settlePluginObject(succeeded bool) {
 		}
 	case "delete":
 		if row.DeletingBy != self {
-			return
+			return ""
 		}
 		if succeeded || plug["plugin_code"] == "not_found" || boolean(plug["made_nothing"]) {
 			e.S.Remove(pluginObjectRows, id)
@@ -530,6 +543,7 @@ func (e *Execution) settlePluginObject(succeeded bool) {
 			e.Put(pluginObjectRows, id, integer(e.Op["tenant_n"]), row)
 		}
 	}
+	return ""
 }
 
 // pluginObjects are the records of a tenant's machine.

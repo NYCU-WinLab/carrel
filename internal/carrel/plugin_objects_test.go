@@ -477,3 +477,35 @@ func TestNoVMIDCanExistOnTwoSites(t *testing.T) {
 	p.Store.Remove(pluginObjectRows, "copies/copy/10100/theirs")
 	assertOK(t, member(p, "copies_take", D{"machine": "web", "name": "mine", "wait_seconds": 5}))
 }
+
+// A record of another site is not settled by an operation on the home site,
+// and the refusal names both sites; a record with no site settles as before.
+func TestAPluginRecordOfAnotherSiteIsNotSettled(t *testing.T) {
+	p, _ := withCopyPlugin(t)
+	home := p.home()
+	node := home.Nodes[0].Name
+	// A second configured site, so "other" names a site carrel knows.
+	p.Config.Sites = []SiteConfig{
+		{Name: home.Name, Nodes: p.Config.Nodes, PublicAddress: p.Config.PublicAddress},
+		{Name: "other", Nodes: []NodeConfig{{Name: "o1", Target: "o1"}}, PublicAddress: "192.0.2.20"},
+	}
+	settle := func(site string) (string, pluginObject) {
+		id := "copies/copy/10100/x"
+		e := &Execution{P: p, S: p.Store, Ctx: context.Background(), Op: D{"id": "op1", "tenant_n": 1,
+			"plugin": D{"object": id, "object_effect": "create", "node": node}}}
+		e.Put(pluginObjectRows, id, 1, pluginObject{ID: id, Plugin: "copies", Kind: "copy", Name: "x", VMID: 10100, State: "creating", OperationID: "op1", Site: site})
+		refusal := e.settlePluginObject(true)
+		row, _ := rowOf[pluginObject](p.Store, pluginObjectRows, id)
+		return refusal, row
+	}
+	refusal, row := settle("other")
+	if !strings.Contains(refusal, "other") || !strings.Contains(refusal, home.Name) || row.State != "creating" {
+		t.Fatalf("refusal %q, row %+v", refusal, row)
+	}
+	// A name no site has any more reads as the first site (a renamed site).
+	for _, site := range []string{"", home.Name, "renamed"} {
+		if refusal, row := settle(site); refusal != "" || row.State != "ready" {
+			t.Fatalf("site %q: refusal %q, row %+v", site, refusal, row)
+		}
+	}
+}
