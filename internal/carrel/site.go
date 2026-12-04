@@ -191,12 +191,22 @@ func (c Config) HomeSite() string { return (&Platform{Config: c}).home().Name }
 // had a site reads as home (#1037).
 func recordSite(o pluginObject, home string) string { return or(o.Site, home) }
 
-// usableSites are the sites tenant t may place machines on: every lab site,
-// and the tenant's own active private site (PLAN 8.4, #1098). A private
-// site's owner is a personal tenant, so a group tenant never has one, and
-// a call with no tenant (capacity_get) sees the lab only.
+// usableSites are the sites tenant t may place machines on: every lab site
+// its access rule admits (siteOpenTo, #1409), and the tenant's own active
+// private site (PLAN 8.4, #1098). A private site's owner is a personal
+// tenant, so a group tenant never has one. A call with no tenant
+// (capacity_get) sees the open lab sites only.
 func (e *Execution) usableSites(t D) []site {
-	out := e.P.Sites()
+	out := []site{}
+	for _, s := range e.P.Sites() {
+		if t == nil {
+			if e.siteAccessOf(s.Name).Mode == siteOpen {
+				out = append(out, s)
+			}
+		} else if e.siteOpenTo(s.Name, t) {
+			out = append(out, s)
+		}
+	}
 	if t == nil {
 		return out
 	}
