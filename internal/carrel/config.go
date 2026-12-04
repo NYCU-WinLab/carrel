@@ -106,7 +106,10 @@ type Config struct {
 
 	HostedRedirects []string `json:"hosted_redirects,omitempty"`
 	SSHJump         bool     `json:"ssh_jump,omitempty"`
-	Fetch           bool     `json:"fetch,omitempty"`
+	// JumpAccessTokenFile holds the shared token the jump host's sshd helper
+	// sends to POST /internal/jump-access. Empty: the endpoint refuses every call.
+	JumpAccessTokenFile string `json:"jump_access_token_file,omitempty"`
+	Fetch               bool   `json:"fetch,omitempty"`
 	// NoGateway is a site whose CT 101 runs the tenant resolver alone, with
 	// no HTTPS gateway (#991): the sync carries the hosts file only, and
 	// nothing that publishes a name is offered. Absent means a gateway.

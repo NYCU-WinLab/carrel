@@ -1754,6 +1754,49 @@
           }
         }
       }
+    },
+    "/internal/jump-access": {
+      "post": {
+        "x-carrel-audience": "internal",
+        "summary": "The jump host's sshd helper asks which authorized_keys lines fit the key or certificate a client offered",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "user": {
+                    "enum": [
+                      "jump",
+                      "ca"
+                    ]
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "user",
+                  "type",
+                  "key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Zero or more authorized_keys lines, as text"
+          },
+          "403": {
+            "description": "Not the jump host, a wrong token, or jump is off"
+          }
+        }
+      }
     }
   }
 }

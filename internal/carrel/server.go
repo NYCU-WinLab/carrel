@@ -45,6 +45,7 @@ func NewApp(p *Platform, verifier IdentityVerifier) *App {
 	mux := http.NewServeMux()
 	a.oauthRoutes(mux, origin, issuer, ep)
 	a.guestRoutes(mux)
+	a.jumpAccessRoutes(mux)
 	a.appRoutes(mux)
 	a.serviceRoutes(mux)
 	a.keysRoutes(mux)
