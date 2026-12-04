@@ -3447,3 +3447,22 @@ def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypa
     assert json.loads((tmp_path / "desired-revision.json").read_text()) == {"revision": "old"}
     # The pending marker stays, so a boot replay does not bring the old star back.
     assert (tmp_path / "reconcile.pending").exists()
+
+
+def test_a_bad_entry_interface_fails_before_the_pending_marker(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    marker = tmp_path / "reconcile.pending"
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "PENDING", marker)
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "config.json")
+    (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setattr(module, "topology_read", lambda: ({}, {}))
+    monkeypatch.setattr(module, "site_ipv6", lambda: None)
+    monkeypatch.setattr(module, "public_ingress", lambda: None)
+    monkeypatch.setattr(module, "private_entry", lambda: "10.9.0.1")
+    (tmp_path / "site.json").write_text("{}")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    monkeypatch.setattr(module, "site", lambda: {"underlay_interface": "vmbr0", "uplink_interface": "eno2 "})
+    with pytest.raises(ValueError):
+        module.reconcile({"tenants": []})
+    assert not marker.exists()
