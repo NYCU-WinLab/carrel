@@ -369,6 +369,11 @@ func (e *Execution) moveGuest(job D) {
 	// tags (#917). The call sets the same values again on a retry.
 	note("step", "normalize_network")
 	e.Call(D{"op": "import_network", "machine": m}, target)
+	// The node learns the guest's address before it boots, as Provision
+	// reconciles before create: until then the node's rules do not pass
+	// CT 100's SSH probe to it, and the check fails a working guest (#1231).
+	note("step", "reconcile")
+	e.Reconcile()
 	// Then the guest boots and is checked (#920). A failed check is not a
 	// failed import: the guest is moved and normalized, so the result sets
 	// needs_owner_fix with the reason, and the owner fixes it.
