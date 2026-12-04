@@ -399,9 +399,11 @@ func (p *Platform) startTelemetry() {
 		return
 	}
 	p.wg.Add(1)
+	started := time.Now()
 	go func() {
 		defer p.wg.Done()
 		for {
+			_ = attempt(func() { p.reportBackupAge(started) })
 			_ = attempt(p.reportCapacity)
 			if !sleep(p.ctx, time.Minute) {
 				return

@@ -585,3 +585,29 @@ func TestMetadataUnreadableGaugeIsDocumentedAndAlerted(t *testing.T) {
 		}
 	}
 }
+
+// carrel.backup.age counts from the last complete archive, or from the
+// service's start when none has landed (#1233).
+func TestBackupAgeCountsFromTheLastCompleteArchive(t *testing.T) {
+	p, _ := fixture(t)
+	c := newCollector(t)
+	tel, _ := telemetryFixture(t, c, slog.NewJSONHandler(io.Discard, nil))
+	p.Telemetry = tel
+	p.reportBackupAge(time.Now().Add(-time.Hour))
+	p.Store.SitePut(backupKind, backupLastID, D{"at": now() - 30*3600})
+	p.reportBackupAge(time.Now())
+	tel.Close()
+	ages := []float64{}
+	for _, post := range c.seen("/v1/metrics") {
+		for _, m := range arr(walk(post.body, "resourceMetrics", 0, "scopeMetrics", 0, "metrics")) {
+			if obj(m)["name"] == "carrel.backup.age" {
+				for _, point := range arr(walk(m, "gauge", "dataPoints")) {
+					ages = append(ages, num(obj(point)["asDouble"]))
+				}
+			}
+		}
+	}
+	if len(ages) != 2 || ages[0] < 3590 || ages[0] > 3700 || ages[1] < 30*3600 || ages[1] > 30*3600+100 {
+		t.Fatalf("ages %v", ages)
+	}
+}
