@@ -2942,13 +2942,22 @@ SNIPPETS = Path("/var/lib/vz/snippets")
 RESET_KEPT = ("hostname", "manage_etc_hosts", "users", "disable_root", "ssh_pwauth", "timezone")
 
 
-def reset_user_data(raw, new_keys, reset_id):
+def reset_instance_id(vmid, reset_id):
+    """The instance id a reset gives a pinned VM (#1379): derived from the
+    reset ID, so a retry of the same reset gives the same id."""
+    return "carrel-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"carrel-reset:{vmid}:{reset_id}"))
+
+
+def reset_user_data(raw, new_keys, reset_id, pinned=False):
     """A carrel user file for machine_reset_access: the login user's keys
     replaced, the creation steps dropped, the SSH host keys kept.
 
     The reset's ID goes in a comment line, so every reset has new bytes and a
     new instance id, even with the keys of the last one: cloud-init adds keys
     only once per instance. A retry of the same reset gives the same bytes.
+
+    A VM with a pinned instance id (a meta file) gets no comment line: its
+    reset changes the id in the meta file, not the bytes of this one.
     """
     if not isinstance(reset_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", reset_id):
         raise ValueError("invalid reset ID")
@@ -2969,7 +2978,8 @@ def reset_user_data(raw, new_keys, reset_id):
     # Without an apt section cloud-init renders the distro's default sources
     # again, dropping a site mirror and the owner's edits.
     data["apt"] = {"preserve_sources_list": True}
-    return prefix + "# carrel reset " + reset_id + "\n" + json.dumps(data)
+    comment = "" if pinned else "# carrel reset " + reset_id + "\n"
+    return prefix + comment + json.dumps(data)
 
 
 def cloud_init_files(m):
@@ -4288,8 +4298,9 @@ def action_locked(req):
             run("pct", "set", vmid, "--hostname", name)
     elif op == "reset_access":
         # machine_reset_access (issue #820): the user file this VM booted
-        # with, with the new keys and none of the creation steps. New bytes
-        # are a new instance id, so the next boot adds the keys.
+        # with, with the new keys and none of the creation steps. A new
+        # instance id makes the next boot add the keys: the meta file's id for
+        # a pinned VM (#1379), else the id from the new user-data bytes.
         if cmd != "qm" or m.get("service_ports"):
             raise ValueError("only a VM that carrel configures takes new keys")
         new_keys = req.get("ssh_keys")
@@ -4305,7 +4316,11 @@ def action_locked(req):
         # missing network file leaves the user file untouched.
         if not path.exists() or not (SNIPPETS / f"carrel-{vmid}-network.json").exists():
             raise ValueError("the VM has no cloud-init files on this node")
-        write(path, reset_user_data(path.read_text(), new_keys, req.get("reset_id")), 0o600)
+        meta = SNIPPETS / f"carrel-{vmid}-meta.json"
+        pinned = meta.exists()
+        write(path, reset_user_data(path.read_text(), new_keys, req.get("reset_id"), pinned), 0o600)
+        if pinned:
+            write(meta, "instance-id: " + reset_instance_id(vmid, req.get("reset_id")) + "\n", 0o600)
         files = cloud_init_files(m)
         if not files:
             raise ValueError("the VM has no cloud-init files on this node")
