@@ -1244,7 +1244,8 @@ key injection, the SSH check and graceful shutdown.
   control plane to the first port, checked by `machine_get`. Each guest firewall admits the
   control plane and the jump host on the declared ports instead of 22, the jump host's key lines
   permit those ports, and `machine_get` returns a `tunnel` line (`ssh -N -L ...`) for
-  `talosctl` and `kubectl`. `port_open` still publishes a port when a member wants one.
+  `talosctl` and `kubectl`. `port_open` still publishes a port when a member wants one. A
+  private site takes no such image: its jump host reaches the site's machines on 22 only (#1146).
 - **CTs** keep to the platform images in version 1.
 
 **Order of work** (planned 2026-10-21; each line one PR, `R` = independent review):

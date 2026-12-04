@@ -198,6 +198,14 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 		if s.Kind == siteKindPrivate && len(dicts(a["publications"])) > 0 {
 			fail("invalid", "A deployment on a private site cannot publish a machine yet", D{"site": s.Name, "recovery": "revise_request"})
 		}
+		// The jump host reaches a private site's machines on SSH only
+		// (node-agent site_nft, #1146): an image that serves its own ports
+		// (Talos) would get no tunnel there.
+		for _, m := range machines {
+			if s.Kind == siteKindPrivate && len(servicePortsOf(m)) > 0 {
+				fail("invalid", "A private site runs SSH machines only: an image imported with ports goes on a lab site", D{"site": s.Name, "machine": m["name"], "recovery": "revise_request"})
+			}
+		}
 	}
 	if len(dicts(a["publications"])) > 0 && s.Kind != siteKindPrivate {
 		// A publication is a public port: none without a public address
