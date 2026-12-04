@@ -62,3 +62,37 @@ func (e *Execution) siteOpenTo(site string, tenant D) bool {
 	}
 	return false
 }
+
+// catalogTenant is the tenant a catalog_get call speaks for, or nil when the
+// caller has none registered yet.
+func (e *Execution) catalogTenant(w, a D) D {
+	name := str(a["tenant"])
+	for _, s := range subjects(w) {
+		t := e.S.Tenant(s[0])
+		if t != nil && ((name == "" && s[0] == "user:"+str(w["sub"])) || name == str(t["slug"])) {
+			return t
+		}
+	}
+	return nil
+}
+
+// catalogSites is p.sites() with each site's access for tenant t (#1418):
+// the mode and whether t may use the site. It lists closed sites too, so a
+// tenant can see what to ask for, but never the tenants or group patterns of
+// the rule. With no tenant the open sites are usable. A request site that t
+// cannot use yet points at the request tool.
+func (e *Execution) catalogSites(t D) []D {
+	list := e.P.sites()
+	for _, s := range list {
+		name := str(s["name"])
+		mode := e.siteAccessOf(name).Mode
+		usable := mode == siteOpen || (t != nil && e.siteOpenTo(name, t))
+		access := D{"mode": mode, "usable": usable}
+		if mode == siteRequest && !usable {
+			access["request_with"] = "request_create"
+			access["kind"] = "site"
+		}
+		s["access"] = access
+	}
+	return list
+}
