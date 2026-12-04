@@ -75,39 +75,55 @@ def jump(tmp_path_factory):
     )
     ca = " ".join((tmp / "ca.pub").read_text().split()[:2])
     (tmp / "certs.json").write_text(json.dumps({"ca": ca, "principals": {"alice": [OWNER], "bob": [OTHER]}}))
-    # jump-cert.py as sshd runs it, for the local account instead of `ca`.
-    wrapper = tmp / "jump-cert"
+    # jump-access.py as sshd runs it, for the local account instead of `jump` and `ca`. Only the
+    # network call is swapped: ask() answers from the keys file and from jump-cert.py, as the
+    # control plane would; the helper's own checks and cache run for real.
+    keys = tmp / "jump-keys"
+    pub = " ".join((tmp / "key.pub").read_text().split()[:2])
+    keys.write_text(f'restrict,port-forwarding,command="/usr/sbin/nologin",permitopen="{OWNER}" {pub}\n')
+    wrapper = tmp / "jump-access"
     wrapper.write_text(
         f"#!{sys.executable}\n"
         "import importlib.util, sys\n"
-        f"spec = importlib.util.spec_from_file_location('jump_cert', {str(ROOT / 'scripts/jump-cert.py')!r})\n"
-        "m = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(m)\n"
-        f"m.CERTS, m.USER = {str(tmp / 'certs.json')!r}, {getpass.getuser()!r}\n"
-        "found = m.line(*sys.argv[1:4])\n"
-        "print(found or '', end='')\n"
+        "def load(name, path):\n"
+        "    spec = importlib.util.spec_from_file_location(name, path)\n"
+        "    m = importlib.util.module_from_spec(spec)\n"
+        "    spec.loader.exec_module(m)\n"
+        "    return m\n"
+        f"cert = load('jump_cert', {str(ROOT / 'scripts/jump-cert.py')!r})\n"
+        f"cert.CERTS, cert.USER = {str(tmp / 'certs.json')!r}, 'ca'\n"
+        f"m = load('jump_access', {str(ROOT / 'scripts/jump-access.py')!r})\n"
+        f"m.CACHE = m.Path({str(tmp / 'access-cache')!r})\n"
+        "def ask(user, key_type, blob):\n"
+        "    if user == 'ca':\n"
+        "        found = cert.line('ca', key_type, blob)\n"
+        "        return found + '\\n' if found else ''\n"
+        f"    lines = [x for x in open({str(keys)!r}).read().splitlines() if x.split()[-2:] == [key_type, blob]]\n"
+        "    return ''.join(x + '\\n' for x in lines)\n"
+        "m.ask = ask\n"
+        "user = 'ca' if sys.argv[2].endswith('-cert-v01@openssh.com') else 'jump'\n"
+        "print(m.answer(user, sys.argv[2], sys.argv[3]), end='')\n"
     )
     # sshd runs the command only from a root-owned path: go through env.
     assert Path("/usr/bin/env").owner() == "root"
     command = f"/usr/bin/env {sys.executable} {wrapper}"
-    keys = tmp / "jump-keys"
-    pub = (tmp / "key.pub").read_text().strip()
-    keys.write_text(f'restrict,port-forwarding,permitopen="{OWNER}" {pub}\n')
+    empty = tmp / "no-keys"
+    empty.write_text("")
 
     jump_sshd = load("bootstrap-platform.py").jump_sshd(B09_SITE)
     cert_sshd = load("configure-nodes.py").JUMP_CERT_SSHD
     for text, old in (
         (jump_sshd, "/etc/carrel-jump/%u"),
-        (cert_sshd, load("configure-nodes.py").JUMP_CERT),
+        (cert_sshd, load("configure-nodes.py").JUMP_ACCESS),
         (cert_sshd, "AuthorizedKeysCommandUser nobody"),
-        (cert_sshd, "Match User ca"),
+        (cert_sshd, "Match User jump,ca"),
     ):
         assert old in text
-    jump_sshd = jump_sshd.replace("/etc/carrel-jump/%u", str(keys))
+    jump_sshd = jump_sshd.replace("/etc/carrel-jump/%u", str(empty))
     cert_sshd = (
-        cert_sshd.replace(load("configure-nodes.py").JUMP_CERT, command)
+        cert_sshd.replace(load("configure-nodes.py").JUMP_ACCESS, command)
         .replace("AuthorizedKeysCommandUser nobody", f"AuthorizedKeysCommandUser {getpass.getuser()}")
-        .replace("Match User ca", f"Match User {getpass.getuser()}")
+        .replace("Match User jump,ca", f"Match User {getpass.getuser()}")
     )
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -200,7 +216,7 @@ def test_the_match_block_does_not_leak_into_later_files(tmp_path):
     # Production reads the drop-ins first, through one glob as Debian does; a setting
     # read after them must stay global, so it uses a value that is not the default.
     cert_sshd = load("configure-nodes.py").JUMP_CERT_SSHD
-    assert "Match User ca" in cert_sshd
+    assert "Match User jump,ca" in cert_sshd
     keygen(tmp_path / "host")
     dropins = tmp_path / "sshd_config.d"
     dropins.mkdir()
@@ -221,13 +237,16 @@ def test_the_match_block_does_not_leak_into_later_files(tmp_path):
         return dict(line.split(" ", 1) for line in run.stdout.splitlines())
 
     ca, jump_user, root = effective("ca"), effective("jump"), effective("root")
-    assert ca["authorizedkeyscommand"].startswith(load("configure-nodes.py").JUMP_CERT)
-    assert jump_user["authorizedkeyscommand"] == "none"
+    command = load("configure-nodes.py").JUMP_ACCESS
+    for user in (ca, jump_user):
+        assert user["authorizedkeyscommand"] == f"{command} %u %t %k"
+        assert user["authorizedkeyscommanduser"] == "nobody"
     assert root["authorizedkeyscommand"] == "none"
     for user in (ca, jump_user, root):
         assert user["authorizedkeysfile"] == ".ssh/authorized_keys /etc/carrel-jump/%u"
         assert user["allowtcpforwarding"] == "local"
         assert user["clientaliveinterval"] == "37"
+    assert root["authorizedkeyscommanduser"] == "none"
     assert root["permitrootlogin"] == "forced-commands-only"
 
 

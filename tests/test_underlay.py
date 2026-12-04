@@ -317,3 +317,10 @@ def test_bootstrap_underlay_matches_install_network_with_macs():
     )
     assert any("ether saddr" in r for r in expected)
     assert load("bootstrap-platform.py").underlay(site, "carrel02") == expected
+
+
+def test_the_jump_host_reaches_the_control_plane_login_check_on_one_port():
+    module = load("bootstrap-platform.py")
+    rules = module.JUMP_FIREWALL.splitlines()
+    accept = "OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080"
+    assert rules.index(accept) < rules.index("OUT DROP -dest 10.200.0.0/24")

@@ -301,6 +301,8 @@ TENANT_GATEWAYS
 IN ACCEPT -p tcp -dport 22
 OUT ACCEPT -dest 10.200.0.2 -p udp -dport 53
 OUT ACCEPT -dest 10.200.0.2 -p tcp -dport 53
+# The control plane's login check (#1394): only this one port of CT 100, before the drop.
+OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080
 # Not the infra network, the fetch network or any tenant network's gateway
 # (the node itself, issue #125), on any port.
 OUT DROP -dest 10.200.0.0/24
@@ -435,6 +437,7 @@ UNDERLAY
   type filter hook forward priority -15; policy accept;
   iifname "vmbr98" ip saddr != { 10.200.0.2, 10.200.0.3, 10.200.0.4 } counter drop
   iifname "vmbr98" ip saddr 10.200.0.4 ip daddr 10.200.0.2 meta l4proto { tcp, udp } th dport 53 accept
+  iifname "vmbr98" ip saddr 10.200.0.4 ip daddr 10.200.0.3 tcp dport 8080 accept
   iifname "vmbr98" ip saddr 10.200.0.4 ip daddr { 10.200.0.0/24, 10.200.255.0/24 } drop
   iifname "vmbr98" ip saddr 10.200.0.4 ip daddr 10.200.0.0/16 meta l4proto != tcp drop
   iifname "vmbr98" meta nfproto ipv6 drop

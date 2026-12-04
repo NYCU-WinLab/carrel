@@ -61,6 +61,7 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
         "gateway-sync.py",
         "jump-sync.py",
         "jump-cert.py",
+        "jump-access.py",
         "firewall-drift.py",
         "install-network.py",
         "bootstrap-platform.py",
@@ -234,6 +235,7 @@ def staged(tmp_path, tamper=False):
         "gateway-sync.py",
         "jump-sync.py",
         "jump-cert.py",
+        "jump-access.py",
     ):
         (stage / name).write_text("new " + name)
         hashes[name] = hashlib.sha256(("new " + name).encode()).hexdigest()

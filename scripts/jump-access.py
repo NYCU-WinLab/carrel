@@ -11,7 +11,11 @@ certificate line of jump-cert.py with port 22 targets of tenant machines only.
 While the control plane cannot be reached (an error, a timeout of 5 s, a bad
 status or a malformed answer) the last good answer for that key is used for up
 to MAX_AGE (30 minutes, the limit jump-cert.py has) and then nothing is
-printed, so the login is refused. A good answer replaces the cache entry and an
+printed, so the login is refused. For `ca` alone, an outage with no cached
+answer prints the line jump-cert.py makes from the still pushed certs.json
+(its own 30 minute age limit applies), so certificate logins keep working
+before CT 102 can reach the control plane and after a rollback to a control
+plane without /internal/jump-access. A good answer replaces the cache entry and an
 empty one removes it, so a revoked key is gone at the next call and a key the
 control plane does not know leaves no file behind. Each store first removes
 entries older than MAX_AGE (never read again) and writes no new entry once
@@ -45,14 +49,14 @@ TYPE = re.compile(
 BLOB = re.compile(r"[A-Za-z0-9+/]{1,16384}={0,2}", re.ASCII)
 
 
-def _sync():
-    spec = importlib.util.spec_from_file_location("jump_sync", Path(__file__).with_name("jump-sync.py"))
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), Path(__file__).with_name(name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
-SYNC = _sync()
+SYNC = _load("jump-sync")
 SSH_TARGET = r'permitopen="' + SYNC.ADDRESS + r':22"'
 CERT_LINE = re.compile(
     r'cert-authority,principals="(?:' + SYNC.PRINCIPAL.pattern + r")(?:,(?:" + SYNC.PRINCIPAL.pattern + r'))*",'
@@ -160,6 +164,18 @@ def cached(user, path):
     return text if valid(user, text) else None
 
 
+def pushed(user, key_type, blob):
+    """The line jump-cert.py makes from the pushed certs.json, for `ca` during an outage."""
+    if user != "ca":
+        return ""
+    try:
+        line = _load("jump-cert").line(user, key_type, blob)
+    except Exception:  # noqa: BLE001 (a failure admits nothing)
+        return ""
+    text = line + "\n" if line else ""
+    return text if text and valid(user, text) else ""
+
+
 def answer(user, key_type, blob):
     if user not in USERS or not TYPE.fullmatch(key_type) or not BLOB.fullmatch(blob):
         return ""
@@ -169,7 +185,7 @@ def answer(user, key_type, blob):
     except Exception:  # noqa: BLE001 (an unreadable setting counts as an outage)
         text = None
     if text is None:
-        return cached(user, path) or ""
+        return cached(user, path) or pushed(user, key_type, blob)
     if text:
         store(path, text)
     else:

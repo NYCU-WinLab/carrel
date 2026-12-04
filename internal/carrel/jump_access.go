@@ -64,7 +64,9 @@ func (e *Execution) JumpAccess(body D, token, source string) string {
 // jumpCertLine is the one line jump-cert.py prints for a user certificate: the
 // lab CA, the certificate's principals that open a machine, and permitopen for
 // every machine one of them opens. sshd itself checks the signature, the
-// validity period and that a principal matches.
+// validity period and that a principal matches. Only certificates are answered (the type
+// filter of jump-cert.py); its address filter is not repeated here because jump-access.py
+// refuses any line that does not target a tenant machine's port 22.
 func (e *Execution) jumpCertLine(kind, blob string) string {
 	if !strings.HasSuffix(kind, "-cert-v01@openssh.com") {
 		return ""

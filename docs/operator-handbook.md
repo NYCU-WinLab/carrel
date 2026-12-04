@@ -1593,6 +1593,37 @@ file; a jump host without them keeps taking keys, and the reconcile reports `key
 the map goes as null and the jump host drops it; a map no control plane has refreshed for 30 minutes
 (Carrel rolled back or stopped) admits no certificate.
 
+Login-time check (#1369, #1394): `configure-nodes.py` also points sshd at `scripts/jump-access.py` for
+both `jump` and `ca` (`Match User jump,ca`, `AuthorizedKeysCommandUser nobody`). At each login the helper posts
+the offered key or certificate to `POST /internal/jump-access` on CT 100 and prints the lines the control plane
+answers, so a revoked grant is gone at the next login. The pushed files stay as they were, and sshd still reads
+the keys file beside the command, so this step only adds a second source and the old path keeps working. Rollback
+is one config revert: do not delete `/etc/ssh/sshd_config.d/carrel-jump-certs.conf` in CT 102 (it is the only
+`AuthorizedKeysCommand` for `ca`), but put back the previous drop-in, `Match User ca` with
+`AuthorizedKeysCommand /usr/local/lib/carrel/jump-cert.py %u %t %k` and `AuthorizedKeysCommandUser nobody`, then
+run `sshd -t` and restart `ssh`. The helper keeps the last good answer for 30 minutes during a control plane outage.
+For `ca` with no cached answer it prints the line `jump-cert.py` makes from the pushed `certs.json`, so certificate
+logins keep working while CT 102 cannot reach the control plane, or after a rollback to a control plane without
+`/internal/jump-access`.
+
+Deploy steps for the check, in order, from the first exit node:
+
+1. Re-run `scripts/bootstrap-platform.py --firewall` (or the site's firewall step) first, so CT 102's firewall gets
+   `OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080`, and the infra nft rules let `10.200.0.4` reach
+   `10.200.0.3:8080`. Until then the helper cannot reach the control plane: keys fall back to the pushed files and
+   certificates to `certs.json`.
+2. Run `scripts/deploy-go.py` (it ships `jump-access.py`; its install runs `configure-nodes.py` and then starts
+   carrel). The run makes the shared token once in CT 100 (`/etc/carrel/jump-access-token`, `carrel` only, mode
+   0600), names it as `jump_access_token_file` in `config.json`, and installs the same value in CT 102 as
+   `/etc/carrel-jump/access-token` (owned by `nobody`, mode 0600, because the helper runs as `nobody`) with
+   `access-url` beside it. The token is never printed.
+3. In CT 102, check `sshd -T -C user=jump,host=h,addr=10.200.0.3 | grep authorizedkeyscommand` and the same for
+   `user=ca`, then log in once by key and once by certificate.
+
+The control plane's `ca` answer is the same line `jump-cert.py` prints, and `jump-access.py` refuses any answer that
+is not a tenant machine's port 22 line with the lab's principals, so the control plane does not repeat
+`jump-cert.py`'s address filter.
+
 Repairing a damaged jump sidecar: `jump-sync.py` keeps the last accepted generation of each write in
 `/var/lib/carrel-jump/keys.gen` (the `sync` op) and `/var/lib/carrel-jump/certs.gen` (the `certs` op),
 each one decimal integer and a newline. A file that is not an integer in [0, 2^53) makes that write
