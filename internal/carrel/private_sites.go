@@ -324,27 +324,29 @@ func (p *Platform) siteMarksChanged() {
 	}
 }
 
-// siteMarksSyncEvery is how often the sync retries a copy that failed.
+// siteMarksHostProblem says why there is no backup host to copy to; tests
+// replace it, as their backend has no SSH configuration.
+var siteMarksHostProblem = (*Platform).backupHostProblem
+
+// siteMarksSyncEvery is how often the sync sends the marks again.
 var siteMarksSyncEvery = time.Hour
 
 // startSiteMarksSync copies the marks to the backup host at start (which
 // seeds a site upgraded with marks already handed out), after each approval,
-// and every hour until a copy lands (#1236). site-marks.json lives in CT 100,
+// and every hour (#1236). site-marks.json lives in CT 100,
 // so a rebuilt CT 100 would otherwise hand the same id and octet out again.
 // It runs outside the writer: a slow backup host holds nothing.
 func (p *Platform) startSiteMarksSync() {
-	if p.Config.SiteMarksFile == "" || p.backupHostProblem() != "" {
+	// A backup host added later is found on the next pass.
+	if p.Config.SiteMarksFile == "" {
 		return
 	}
 	p.siteMarksWake = make(chan struct{}, 1)
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
-		var sent siteMarks
 		for {
-			if m, ok := p.syncSiteMarks(sent); ok {
-				sent = m
-			}
+			p.syncSiteMarks()
 			select {
 			case <-p.ctx.Done():
 				return
@@ -355,22 +357,26 @@ func (p *Platform) startSiteMarksSync() {
 	}()
 }
 
-// syncSiteMarks sends the marks unless the backup host already acknowledged
-// them, and says what it holds now.
-func (p *Platform) syncSiteMarks(sent siteMarks) (siteMarks, bool) {
+// syncSiteMarks sends the marks, every pass: a backup host replaced since
+// the last copy gets them again within the hour. It says whether a copy
+// landed, or there was nothing to send.
+func (p *Platform) syncSiteMarks() bool {
+	if siteMarksHostProblem(p) != "" {
+		return false
+	}
 	var m siteMarks
 	if problem := attempt(func() { m = p.execution(p.ctx).readSiteMarks() }); problem != nil {
-		return sent, false
+		return false
 	}
-	if m == sent || m == (siteMarks{}) {
-		return m, true
+	if m == (siteMarks{}) {
+		return true
 	}
 	ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
 	defer cancel()
 	if _, err := p.Backend.Call(ctx, D{"op": "site_marks", "next_site_id": m.NextSiteID, "next_octet": m.NextOctet}, "carrel-backup"); err != nil {
 		slog.Warn("site_marks_offsite_failed", "error", err.Error(), "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
-		return sent, false
+		return false
 	}
 	slog.Info("site_marks_offsite", "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
-	return m, true
+	return true
 }

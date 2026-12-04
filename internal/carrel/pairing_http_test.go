@@ -875,12 +875,16 @@ func TestSitePairNeedsTheListener(t *testing.T) {
 	}
 }
 
-// The marks go to the backup host once each, a failed copy is sent again,
-// and an approval wakes the sync (#1236).
+// The marks go to the backup host on every pass, a failed copy is sent
+// again, and an approval wakes the sync (#1236).
 func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
 	p, b := fixture(t)
 	withPairing(t, p)
 	srv, client := pairingServer(t, p, unlimited())
+	host := "no backup host"
+	saved := siteMarksHostProblem
+	siteMarksHostProblem = func(*Platform) string { return host }
+	t.Cleanup(func() { siteMarksHostProblem = saved })
 	var sent []D
 	down := false
 	inner := b.call
@@ -894,10 +898,6 @@ func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
 		}
 		return inner(r, target)
 	}
-	// No approval yet: nothing to send.
-	if m, ok := p.syncSiteMarks(siteMarks{}); !ok || m != (siteMarks{}) || len(sent) != 0 {
-		t.Fatalf("empty marks: %v %v %v", m, ok, sent)
-	}
 	p.siteMarksWake = make(chan struct{}, 1)
 	site := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, person("root", true))["site"])
 	select {
@@ -905,16 +905,21 @@ func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
 	default:
 		t.Fatal("an approval did not wake the sync")
 	}
+	// No backup host yet: nothing goes, and one added later is used.
+	if p.syncSiteMarks() || len(sent) != 0 {
+		t.Fatal("marks went with no backup host")
+	}
+	host = ""
 	down = true
-	if _, ok := p.syncSiteMarks(siteMarks{}); ok || len(sent) != 0 {
+	if p.syncSiteMarks() || len(sent) != 0 {
 		t.Fatal("a failed copy counted as sent")
 	}
 	down = false
-	m, ok := p.syncSiteMarks(siteMarks{})
-	if !ok || len(sent) != 1 || integer(sent[0]["next_site_id"]) != integer(site["id"])+1 || m.NextSiteID != integer(site["id"])+1 {
-		t.Fatalf("copy: %v %v", m, sent)
+	if !p.syncSiteMarks() || len(sent) != 1 || integer(sent[0]["next_site_id"]) != integer(site["id"])+1 {
+		t.Fatalf("copy: %v", sent)
 	}
-	if _, ok := p.syncSiteMarks(m); !ok || len(sent) != 1 {
-		t.Fatal("the same marks were sent again")
+	// Sent again each pass, for a backup host replaced meanwhile.
+	if !p.syncSiteMarks() || len(sent) != 2 {
+		t.Fatal("the marks were not sent again")
 	}
 }
