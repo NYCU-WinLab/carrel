@@ -342,6 +342,9 @@ def main():
     config = json.loads(Path("/etc/carrel/guest.json").read_text())
     report = collect(config)
     report["principals"] = current_principals()
+    # The control plane grants database access only to a reporter that asks
+    # for certificates (#1258).
+    report["features"] = ["database_certificates"]
     try:
         asked = database_requests()
         if asked:

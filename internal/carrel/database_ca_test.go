@@ -252,3 +252,25 @@ func TestADatabaseGrantForAGoneMachineIsDropped(t *testing.T) {
 		t.Fatalf("rules after regrant: %v", rules)
 	}
 }
+
+// A client VM whose reporter predates certificates is refused (#1258): its
+// last report does not say it asks for them. One that says so, or that has
+// not reported yet, is let in.
+func TestADatabaseGrantNeedsAReporterThatAsksForCertificates(t *testing.T) {
+	p, e := databaseFixture(t)
+	report := D{"vmid": 10100, "token": "test-token", "boot_id": "00000000-0000-0000-0000-000000000001", "initialization_status": "complete", "application_status": "not_checked"}
+	e.GuestReport(report, "10.200.1.10")
+	r := member(p, "database_access", D{"machine": "db", "grant": []any{D{"machine": "app"}}})
+	if r["ok"] != false || !strings.Contains(str(obj(r["error"])["message"]), "predates database certificates") {
+		t.Fatalf("old reporter: %s", encoded(r))
+	}
+	e.GuestReport(merge(report, D{"features": []any{"database_certificates"}}), "10.200.1.10")
+	if r := member(p, "database_access", D{"machine": "db", "grant": []any{D{"machine": "app"}}}); r["ok"] != true {
+		t.Fatalf("current reporter: %s", encoded(r))
+	}
+	// Not reported yet: a machine made now runs the current reporter.
+	seedMachine(p, "fresh", 10103)
+	if r := member(p, "database_access", D{"machine": "db", "grant": []any{D{"machine": "fresh"}}}); r["ok"] != true {
+		t.Fatalf("fresh machine: %s", encoded(r))
+	}
+}

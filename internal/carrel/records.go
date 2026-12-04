@@ -40,9 +40,12 @@ type storageUsage struct {
 // guestReport is what the guest reporter last sent. A missing report reads
 // as the zero value: no boot, no time, nothing checked.
 type guestReport struct {
-	ApplicationStatus    string   `json:"application_status"`
-	BootID               string   `json:"boot_id"`
-	Checks               []D      `json:"checks"`
+	ApplicationStatus string `json:"application_status"`
+	BootID            string `json:"boot_id"`
+	Checks            []D    `json:"checks"`
+	// DatabaseCertificates says the reporter asks for database
+	// certificates (#1258): one copied before #1257 never does.
+	DatabaseCertificates bool     `json:"database_certificates,omitempty"`
 	FailedStep           *int     `json:"failed_step"`
 	InitializationStatus string   `json:"initialization_status"`
 	Interfaces           []D      `json:"interfaces"`
