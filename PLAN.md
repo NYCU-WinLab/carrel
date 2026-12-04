@@ -251,6 +251,7 @@ a token exchange, which extends it to 90 days, so unused registrations cannot fi
 | | `domain_add`, `domain_remove`, `domain_list` | `machine`, `sub` or `name` under a special domain grant, `target_port` |
 | | `domain_request` | `name`, `kind: exact \| wildcard \| delegated \| srv`, `reason` (section 6.10) |
 | | `port_request` | `machine`, `public_port`, `proto`, `reason` (section 6.10) |
+| | `site_request` | `site`, `reason`: asks for a site whose access mode is `request` (#1409) |
 | | `public_ip_request` | `reason`; an approval gives the tenant an address of the pool (section 6.12) |
 | | `public_ip_bind`, `public_ip_release`, `public_ip_list` | `machine`, `address`, `ports: ["all"] \| ["tcp/N", "udp/N"]`; 1:1 NAT |
 | Apps | `app_link` | `machine`, `name`, `repo` (GitHub owner/name or a GitHub or GitLab URL), `branch`, `start`, `port`; returns the install line and the workflow snippet (section 7.9) |
@@ -298,7 +299,7 @@ from outside still needs a client-side check.
 Callable only by `winlab-admin`: `quota_set`, `request_approve`, `request_reject`, `tenant_list`,
 `tenant_suspend`, `tenant_resume`, `usage_report`, `node_list`, `node_drain`, `node_undrain`, `machine_migrate`, `reconcile_run`, `platform_power` (section 7.5), `image_build`,
 `issue_triage` (label, merge a duplicate), `issue_resolve` (`id`, `fixed_in`, `note`),
-`machine_import` and `source_add` (section 10.6), `zone_add` and `zone_list` (section 6.10).
+`machine_import` and `source_add` (section 10.6), `zone_add` and `zone_list` (section 6.10), `site_access_set` (`site`, `mode`, `tenants`; a non-empty `groups` is refused until group rules are enforced; #1409).
 
 ### 4.5 Skills
 
@@ -1847,7 +1848,7 @@ message that says what is missing and names the sites that have it.
 
 Each `sites[]` entry also has `access: {mode, usable}` (`open`, `limited` or `request`). Closed sites are
 listed so a tenant can ask for them; the rule's tenants and groups are never shown. A `request` site the
-tenant cannot use yet adds `request_with: request_create` and `kind: site`. With no tenant, open sites
+tenant cannot use yet adds `request_with: site_request` and `kind: site`. With no tenant, open sites
 are usable.
 
 | Group | Tools | Placement | Needs from a site |

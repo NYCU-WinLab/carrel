@@ -122,6 +122,8 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		return e.DrainNode(tool, a, w)
 	case "site_revoke":
 		return e.RevokeSite(a)
+	case "site_access_set":
+		return e.SiteAccessSet(a)
 	case "machine_ca_backfill":
 		return e.CABackfill(a, w)
 	case "machine_unfence":
@@ -241,6 +243,9 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		}
 		if r["kind"] == "port" {
 			return e.approvePort(tool, a, w, r, t)
+		}
+		if r["kind"] == siteRequestKind {
+			return e.approveSiteRequest(tool, dry, w, r, t)
 		}
 		if r["kind"] == privateSiteRequest {
 			if tool == "request_approve" {
