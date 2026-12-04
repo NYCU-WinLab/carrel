@@ -93,7 +93,7 @@ func (e *Execution) frozenMachine(t D, ref any) D {
 func frozenDisks(frozen []D) float64 {
 	sum := 0.0
 	for _, f := range frozen {
-		sum += num(f["disk_gb"])
+		sum += diskGB(f)
 	}
 	return sum
 }
@@ -110,7 +110,7 @@ func (tx *Execution) reserveFrozen(op string, n int, m D) {
 	if tx.S.Get(freezeReservations, op) != nil {
 		return
 	}
-	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": num(m["disk_gb"]), "site": tx.P.siteOf(m).Name})
+	tx.S.Put(freezeReservations, op, n, D{"op": op, "n": n, "vmid": integer(m["vmid"]), "disk_gb": diskGB(m), "site": tx.P.siteOf(m).Name})
 }
 
 // releaseFrozen drops the reservation of freeze operation op, if any.
@@ -150,13 +150,13 @@ func (e *Execution) reservedDisksAt(excludeOp, site string, tenant ...int) float
 
 // PublicFrozen is a frozen machine as machine_list shows it.
 func (e *Execution) PublicFrozen(f D) D {
-	r := pick(f, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "swap_mb", "ip", "frozen_at")
+	r := pick(f, "name", "kind", "image", "cpu", "memory_mb", "disk_gb", "data_disk_gb", "swap_mb", "ip", "frozen_at")
 	r["state"] = "frozen"
 	if f["thaw_node"] != nil {
 		r["state"] = "thawing"
 	}
 	r["backup"] = D{"size_bytes": f["backup_bytes"]}
-	r["quota"] = D{"frozen_gb": f["disk_gb"], "ips": 1}
+	r["quota"] = D{"frozen_gb": diskGB(f), "ips": 1}
 	return r
 }
 
@@ -215,7 +215,7 @@ func freezeDelta(m D) D {
 	for k, v := range d {
 		d[k] = -num(v)
 	}
-	d["frozen_gb"] = m["disk_gb"]
+	d["frozen_gb"] = diskGB(m)
 	return d
 }
 
@@ -225,12 +225,12 @@ func freezeDelta(m D) D {
 // so a retry adds nothing but the release of the frozen disk quota.
 func thawDelta(f D) D {
 	if boolean(f["thaw_reserved"]) {
-		return D{"frozen_gb": -num(f["disk_gb"])}
+		return D{"frozen_gb": -diskGB(f)}
 	}
 	d := machineDelta(f)
 	delete(d, "ips")
 	delete(d, "public_ports")
-	d["frozen_gb"] = -num(f["disk_gb"])
+	d["frozen_gb"] = -diskGB(f)
 	return d
 }
 
@@ -321,7 +321,7 @@ func (e *Execution) freezeChecks(n int, m D) {
 // refuseFrozenTotal enforces the site's cap on frozen disk space across every
 // tenant (#192). It counts the reservations of other operations, not this one's.
 func (e *Execution) refuseFrozenTotal(m D) {
-	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+e.reservedDisks(str(e.Op["id"]))+num(m["disk_gb"]) > limit {
+	if limit := e.P.Config.FrozenTotalGB; limit > 0 && frozenDisks(frozenRows(e.S))+e.reservedDisks(str(e.Op["id"]))+diskGB(m) > limit {
 		fail("quota_exceeded", "The site's space for frozen machines is used up", D{"dimension": "frozen_total_gb", "recovery": "contact_administrator"})
 	}
 }
@@ -670,7 +670,7 @@ func (e *Execution) ThawMachine(a, t D) D {
 		node = ref
 	} else {
 		at := e.P.frozenSite(f)
-		node, admission = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), e.nodesWithoutThaw(at)...)
+		node, admission = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), diskGB(f), e.nodesWithoutThaw(at)...)
 	}
 	if dry {
 		return D{"machine": D{"name": f["name"], "state": "thaw_planned"}, "dry_run": true, "quota_after": after, "admission": admission}
@@ -766,7 +766,7 @@ func (e *Execution) placeThawAgain(f D, refusedBy []string) bool {
 	var node nodeRef
 	if attempt(func() {
 		at := e.P.frozenSite(f)
-		node, _ = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), num(f["disk_gb"]), append(e.nodesWithoutThaw(at), refusedBy...)...)
+		node, _ = e.Place(at, num(f["cpu"]), num(f["memory_mb"]), diskGB(f), append(e.nodesWithoutThaw(at), refusedBy...)...)
 	}) != nil {
 		return false
 	}
@@ -831,7 +831,7 @@ func (e *Execution) DeleteFrozen(f D, a, t D) D {
 		return D{"dry_run": dry, "quota_after": e.Quota(t, ""), "thawed": D{"name": live["name"], "state": str(live["state"])},
 			"hint": "The machine is already thawed, so only its stale frozen record was removed. Use machine_delete to remove the machine."}
 	}
-	delta := D{"ips": -1, "frozen_gb": -num(f["disk_gb"]), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
+	delta := D{"ips": -1, "frozen_gb": -diskGB(f), "public_ports": -len(filter(toDicts(e.ports(n)), func(p D) bool { return integer(p["vmid"]) == integer(f["vmid"]) }))}
 	e.pluginObjectsFreed(n, f, delta)
 	if !dry {
 		e.recordSite(e.P.frozenSite(f))

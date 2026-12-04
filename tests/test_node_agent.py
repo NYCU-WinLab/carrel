@@ -2996,6 +2996,43 @@ def test_a_retried_create_of_a_half_made_guest_ends_in_the_pool(monkeypatch, tmp
     assert added == [10100]
 
 
+def test_a_database_create_adds_its_data_disk_once(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
+    marker = module.provision_marker(MACHINE)
+    (tmp_path / "create-10100.json").write_text(json.dumps({"marker": marker, "complete": False}))
+    monkeypatch.setattr(module, "cloud_init_files", lambda m: {})
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kw: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    config = {}
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "pve_get", lambda *a: config)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "status: running")
+    real_exists = module.Path.exists
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: True if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
+    )
+    module.create({**MACHINE, "data_disk_gb": 20})
+    sets = [c for c in calls if "--scsi1" in c]
+    assert len(sets) == 1 and sets[0][sets[0].index("--scsi1") + 1].endswith(
+        ":20,iothread=1,discard=on,ssd=1"
+    )
+    config["scsi1"] = "local-zfs:vm-10100-disk-1"
+    calls.clear()
+    module.create({**MACHINE, "data_disk_gb": 20})
+    assert not [c for c in calls if "--scsi1" in c]
+    calls.clear()
+    module.create(dict(MACHINE))
+    assert not [c for c in calls if "--scsi1" in c]
+
+
 def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
     module = load("node-agent.py")
     monkeypatch.setattr(module, "STATE", tmp_path)
