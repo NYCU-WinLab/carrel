@@ -1038,6 +1038,12 @@ what a disk rewind must find unchanged (#663).
   operation ends there: `operation_retry` refuses it, because a retry would resume it with the
   power it recorded before the fence. Submit the action again. The guest stays stopped until
   someone starts it.
+- A plugin object whose kind holds `delete` outlives a VM that vanished outside carrel: the sweep
+  drops the machine, the record stays, keeps charging the tenant and counts against the first
+  node's disk, and the plugin cannot delete it without the machine. Check the storage, remove the
+  object by hand if it still exists, then forget the record with `plugin_record_forget`
+  (`tenant`, `vmid`, `record`, `confirm`). It only drops the record and is refused while a
+  machine or frozen machine has the VMID. Until then no new machine of the tenant gets that VMID.
 - Each new run reads the guest's power again, so a retry never runs on a guest the last run
   brought back.
 - A run that succeeded is not repeated: when the guest does not come back, a retry only starts it.

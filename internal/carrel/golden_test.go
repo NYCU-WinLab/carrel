@@ -626,6 +626,9 @@ func goldenScenario(g *goldenRun) {
 	call("unfence", "machine_unfence", D{"tenant": "alice", "machine": "api", "confirm": "api"}, admin)
 	call("unfence", "machine_unfence", D{"tenant": "alice", "machine": "api", "confirm": "api"}, alice)
 
+	call("forget", "plugin_record_forget", D{"tenant": "alice", "vmid": 10199, "record": "s1", "confirm": "s1", "dry_run": true}, admin)
+	call("forget", "plugin_record_forget", D{"tenant": "alice", "vmid": 10199, "record": "s1", "confirm": "s1"}, alice)
+
 	call("drain", "node_drain", D{"node": "carrel01"}, admin)
 	call("drain", "node_undrain", D{"node": "carrel01"}, admin)
 	call("drain", "site_revoke", D{"site": "nobody", "dry_run": true}, admin)

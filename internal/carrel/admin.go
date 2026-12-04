@@ -124,6 +124,8 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		return e.CABackfill(a, w)
 	case "machine_unfence":
 		return e.UnfenceMachine(a, w)
+	case "plugin_record_forget":
+		return e.ForgetPluginRecord(a)
 	case "platform_power":
 		return e.PlatformPower(a, w)
 	case "reconcile_run":

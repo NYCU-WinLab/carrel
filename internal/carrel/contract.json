@@ -3192,6 +3192,52 @@
       }
     },
     {
+      "name": "plugin_record_forget",
+      "description": "Admin: forget a plugin object record whose machine is gone. A record whose kind holds delete, such as a snapshot, outlives a VM that vanished outside carrel: it keeps charging the tenant and counting against node disk, and its plugin cannot delete it without the machine. Check the storage first: only the record goes, no plugin is asked to delete anything, so an object that still exists must be removed by hand. Refused while a machine or frozen machine has the VMID, and while a delete of the record runs. confirm must equal the record name. dry_run shows the record.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tenant": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "vmid": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 999999999,
+            "description": "The VMID the record names."
+          },
+          "record": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The record name, such as the snapshot name."
+          },
+          "confirm": {
+            "type": "string",
+            "description": "The record name again."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: shows the record and forgets nothing."
+          }
+        },
+        "required": [
+          "tenant",
+          "vmid",
+          "record",
+          "confirm"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "node_drain",
       "description": "Admin: stop placing new machines on a node and queue a machine_migrate for each machine on it; the moves run one at a time, each visible with operation_get by its ID. Machines that cannot move (snapshots, suspended tenant, transient state) are listed under staying. Running it again only queues machines without a move in progress. node_undrain reopens the node.",
       "inputSchema": {
@@ -6105,6 +6151,7 @@
     "domain_transfer",
     "machine_ca_backfill",
     "machine_unfence",
+    "plugin_record_forget",
     "machine_migrate",
     "node_drain",
     "node_list",
@@ -6149,6 +6196,7 @@
     "machine_migrate",
     "machine_ca_backfill",
     "machine_unfence",
+    "plugin_record_forget",
     "machine_nic_attach",
     "machine_nic_detach",
     "machine_power",
@@ -6456,6 +6504,7 @@
       "domain_transfer",
       "machine_ca_backfill",
       "machine_unfence",
+      "plugin_record_forget",
       "machine_migrate",
       "node_drain",
       "node_list",
