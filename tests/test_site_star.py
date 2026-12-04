@@ -47,8 +47,20 @@ def star(monkeypatch, tmp_path):
 
 STATE = {
     "site_peers": [
-        {"site": 2, "public_key": KEY_B, "prefix": "10.2.4.0/24", "owner_lab_prefix": "10.200.4.0/24", "network_access": "tenant"},
-        {"site": 1, "public_key": KEY_A, "prefix": "10.1.3.0/24", "owner_lab_prefix": "10.200.3.0/24", "network_access": "tenant"},
+        {
+            "site": 2,
+            "public_key": KEY_B,
+            "prefix": "10.2.4.0/24",
+            "owner_lab_prefix": "10.200.4.0/24",
+            "network_access": "tenant",
+        },
+        {
+            "site": 1,
+            "public_key": KEY_A,
+            "prefix": "10.1.3.0/24",
+            "owner_lab_prefix": "10.200.3.0/24",
+            "network_access": "tenant",
+        },
     ]
 }
 

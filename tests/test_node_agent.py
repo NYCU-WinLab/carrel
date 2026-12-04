@@ -3400,3 +3400,11 @@ def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
         with pytest.raises(ValueError, match="busy"):
             module.action({"machine": MACHINE, "action": "delete", "confirm": MACHINE["name"]})
     assert not calls
+
+
+def test_site_nft_reads_a_saved_state_without_network_access_as_tenant():
+    # A state saved by a release before #1146 has no network_access; its
+    # boot replay must still bring the star up.
+    module = load("node-agent.py")
+    legacy = {k: v for k, v in SITE_STAR[0].items() if k != "network_access"}
+    assert module.site_nft([legacy]) == module.site_nft([SITE_STAR[0]])

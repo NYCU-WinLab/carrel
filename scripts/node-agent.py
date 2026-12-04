@@ -273,7 +273,7 @@ def owner_site_prefixes(state, n):
     lab = f"10.200.{n}.0/24"
     out = []
     for p in state.get("site_peers") or []:
-        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access") != "tenant":
+        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access", "tenant") != "tenant":
             continue
         try:
             net = ipaddress.IPv4Network(p.get("prefix"))
@@ -1187,8 +1187,10 @@ def site_nft(sites):
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} tcp sport 22 ip daddr {own} ct direction reply accept')
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} tcp dport 22 accept')
         ingress.append(f'iifname "{dev}" ip saddr {own} tcp sport 22 ip daddr {SITE_JUMP} ct direction reply accept')
-        # No default (#1146): a site missing the key would get its owner's lab.
-        access = site.get("network_access")
+        # The control plane always sends it (#1146); a state saved by an
+        # older release has none and meant "tenant", so a boot replay of it
+        # still brings the star up. Any other value is refused.
+        access = site.get("network_access", "tenant")
         if access not in ("tenant", "restricted"):
             raise ValueError("a private site needs network_access tenant or restricted")
         if access == "tenant":
@@ -1288,10 +1290,10 @@ def sites(state):
 
 def site_apply(state):
     peers = site_peers(state)
-    access = {integer(p["site"], 1, 99): p.get("network_access") for p in state.get("site_peers", [])}
+    access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
     entries = site_entries(state, peers)
     star = [
-        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o), "entries": entries.get(prefix, [])}
+        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
         for o, _, prefix in peers
     ]
     # The filter goes first, so the interface is never up without it; with no
