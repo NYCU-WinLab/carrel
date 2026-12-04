@@ -105,7 +105,7 @@ def test_a_database_server_asks_for_its_certificate_and_writes_the_rules(guest, 
     }
     module.apply_database(answer)
     assert (etc / "carrel" / "hba.conf").read_text() == "hostssl shop shop 10.200.1.10/32 cert\n"
-    assert ["runuser", "-u", "postgres", "--", "psql", "-qc", "create role shop login"] in calls
+    assert ["runuser", "-u", "postgres", "--", "psql", "-qc", 'create role "shop" login'] in calls
     asked = module.database_requests()
     assert asked["server"].startswith("-----BEGIN CERTIFICATE REQUEST-----")
     assert oct((etc / "carrel" / "server.key").stat().st_mode & 0o777) == "0o600"
