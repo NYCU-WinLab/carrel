@@ -502,4 +502,3 @@ func relay(from io.Reader, to io.Writer) {
 	close(chunks)
 	<-done
 }
-
