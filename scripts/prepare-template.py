@@ -25,11 +25,14 @@ ENV = dict(os.environ)
 MIRROR = "deb.debian.org"
 HELPER = Path(__file__).with_name("guest-access.py")
 HELPER_PATH = "/usr/local/lib/carrel/guest-access.py"
-# Login asks Carrel through the helper. Both commands run as root: the helper
-# reads the readiness token in /etc/carrel/guest.json (0600) and writes a root
-# cache, so `nobody` could do neither and every login would fail (#1386).
-# No AuthorizedPrincipalsFile and no carrel-keys drop-in: a revoked entry in
-# those files would still log in beside the helper. The CA file is empty here;
+# Certificate logins ask Carrel through the helper. The command runs as root:
+# the helper reads the readiness token in /etc/carrel/guest.json (0600) and
+# writes a root cache, so `nobody` could do neither and every login would fail
+# (#1386). No AuthorizedPrincipalsFile: a revoked entry in that file would
+# still log in beside the helper. No AuthorizedKeysCommand yet: the control
+# plane answers every saved tenant key, not the keys of this machine, so the
+# helper would let any group member in as any account. Plain keys stay in
+# authorized_keys until a per-machine keys answer exists. The CA file is empty here;
 # a machine created with a CA gets the real key at first boot, and without one
 # the drop-in trusts nothing.
 SSHD_DROP_IN = "/etc/ssh/sshd_config.d/40-carrel-guest-access.conf"
@@ -37,8 +40,6 @@ SSHD_CONFIG = (
     "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
     f"AuthorizedPrincipalsCommand {HELPER_PATH} principals %u\n"
     "AuthorizedPrincipalsCommandUser root\n"
-    f"AuthorizedKeysCommand {HELPER_PATH} keys %u\n"
-    "AuthorizedKeysCommandUser root\n"
 )
 
 

@@ -146,9 +146,10 @@ def test_minimal_preparation_does_not_fetch_development_tools(tmp_path, monkeypa
     assert any(a.endswith("guest-access.py:/usr/local/lib/carrel") for a in args)
     dropin = next(a for a in args if a.startswith(module.SSHD_DROP_IN + ":"))
     text = dropin.split(":", 1)[1]
-    assert "AuthorizedPrincipalsCommandUser root\n" in text and "AuthorizedKeysCommandUser root\n" in text
+    assert "AuthorizedPrincipalsCommandUser root\n" in text
     assert "AuthorizedPrincipalsCommand /usr/local/lib/carrel/guest-access.py principals %u\n" in text
-    assert "AuthorizedKeysCommand /usr/local/lib/carrel/guest-access.py keys %u\n" in text
+    # No keys command: it would trust every saved tenant key as any account.
+    assert "AuthorizedKeysCommand" not in text
     assert "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n" in text
     assert "nobody" not in text and "AuthorizedPrincipalsFile" not in text
     assert "/etc/ssh/ssh_user_ca.pub:" in args  # empty CA file: trusts nothing until a CA is set
