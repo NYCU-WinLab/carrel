@@ -3729,8 +3729,11 @@ def create(m):
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
-            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
-                "--pool", TENANT_POOL, timeout=600)
+            # A full clone, not a linked one: Proxmox refuses to migrate a linked
+            # clone on local storage (measured on staging, #1371), and a full
+            # clone on ZFS holds only the written blocks.
+            run("qm", "clone", template["vmid"], vmid, "--full", "1", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, "--storage", storage_id(), timeout=1800)
         if m.get("branch_of"):
             # Only the boot disk and the cloud-init drive come along; a retry
             # after the copy prunes too.
