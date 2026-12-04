@@ -458,6 +458,33 @@ def test_cloud_init_files_are_read_whole_and_only_missing_ones_written_back(monk
     module.restore_cloud_init(vm, {"user": "x" * 5_000_000, "network": None})
 
 
+def test_meta_file_is_kept_and_restored_on_a_second_node(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    vm = dict(MACHINE, vmid=10100, kind="vm")
+    monkeypatch.setattr(module, "SNIPPETS", first)
+    (first / "carrel-10100-user.json").write_text("#cloud-config\n{}")
+    (first / "carrel-10100-network.json").write_text('{"version": 2}')
+    # No meta: the files are exactly what they were before.
+    assert module.cloud_init_files(vm)["cloud_init"] == {
+        "user": "#cloud-config\n{}",
+        "network": '{"version": 2}',
+    }
+    (first / "carrel-10100-meta.json").write_text("instance-id: carrel-x\n")
+    files = module.cloud_init_files(vm)["cloud_init"]
+    assert files["meta"] == "instance-id: carrel-x\n"
+    monkeypatch.setattr(module, "SNIPPETS", second)
+    module.restore_cloud_init(vm, files)
+    assert (second / "carrel-10100-meta.json").read_text() == "instance-id: carrel-x\n"
+    assert oct((second / "carrel-10100-meta.json").stat().st_mode & 0o777) == "0o600"
+    # Without meta in the request, none is written.
+    (second / "carrel-10100-meta.json").unlink()
+    module.restore_cloud_init(vm, {"user": "u", "network": "n"})
+    assert not (second / "carrel-10100-meta.json").exists()
+
+
 def test_migrate_reports_a_cleanup_failure_after_cutover_as_a_warning(monkeypatch, tmp_path):
     module = load("node-agent.py")
     vm = dict(MACHINE, vmid=10100, kind="vm")

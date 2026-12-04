@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -60,5 +61,58 @@ func TestCollectCloudInitReadsOnlyVMsWithoutACopy(t *testing.T) {
 	e := p.execution(context.Background())
 	if e.CollectCloudInit() != 1 || e.CollectCloudInit() != 0 || reads != 1 {
 		t.Fatal("collect must read each VM once", reads)
+	}
+}
+
+func TestCloudInitMetaIsKeptOnlyWhenPresent(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	m := seedMachine(p, "web", 10100)
+	e.keepCloudInit(m, D{"user": "u", "network": "n"})
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); !equal(got, D{"user": "u", "network": "n"}) {
+		t.Fatal("a record without meta must send no meta", got)
+	}
+	files := D{"user": "u", "network": "n", "meta": "instance-id: carrel-x\n"}
+	e.keepCloudInit(m, files)
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); !equal(got, files) {
+		t.Fatal("meta must come back with the files", got)
+	}
+	r, _ := rowOf[cloudInitRecord](p.Store, "cloud_init", "10100")
+	r.Meta += "x"
+	p.Store.Put("cloud_init", 10100, 1, decode(string(encoded(r))))
+	if e.cloudInitFiles(p.Store.Get("machines", "10100")) != nil {
+		t.Fatal("sent a meta that does not match its checksum")
+	}
+}
+
+func TestCloudInitKeepsOnlyBoundedStrings(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	m := seedMachine(p, "web", 10100)
+	good := D{"user": "u", "network": "n", "meta": "instance-id: carrel-x\n"}
+	e.keepCloudInit(m, good)
+	big := strings.Repeat("a", maxCloudInitFile)
+	for name, files := range map[string]D{
+		"array meta":     {"user": "u", "network": "n", "meta": []any{big, big}},
+		"object meta":    {"user": "u", "network": "n", "meta": D{"a": big}},
+		"long meta":      {"user": "u", "network": "n", "meta": strings.Repeat("a", maxStoredCloudInitFile+1)},
+		"array user":     {"user": []any{big, big}, "network": "n"},
+		"number network": {"user": "u", "network": 1.0},
+	} {
+		e.keepCloudInit(m, files)
+		if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); !equal(got, good) {
+			t.Fatal(name + " replaced the stored files")
+		}
+	}
+	e.keepCloudInit(m, D{"user": "u", "network": "n", "meta": big})
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); str(got["meta"]) != big {
+		t.Fatal("a meta at the private cap must be kept")
+	}
+	// A lab node's files are not held to the private site cap (#1212):
+	// a VM with long runcmd arguments easily passes 64 KiB of user-data.
+	long := strings.Repeat("u", 100<<10)
+	e.keepCloudInit(m, D{"user": long, "network": "n"})
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); str(got["user"]) != long {
+		t.Fatal("a 100 KiB user-data from a lab node must be stored")
 	}
 }
