@@ -747,6 +747,14 @@ def site():
     return json.loads(SITE.read_text())
 
 
+def entry_interfaces(s):
+    """Where a private entry's traffic arrives: the underlay, and the uplink
+    when the site file names another one (#1289)."""
+    # Only a missing or null uplink is absent; any other value is checked.
+    uplink = s.get("uplink_interface")
+    return [s["underlay_interface"]] + ([] if uplink is None else [uplink])
+
+
 def mirror_url(distro):
     mirrors = site().get("apt_mirrors", {}) if SITE.exists() else {}
     url = mirrors.get(distro) if distro in ("debian", "ubuntu") else None
@@ -959,7 +967,8 @@ def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
     """DNAT the public address: HTTP(S) to the infra gateway, granted ports to
     machines; and each bound public address to its machine, 1:1 (issue #91).
     A private entry (#1252) puts the jump host on jump_port, and takes only
-    what arrives on entry_iface, the underlay (#1284)."""
+    what arrives on entry_iface: the underlay (#1284), and the uplink when
+    the site names another one (#1289). entry_iface is 1 name or a list."""
     iface = public_interface() if bindings else ""
     bound = [f'iifname "{iface}" ip daddr {public} dnat to {m["ip"]}' for public, m, _ in bindings]
     rules = [f"ip daddr {address} tcp dport {{ 80, 443 }} dnat to 10.200.0.2"]
@@ -1002,9 +1011,12 @@ def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
             raise ValueError("port grant outside tenant network")
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
-    if entry_iface is not None and not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", entry_iface):
+    ifaces = [entry_iface] if isinstance(entry_iface, str) else list(entry_iface or [])
+    if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", i) for i in ifaces):
         raise ValueError("invalid entry interface")
-    arriving = [f'iifname "{entry_iface}" {r}' for r in rules] if entry_iface else rules
+    ifaces = sorted(set(ifaces))
+    match = f'"{ifaces[0]}"' if len(ifaces) == 1 else "{ " + ", ".join(f'"{i}"' for i in ifaces) + " }"
+    arriving = [f"iifname {match} {r}" for r in rules] if ifaces else rules
     body = "\n".join("  " + r for r in bound + arriving)
     egress = "".join(f'\n  oifname "{iface}" ip saddr {m["ip"]} snat to {public}' for public, m, _ in bindings)
     if entry_nets:
@@ -2380,7 +2392,7 @@ table inet carrel_conntrack {{
         bindings = public_bindings(state, config.get("protected_addresses", [])) if address else []
         rules = (ports_nft(state, address, bindings) if address
                  else ports_nft(dict(state, ports=[]), entry, jump_port=PRIVATE_JUMP_PORT,
-                                entry_iface=site()["underlay_interface"]))
+                                entry_iface=entry_interfaces(site())))
         write("/etc/carrel/ports.nft.next", rules)
         run("nft", "-c", "-f", "/etc/carrel/ports.nft.next")
         write("/etc/carrel/ports.nft", rules)
