@@ -204,9 +204,44 @@ func buildReserve(memoryMB int) float64 { return 2*GiB + float64(memoryMB)*MiB }
 func (e *Execution) serviceBytes(n int) float64 {
 	total := 0.0
 	for _, v := range e.S.Objects("service_versions", n) {
-		if v["state"] == "building" {
-			total += buildReserve(integer(v["memory_mb"]))
-		} else {
+		total += versionBytes(v)
+	}
+	for _, v := range e.S.Objects("service_freeing", n) {
+		total += num(v["bytes"])
+	}
+	return total
+}
+
+// versionBytes is what 1 version holds against service_gb.
+func versionBytes(v D) float64 {
+	if v["state"] == "building" {
+		return buildReserve(integer(v["memory_mb"]))
+	}
+	return num(v["bytes"])
+}
+
+// prunedBytes is what the versions a new deploy of f prunes hold: the rule
+// of pruneServiceVersions, with the new version first and pending. The
+// host deletes them before it builds (#249), so the quota check counts
+// them as freed and a tenant at its limit can still deploy.
+//
+// Only this deploy's own build is credited: the host prunes a service and
+// builds it under 1 lock, but another service may build first, so the
+// pruned bytes stay charged to every other deploy (service_freeing) until
+// the host reports them gone.
+func (e *Execution) prunedBytes(f D) float64 {
+	// The live version the host last reported stays on its disk whatever
+	// the state says, so it is never counted as freed.
+	live := str(f["live"])
+	keep := map[string]bool{str(f["current"]): true, str(f["previous"]): true, live: true}
+	total := 0.0
+	for i, v := range e.ServiceVersions(f) {
+		if i+1 >= keptServiceVersions && !keep[str(v["version"])] {
+			total += versionBytes(v)
+		}
+	}
+	for _, v := range e.S.Objects("service_freeing", integer(f["tenant_n"])) {
+		if v["service"] == f["id"] && str(v["version"]) != live {
 			total += num(v["bytes"])
 		}
 	}
@@ -330,7 +365,7 @@ func (e *Execution) startServiceVersion(t, f, spec, delta, env D, dry bool, also
 	n := integer(t["n"])
 	quota := e.Quota(t, "", delta)
 	reserve := buildReserve(integer(spec["memory_mb"]))
-	if limit := num(obj(t["quota"])["service_gb"]) * GiB; e.serviceBytes(n)+reserve > limit {
+	if limit := num(obj(t["quota"])["service_gb"]) * GiB; e.serviceBytes(n)-e.prunedBytes(f)+reserve > limit {
 		fail("quota_exceeded", "Kept and building service versions would exceed service_gb; a build holds 2 GiB plus its memory until its size is known. Remove a service or wait for builds", D{"dimension": "service_gb"})
 	}
 	keys := env["env_keys"]
@@ -380,6 +415,11 @@ func (e *Execution) pruneServiceVersions(f D) {
 		if i < keptServiceVersions || keep[str(v["version"])] {
 			continue
 		}
+		// Its files stay on the host until its next pass: charged until
+		// the host's report no longer lists the version.
+		if b := versionBytes(v); b > 0 {
+			e.Put("service_freeing", v["id"], integer(f["tenant_n"]), D{"id": v["id"], "service": f["id"], "version": v["version"], "bytes": b})
+		}
 		e.S.Remove("service_versions", v["id"])
 	}
 }
@@ -395,6 +435,13 @@ func (tx *Execution) dropServices(fs []D) {
 	for _, f := range fs {
 		for _, v := range tx.ServiceVersions(f) {
 			tx.S.Remove("service_versions", v["id"])
+		}
+		// A removed service is no longer reported, so nothing would clear
+		// these; its files go with the service on the host's next pass.
+		for _, v := range tx.S.Objects("service_freeing", integer(f["tenant_n"])) {
+			if v["service"] == f["id"] {
+				tx.S.Remove("service_freeing", v["id"])
+			}
 		}
 		tx.S.Remove("services", f["id"])
 		// A link must not outlive its service into one of the same name.
@@ -540,6 +587,16 @@ func (p *Platform) ServiceReport(ctx context.Context, token, source string, body
 			dirty := false
 			if live := str(h["current"]); live != str(f["live"]) && (live == "" || serviceVersionRE.MatchString(live)) {
 				f["live"], dirty = live, true
+			}
+			// A pruned version the host no longer lists is off its disk.
+			listed := map[string]bool{}
+			for _, hv := range arr(h["versions"]) {
+				listed[str(obj(hv)["version"])] = true
+			}
+			for _, v := range tx.S.Objects("service_freeing", n) {
+				if v["service"] == f["id"] && !listed[str(v["version"])] {
+					tx.S.Remove("service_freeing", v["id"])
+				}
 			}
 			for _, hv := range arr(h["versions"]) {
 				held := obj(hv)
