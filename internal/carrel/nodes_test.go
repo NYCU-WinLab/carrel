@@ -723,3 +723,22 @@ func TestARestoreReleaseANodeMissedHoldsAgain(t *testing.T) {
 		t.Fatal(encoded(r))
 	}
 }
+
+// On a lab of 1 node the exit node's reply is result.node: its site error
+// keeps the hold too (#1246).
+func TestASingleNodeSiteErrorKeepsTheHold(t *testing.T) {
+	p, b := fixture(t)
+	p.Store.SitePut(restoreHoldKind, restoreHoldID, D{"at": "then"})
+	p.loadRestoreHold()
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			return D{"sites": D{"error": "nft failed"}}, nil
+		}
+		return inner(r, target)
+	}
+	r := p.execution(context.Background()).Admin("reconcile_run", D{"restore_done": true}, nil)
+	if r["private_sites_held"] != true || !p.restoreHeld() || len(arr(r["release_missed_nodes"])) != 1 || r["private_sites_withdraw_error"] == nil {
+		t.Fatal(encoded(r))
+	}
+}

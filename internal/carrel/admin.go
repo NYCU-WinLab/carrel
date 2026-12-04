@@ -163,7 +163,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			for _, n := range arr(r["unreachable_nodes"]) {
 				missed = append(missed, str(n))
 			}
-			missed = append(missed, siteApplyFailures(r)...)
+			missed = append(missed, e.siteApplyFailures(r)...)
 			if len(missed) > 0 {
 				withdrawn, withdrawFailure = e.holdAgain(hold)
 				released = false
@@ -182,7 +182,7 @@ func (e *Execution) Admin(tool string, a, w D) D {
 				out["next_action"] = "Bring back or fix the nodes in release_missed_nodes, then run reconcile_run with restore_done again"
 				if withdrawFailure != nil {
 					out["private_sites_withdraw_error"] = describe(withdrawFailure)
-				} else if left := siteApplyFailures(withdrawn); len(left) > 0 {
+				} else if left := e.siteApplyFailures(withdrawn); len(left) > 0 {
 					out["private_sites_withdraw_error"] = "the exit node could not withdraw the sites: " + strings.Join(left, ", ")
 				}
 			}
@@ -469,13 +469,22 @@ func (e *Execution) holdAgain(hold D) (D, any) {
 }
 
 // siteApplyFailures names the nodes whose reconcile reply says the
-// private-site star could not be applied (node-agent.py "sites").
-func siteApplyFailures(r D) []string {
-	out := []string{}
+// private-site star could not be applied (node-agent.py "sites"). The exit
+// node's reply is result.node on every site size, and also in result.nodes
+// when the lab has more than 1 node.
+func (e *Execution) siteApplyFailures(r D) []string {
+	failed := map[string]bool{}
 	for name, node := range obj(r["nodes"]) {
 		if obj(obj(node)["sites"])["error"] != nil {
-			out = append(out, name)
+			failed[name] = true
 		}
+	}
+	if obj(obj(r["node"])["sites"])["error"] != nil {
+		failed[e.P.home().first().Name] = true
+	}
+	out := []string{}
+	for name := range failed {
+		out = append(out, name)
 	}
 	sort.Strings(out)
 	return out
