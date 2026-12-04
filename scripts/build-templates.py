@@ -2,6 +2,7 @@
 """Build key-free templates from vendor images. Never changes an existing template."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import re
@@ -47,19 +48,60 @@ def ct_template_file(name, digest, site):
 PVE = Path("/etc/pve")
 
 
-def template_vmid(name):
+TEMPLATE_IDS = range(9010, 10000)
+# One builder at a time, install.sh's run or a direct one: a retry must not
+# remove a VM another run is finishing (#1277 review).
+LOCK = Path("/run/carrel/build-templates.lock")
+
+
+def current(text):
+    """The VM's current settings: a conf's lines before its first snapshot section."""
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("["):
+            break
+        key, sep, value = line.partition(": ")
+        if sep:
+            out[key] = value
+    return out
+
+
+def state(text, name, storage):
+    """finished: a template of the image whose disk is a base volume on storage;
+    unfinished: a VM this script began for the image and did not finish;
+    else None. Only the current settings count, not a snapshot's."""
+    cfg = current(text)
+    if cfg.get("name") != f"carrel-template-{name}" or cfg.get("tags") != "carrel-template":
+        return None
+    if cfg.get("template") == "1" and cfg.get("scsi0", "").startswith(f"{storage}:base-"):
+        return "finished"
+    if cfg.get("template") == "1" and ":base-" in cfg.get("scsi0", ""):
+        return None  # a finished template on another storage stays as it is
+    if cfg.get("template") == "1":
+        # qm template writes this before the disk becomes a base volume, and
+        # a PVE worker may still finish it: never removed here (#1303 review).
+        return "converting"
+    return "unfinished"
+
+
+def template_vmid(name, storage):
     """The VMID for a prepared template when --vmid-base is not given (#1253).
 
-    The template this node already has under the name, so a rerun repairs;
-    else the first VMID from 9010 that no node uses.
+    The template this node already has for the image on storage, so a rerun
+    repairs; else an import of it that stopped part way, which build()
+    replaces (#1277); else the first VMID from 9010 that no node uses.
     """
     # VMs and containers share one VMID space.
     used = {int(conf.stem) for kind in ("qemu-server", "lxc") for conf in (PVE / "nodes").glob(f"*/{kind}/*.conf")}
-    for conf in sorted((PVE / "qemu-server").glob("*.conf"), key=lambda c: int(c.stem)):
-        text = conf.read_text()
-        if f"name: carrel-template-{name}\n" in text and "template: 1" in text:
-            return int(conf.stem)
-    return next(vmid for vmid in range(9010, 10000) if vmid not in used)
+    mine = {}
+    for conf in (PVE / "qemu-server").glob("*.conf"):
+        if conf.stem.isdigit() and int(conf.stem) in TEMPLATE_IDS:
+            mine[int(conf.stem)] = state(conf.read_text(), name, storage)
+    for want in ("finished", "unfinished"):
+        for vmid in sorted(mine):
+            if mine[vmid] == want:
+                return vmid
+    return next(vmid for vmid in TEMPLATE_IDS if vmid not in used)
 
 
 def build(vmid, name, path, storage):
@@ -70,10 +112,17 @@ def build(vmid, name, path, storage):
     if confs and not local.exists():
         raise RuntimeError("Refusing a template VMID used on another node")
     if local.exists():
-        text = local.read_text()
-        if f"name: carrel-template-{name}\n" not in text or "template: 1" not in text:
+        found = state(local.read_text(), name, storage) if vmid in TEMPLATE_IDS else None
+        if found == "finished":
+            return
+        if found == "converting":
+            raise RuntimeError(
+                f"Template {vmid} has template: 1 but no base disk yet; wait for its qm template task, "
+                f"or remove it with qm destroy {vmid} once no task runs, and run this again"
+            )
+        if found != "unfinished":
             raise RuntimeError("Refusing occupied template VMID")
-        return
+        run("qm", "destroy", vmid, "--purge", "1", "--destroy-unreferenced-disks", "1")
     info = json.loads(run("qemu-img", "info", "--output=json", path))
     if info.get("backing-filename") or info.get("data-file"):
         raise RuntimeError("External image data refused")
@@ -126,6 +175,9 @@ def main():
         ):
             parser.error("use unique images and fresh template IDs from 9010 through 9999")
         candidates = {}
+        LOCK.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = LOCK.open("w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
         for offset, image in enumerate(images):
             manifest = json.loads((args.prepared_dir / (image + ".json")).read_text())
             path = args.prepared_dir / (image + ".qcow2")
@@ -137,7 +189,7 @@ def main():
                 if hashlib.file_digest(stream, "sha256").hexdigest() != manifest["sha256"]:
                     raise RuntimeError("prepared image digest mismatch")
             name = image + "-" + manifest["sha256"][:12]
-            vmid = template_vmid(name) if args.vmid_base is None else args.vmid_base + offset
+            vmid = template_vmid(name, storage) if args.vmid_base is None else args.vmid_base + offset
             build(vmid, name, path, storage)
             candidates[image] = {"vmid": vmid, "prepared": True, **manifest}
         # Activation is separate so administrators can retain the previous generation.

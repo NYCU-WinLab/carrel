@@ -1185,10 +1185,17 @@ def deploy_local(
     can_check=True,
     raced=False,
     active=None,
+    template_storage=None,
 ):
-    """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253)."""
+    """deploy-go.py --local on the first exit node, with pct and the download stubbed (#1253).
+
+    template_storage is the storage qm config reports for each template; the
+    node's own storage is local-lvm."""
     deploy = load("deploy-go.py")
     monkeypatch.setattr(deploy, "ACTIVE_TEMPLATES", tmp_path / "active-templates.json")
+    monkeypatch.setattr(deploy, "NODE_JSON", tmp_path / "node.json")
+    if template_storage:
+        deploy.NODE_JSON.write_text(json.dumps({"storage": "local-lvm"}))
     monkeypatch.setattr(deploy, "DEPLOY_LOCK", tmp_path / "run" / "deploy.lock")
     if active is not None:
         deploy.ACTIVE_TEMPLATES.write_text(json.dumps(active))
@@ -1203,6 +1210,9 @@ def deploy_local(
         if args[:6] == ["pct", "exec", "100", "--", "test", "-e"]:
             incoming = args[-1].endswith(".incoming")
             code = 0 if (raced if incoming else has_config) else 1
+        if args[:2] == ["qm", "config"]:
+            disk = f"scsi0: {template_storage}:base-{args[2]}-disk-0,size=10G\n"
+            return SimpleNamespace(stdout="boot: order=scsi0\n" + disk, stderr="", returncode=0)
         if args[-1] == "-h":
             return SimpleNamespace(
                 stdout="", stderr="  -check-config\n" if can_check else "  -version\n", returncode=0
@@ -1334,6 +1344,25 @@ def test_templates_the_node_already_uses_leave_a_healthy_release_alone(tmp_path,
         active={**MINIMAL, "debian-13": {"vmid": 9000}},
     )
     assert downloads == [] and not [c for c in calls if c[:2] == ["sh", "-c"]]
+
+
+@pytest.mark.parametrize("storage", ["local-lvm", "old-zfs"])
+def test_templates_on_another_storage_reinstall_a_healthy_release(tmp_path, monkeypatch, storage):
+    # install.sh again with another --storage: the active map is the same, but
+    # its templates sit on the old storage (#1277).
+    templates = tmp_path / "templates.json"
+    templates.write_text(json.dumps(MINIMAL))
+    _, downloads = deploy_local(
+        tmp_path,
+        monkeypatch,
+        "--templates",
+        str(templates),
+        serving={"version": "0.11.0", "release": True},
+        installed="0.11.0",
+        active=MINIMAL,
+        template_storage=storage,
+    )
+    assert bool(downloads) == (storage == "old-zfs")
 
 
 def test_a_failing_pct_never_writes_the_config(tmp_path, monkeypatch):
