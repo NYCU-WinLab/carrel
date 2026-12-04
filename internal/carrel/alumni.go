@@ -69,6 +69,24 @@ func (e *Execution) projectState(found bool, members []KeycloakMember) (reason s
 type alumniLookup struct {
 	member  func(sub string) (KeycloakMember, error)
 	project func(path string) (found bool, members []KeycloakMember, err error)
+	// visible fails unless the client can read the group at path. Keycloak
+	// leaves out of a user's groups the ones the client may not view, so a
+	// partial list would look like an alumnus (#1229). Nil skips the check.
+	visible func(path string) error
+}
+
+// alumniVisibleGroups are the groups the alumni pass must see in a user's
+// list, because they keep a member: the plain admin and member groups. A
+// pattern names no single group to ask about.
+func (e *Execution) alumniVisibleGroups() []string {
+	c := e.P.Config.OIDC.WithDefaults()
+	out := []string{}
+	for _, g := range append(append([]string{}, c.AdminGroups...), c.MemberGroups...) {
+		if !strings.ContainsAny(g, "*?[\\") {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // CheckAlumni asks Keycloak about each active tenant, at most once per
@@ -84,6 +102,16 @@ func (e *Execution) CheckAlumni(now time.Time, k alumniLookup) {
 		return
 	}
 	e.P.lastAlumni = now
+	if k.visible != nil {
+		for _, g := range e.alumniVisibleGroups() {
+			if err := k.visible(g); err != nil {
+				// Nothing changes this pass: a list without this group is not
+				// an answer about anyone in it.
+				slog.Warn("alumni_check_unknown", "type", "maintenance", "group", g, "error", err.Error())
+				return
+			}
+		}
+	}
 	// As tenant_list shows it: a setting of 0 or less is the default.
 	days := e.P.Config.AlumniGraceDays
 	if days <= 0 {
@@ -154,5 +182,5 @@ func (e *Execution) checkAlumniNow() {
 		slog.Warn("alumni_check_unknown", "type", "maintenance", "error", err.Error())
 		return
 	}
-	e.CheckAlumni(time.Now(), alumniLookup{member: admin.member, project: admin.project})
+	e.CheckAlumni(time.Now(), alumniLookup{member: admin.member, project: admin.project, visible: admin.groupVisible})
 }

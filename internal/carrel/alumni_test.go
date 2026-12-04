@@ -322,3 +322,44 @@ func TestUnreachableProjectsNeedAPrefix(t *testing.T) {
 		t.Fatalf("with a prefix: %d", n)
 	}
 }
+
+// A member group the client cannot view makes the pass change nothing: the
+// user's list may lack it, so alumni there may not be alumni (#1229).
+func TestCheckAlumniStopsWhenAMemberGroupIsHidden(t *testing.T) {
+	p, _ := fixture(t)
+	p.Config.OIDC.MemberGroups = []string{"lab-member/113", "lab-member/*"}
+	e := p.execution(context.Background())
+	asked := []string{}
+	k := alumniLookup{
+		member: func(string) (KeycloakMember, error) {
+			return KeycloakMember{State: MemberEnabled, Groups: []string{"/lab-member/alumni"}}, nil
+		},
+		project: func(string) (bool, []KeycloakMember, error) { return false, nil, nil },
+		visible: func(path string) error {
+			asked = append(asked, path)
+			if path == "lab-member/113" {
+				return errors.New("status 403")
+			}
+			return nil
+		},
+	}
+	e.CheckAlumni(time.Now(), k)
+	if s, _ := graceOf(p, "alice"); s != nil {
+		t.Fatal("a grace started with a hidden member group", s)
+	}
+	// Plain groups only: not the pattern, not the alumni group.
+	for _, g := range asked {
+		if g == "lab-member/*" || g == "lab-member/alumni" {
+			t.Fatalf("asked %v", asked)
+		}
+	}
+	if asked[len(asked)-1] != "lab-member/113" {
+		t.Fatalf("asked %v, want the hidden member group", asked)
+	}
+	p.lastAlumni = time.Time{}
+	k.visible = func(string) error { return nil }
+	e.CheckAlumni(time.Now(), k)
+	if s, _ := graceOf(p, "alice"); s == nil {
+		t.Fatal("no grace once the groups are visible")
+	}
+}

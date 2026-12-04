@@ -279,6 +279,30 @@ func (k keycloakAdmin) member(sub string) (KeycloakMember, error) {
 	return m, nil
 }
 
+// groupVisible fails when the client may not read the group at path: with
+// fine-grained permissions Keycloak answers 403. A group that is gone (404)
+// passes: nobody is in it, and a deleted year group must not stop the pass.
+func (admin keycloakAdmin) groupVisible(path string) error {
+	var group struct {
+		ID   string `json:"id"`
+		Path string `json:"path"`
+	}
+	escaped := []string{}
+	for _, part := range strings.Split(strings.Trim(path, "/"), "/") {
+		escaped = append(escaped, url.PathEscape(part))
+	}
+	if err := admin.get("/group-by-path/"+strings.Join(escaped, "/"), &group); err != nil {
+		if notFound(err) {
+			return nil
+		}
+		return fmt.Errorf("keycloak group %s: %w", path, err)
+	}
+	if group.ID == "" || strings.Trim(group.Path, "/") != strings.Trim(path, "/") {
+		return fmt.Errorf("keycloak group %s: unexpected group", path)
+	}
+	return nil
+}
+
 // keycloakProjectMax bounds the members read for one project group.
 const keycloakProjectMax = 100
 

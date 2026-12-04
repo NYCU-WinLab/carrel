@@ -164,6 +164,12 @@ func keycloakMemberServer(t *testing.T, p *Platform, userStatus int, user string
 			answer(groupsStatus, groups)
 		case "/admin/realms/lab/users/count":
 			answer(200, "3")
+		case "/admin/realms/lab/group-by-path/lab-member/113":
+			answer(200, `{"id":"g113","path":"/lab-member/113"}`)
+		case "/admin/realms/lab/group-by-path/lab-member/114":
+			answer(403, `{"error":"HTTP 403 Forbidden"}`)
+		case "/admin/realms/lab/group-by-path/lab-member/112":
+			answer(404, `{"error":"Group path does not exist"}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -320,5 +326,30 @@ func TestKeycloakMemberProxy404IsUnknown(t *testing.T) {
 	m, err := (&Execution{P: p, Ctx: context.Background()}).keycloakMember("sub-1")
 	if err == nil || m.State != MemberUnknown {
 		t.Fatalf("got %+v, %v", m, err)
+	}
+}
+
+// A group the client may not view stops the alumni pass; one that is gone
+// does not (#1229).
+func TestKeycloakGroupVisible(t *testing.T) {
+	p, _ := fixture(t)
+	keycloakMemberServer(t, p, 200, `{}`, 200, `[]`)
+	e := p.execution(context.Background())
+	admin, err := e.keycloakAdminClient(e.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.groupVisible("lab-member/113"); err != nil {
+		t.Errorf("visible group: %v", err)
+	}
+	if err := admin.groupVisible("lab-member/114"); err == nil {
+		t.Error("a group answering 403 passed")
+	}
+	if err := admin.groupVisible("lab-member/112"); err != nil {
+		t.Errorf("a deleted group stopped the pass: %v", err)
+	}
+	// A 404 without Keycloak's JSON is a proxy, not a deleted group.
+	if err := admin.groupVisible("lab-member/111"); err == nil {
+		t.Error("a proxy 404 passed")
 	}
 }
