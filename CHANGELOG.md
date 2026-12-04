@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.32.0](https://github.com/NYCU-WinLab/carrel/compare/v0.31.0...v0.32.0) (2026-12-04)
+
+
+### Features
+
+* run a site with no public address ([#1283](https://github.com/NYCU-WinLab/carrel/issues/1283)) ([f9f9630](https://github.com/NYCU-WinLab/carrel/commit/f9f96307e32041ee622260a9582327af1203034a))
+
+
+### Bug fixes
+
+* **alumni:** change nothing when the client cannot view a member group ([#1299](https://github.com/NYCU-WinLab/carrel/issues/1299)) ([c2147dc](https://github.com/NYCU-WinLab/carrel/commit/c2147dc9a6ebfaa203d4ac64c809a8f541aa253f))
+* **auth:** parse authorize query strictly and tighten read-only test ([#474](https://github.com/NYCU-WinLab/carrel/issues/474)) ([0bb6766](https://github.com/NYCU-WinLab/carrel/commit/0bb6766e5481f27f572d508d3fc586e3b6205658))
+* lock local deploys and check a copied config before its CA file exists ([#1274](https://github.com/NYCU-WinLab/carrel/issues/1274)) ([#1286](https://github.com/NYCU-WinLab/carrel/issues/1286)) ([2caa804](https://github.com/NYCU-WinLab/carrel/commit/2caa804dbac4855c3ba72a6bbd9fa9fa6b0dd149))
+* quote database role names on the guest, and give carrel-backup its working directory ([#1296](https://github.com/NYCU-WinLab/carrel/issues/1296)) ([badff54](https://github.com/NYCU-WinLab/carrel/commit/badff54e3d74249e027e4f246391e2734a862a8f))
+* recheck console access, and close the gaps of sites with no public address ([#1287](https://github.com/NYCU-WinLab/carrel/issues/1287)) ([8a2deb0](https://github.com/NYCU-WinLab/carrel/commit/8a2deb0f78f44772b60bca1b292c1f1f45663f7d))
+* reconcile before an imported guest is verified ([#1231](https://github.com/NYCU-WinLab/carrel/issues/1231)) ([#1297](https://github.com/NYCU-WinLab/carrel/issues/1297)) ([5c240c9](https://github.com/NYCU-WinLab/carrel/commit/5c240c97cbaea92f786562a5a4344f9f0b2bafbb))
+* refuse the no-tenant reconcile when a node without a revision runs tenant guests ([#806](https://github.com/NYCU-WinLab/carrel/issues/806)) ([#1300](https://github.com/NYCU-WinLab/carrel/issues/1300)) ([48a643c](https://github.com/NYCU-WinLab/carrel/commit/48a643cd3649e760fe776f5c6b8eb34e4d15e6d3))
+* refuse to settle a plugin record from another site ([#1068](https://github.com/NYCU-WinLab/carrel/issues/1068)) ([b1bb389](https://github.com/NYCU-WinLab/carrel/commit/b1bb389360f35f8ed791beb04488934ce7da5ae8))
+
 ## [0.31.0](https://github.com/NYCU-WinLab/carrel/compare/v0.30.0...v0.31.0) (2026-12-03)
 
 
