@@ -826,3 +826,60 @@ func TestAPrunedVersionIsAChargedTombstone(t *testing.T) {
 		}
 	}
 }
+
+// A tombstone is deleted once a report from its host covers the service and
+// no longer lists the version; anything else leaves it charged.
+func TestAReportClearsATombstoneOnlyWhenTheHostDropsIt(t *testing.T) {
+	p, a := serviceFixture(t)
+	p.Config.ServiceHosts = append(p.Config.ServiceHosts, ServiceHostConfig{Name: "fn02", Router: "10.200.0.20:8091", TokenSHA256: digest("cfh_other")})
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',20) WHERE n=1`)
+	var all []string
+	for i := 1; i <= 4; i++ {
+		assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+		all = append(all, fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i))
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, strings.Join(all, ",")))
+	}
+	assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+	e := p.execution(context.Background())
+	var f D
+	for _, s := range p.Store.Objects("services") {
+		if s["name"] == "z" {
+			f = s
+		}
+	}
+	tombs := e.removedVersions(f)
+	if len(tombs) == 0 {
+		t.Fatal("no tombstone after a prune")
+	}
+	gone := str(tombs[0]["version"])
+	var others []string
+	for _, v := range all {
+		if !strings.Contains(v, `"`+gone+`"`) {
+			others = append(others, v)
+		}
+	}
+	count := func() int { return len(p.execution(context.Background()).removedVersions(f)) }
+	before, used := count(), p.execution(context.Background()).serviceBytes(1)
+
+	// Still listed: kept and charged.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","versions":[%s]}]}`, strings.Join(all, ",")))
+	// A report that omits the service changes nothing.
+	report(t, a, `{"services":[]}`)
+	// Another host's report changes nothing.
+	if code, _ := hostCall(t, a, "POST", "/services/v1/agent/report", "cfh_other", fmt.Sprintf(`{"services":[{"id":"t1-z","versions":[%s]}]}`, strings.Join(others, ","))); code != 200 {
+		t.Fatal(code)
+	}
+	if count() != before || p.execution(context.Background()).serviceBytes(1) != used {
+		t.Fatalf("tombstone changed early: %d, %v", count(), p.execution(context.Background()).serviceBytes(1))
+	}
+
+	// Dropped by its own host: deleted and its bytes freed.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","versions":[%s]}]}`, strings.Join(others, ",")))
+	if p.Store.Get("service_versions", serviceVersionID(str(f["id"]), gone)) != nil {
+		t.Fatal("tombstone survived a report that dropped it")
+	}
+	if got := p.execution(context.Background()).serviceBytes(1); got != used-GiB {
+		t.Fatalf("bytes %v, want %v", got, used-GiB)
+	}
+}
