@@ -192,7 +192,7 @@ def test_template_preparation_preserves_requested_package_install(monkeypatch, p
 
 
 @pytest.mark.parametrize("immutable", [True, False])
-def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutable):
+def test_clone_requires_immutable_template(monkeypatch, tmp_path, immutable):
     machine = dict(MACHINE)
     module = load("node-agent.py")
     (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
@@ -502,9 +502,9 @@ def test_migrate_reports_a_cleanup_failure_after_cutover_as_a_warning(monkeypatc
         module.migrate({"machine": vm, "target": "carrel02"})
 
 
-def test_migrate_sends_a_thin_linked_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
-    # A thin pool clone has no base- prefix (issue #1027): no NFS hop, and
-    # qm migrate copies the full disk with --with-local-disks.
+def test_migrate_sends_a_full_or_thin_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
+    # A full clone (#1371) or a thin pool clone (#1027) has no base- prefix:
+    # no NFS hop, and qm migrate copies the disk with --with-local-disks.
     module = load("node-agent.py")
     vm = dict(MACHINE, vmid=10101, kind="vm")
     nodes = tmp_path / "nodes"
