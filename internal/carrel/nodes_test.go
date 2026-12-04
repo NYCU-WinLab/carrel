@@ -651,6 +651,7 @@ func TestCheckConfigReadsUpgradedKeys(t *testing.T) {
 // pass withdraws the peers the other nodes took (#1246). The hold row stays
 // until a clean pass, so a restart in between comes back held.
 func TestARestoreReleaseANodeMissedHoldsAgain(t *testing.T) {
+	fastGatewayRetries(t)
 	p, b, _ := nodeFixture(t)
 	id, err := p.Store.PairedSiteAdd(siteKindPrivate, 1, "alice", privatePrefix(1), []NodeConfig{{Name: "pve1"}})
 	if err != nil {
@@ -722,11 +723,13 @@ func TestARestoreReleaseANodeMissedHoldsAgain(t *testing.T) {
 	if r["private_sites_released"] != true || p.restoreHeld() {
 		t.Fatal(encoded(r))
 	}
+	settleGateway(t, p)
 }
 
 // On a lab of 1 node the exit node's reply is result.node: its site error
 // keeps the hold too (#1246).
 func TestASingleNodeSiteErrorKeepsTheHold(t *testing.T) {
+	fastGatewayRetries(t)
 	p, b := fixture(t)
 	p.Store.SitePut(restoreHoldKind, restoreHoldID, D{"at": "then"})
 	p.loadRestoreHold()
@@ -738,6 +741,7 @@ func TestASingleNodeSiteErrorKeepsTheHold(t *testing.T) {
 		return inner(r, target)
 	}
 	r := p.execution(context.Background()).Admin("reconcile_run", D{"restore_done": true}, nil)
+	settleGateway(t, p)
 	if r["private_sites_held"] != true || !p.restoreHeld() || len(arr(r["release_missed_nodes"])) != 1 || r["private_sites_withdraw_error"] == nil {
 		t.Fatal(encoded(r))
 	}
