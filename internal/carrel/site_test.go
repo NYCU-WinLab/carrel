@@ -327,7 +327,7 @@ func TestMachinesStayOnTheirSite(t *testing.T) {
 func TestASavedSiteThatIsGoneIsRefused(t *testing.T) {
 	p, _, _ := nodeFixture(t)
 	twoSites(p)
-	e := &Execution{P: p, Op: D{"site": "lab3"}}
+	e := &Execution{P: p, S: p.Store, Op: D{"site": "lab3"}}
 	r := failureResult(recoverValue(func() { e.siteFor(nil, D{}) }))
 	if str(obj(r["error"])["code"]) != "conflict" {
 		t.Fatalf("saved site lab3 should be refused, got %v", r)
