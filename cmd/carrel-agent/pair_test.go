@@ -220,27 +220,46 @@ func TestPairRefusesAnExposedKey(t *testing.T) {
 // and closed to writes by others (#1164).
 func TestPairTrustsOnlyItsOwnDirectoryAndKey(t *testing.T) {
 	dir := ownDir(t)
-	if err := trustedDir(dir); err != nil {
+	if _, err := trustedDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustedDir(filepath.Join(dir, "made")); err != nil {
+	if _, err := trustedDir(filepath.Join(dir, "made")); err != nil {
 		t.Fatalf("a missing directory is made: %v", err)
 	}
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustedDir(dir); err == nil {
+	if _, err := trustedDir(dir); err == nil {
 		t.Fatal("a directory others can write was trusted")
+	}
+	// A directory above that others can write, and that is not sticky,
+	// could be renamed away under the configuration directory.
+	if _, err := trustedDir(filepath.Join(dir, "made")); err == nil {
+		t.Fatal("a directory under one others can write was trusted")
+	}
+	if err := os.Chmod(dir, os.ModeSticky|0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedDir(filepath.Join(dir, "made")); err != nil {
+		t.Fatalf("a sticky directory above was refused: %v", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// A link is followed once, and the real directory is checked and used.
+	other := ownDir(t)
 	link := filepath.Join(dir, "linked")
-	if err := os.Symlink(t.TempDir(), link); err != nil {
+	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := trustedDir(link); err == nil {
-		t.Fatal("a link was trusted as the directory")
+	if got, err := trustedDir(link); err != nil || got != mustReal(t, other) {
+		t.Fatalf("a link to a trusted directory: %q %v", got, err)
+	}
+	if err := os.Chmod(other, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedDir(link); err == nil {
+		t.Fatal("a link to a directory others can write was trusted")
 	}
 	key := filepath.Join(dir, "private-site.key")
 	if _, err := pairKey(key); err != nil {
@@ -256,6 +275,15 @@ func TestPairTrustsOnlyItsOwnDirectoryAndKey(t *testing.T) {
 	if _, err := pairKey(key); err == nil {
 		t.Fatal("a key behind a link was used")
 	}
+}
+
+func mustReal(t *testing.T, path string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
 }
 
 // ownDir is a test directory that pair trusts: a umask of 002 leaves a new
