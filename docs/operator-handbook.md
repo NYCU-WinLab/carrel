@@ -502,6 +502,8 @@ approvals, and revocations of private sites (step 7). Site ids and octets handed
 archive are not handed out again: the backup host keeps the marks (step 3). A site paired after the
 archive pairs again. A WARN `site_marks_offsite_failed` means the latest marks have not reached the
 backup host yet; carrel sends them again every hour.
+The `request_approve` result carries `site_marks_offsite` (`status`, `sent_at`, `next_site_id`,
+`next_octet`, `error`): the last copy attempt, so an admin sees a lagging copy without the log.
 
 While the control plane is down, names over HTTPS, public ports, guests' DNS and outbound traffic,
 and the jump host for saved keys (with the machines it last knew) keep working. Jump access with a

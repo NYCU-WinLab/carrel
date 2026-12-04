@@ -261,6 +261,9 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 			"site": D{"id": id, "name": name, "kind": siteKindPrivate, "state": siteActive, "prefix": privatePrefix(octet), "node": carrel}}
 	})
 	e.P.siteMarksChanged()
+	// The copy runs in the background, so this is the result of the last
+	// attempt, not of the one this approval woke.
+	out["site_marks_offsite"] = e.P.siteMarksOffsite()
 	return out
 }
 
@@ -324,6 +327,16 @@ func (p *Platform) siteMarksChanged() {
 	}
 }
 
+// siteMarksOffsite is the result of the latest copy of the marks to the
+// backup host: ok, when it was tried (sent_at, unix seconds), the marks it
+// carried and, on failure, the error. status is "pending" before the first try.
+func (p *Platform) siteMarksOffsite() D {
+	if l := p.siteMarksLast.Load(); l != nil {
+		return *l
+	}
+	return D{"status": "pending"}
+}
+
 // siteMarksHostProblem says why there is no backup host to copy to; tests
 // replace it, as their backend has no SSH configuration.
 var siteMarksHostProblem = (*Platform).backupHostProblem
@@ -375,8 +388,10 @@ func (p *Platform) syncSiteMarks() bool {
 	defer cancel()
 	if _, err := p.Backend.Call(ctx, D{"op": "site_marks", "next_site_id": m.NextSiteID, "next_octet": m.NextOctet}, "carrel-backup"); err != nil {
 		slog.Warn("site_marks_offsite_failed", "error", err.Error(), "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
+		p.siteMarksLast.Store(&D{"status": "failed", "sent_at": time.Now().Unix(), "next_site_id": m.NextSiteID, "next_octet": m.NextOctet, "error": err.Error()})
 		return false
 	}
 	slog.Info("site_marks_offsite", "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
+	p.siteMarksLast.Store(&D{"status": "ok", "sent_at": time.Now().Unix(), "next_site_id": m.NextSiteID, "next_octet": m.NextOctet})
 	return true
 }
