@@ -228,6 +228,13 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 	if err != nil {
 		return D{"ok": false, "error": D{"code": "backend_unavailable", "message": "The certificate could not be signed; retry later"}}, 503
 	}
+	// Read the site again after the hold check (#1246): a redeem that read
+	// the archived active row under the hold, then resumed after an admin
+	// revoked the site and lifted the hold, must not hand out a certificate.
+	if again, ok := privateSiteOf(p.Store.queryPairedSites(), id); !ok || again.State != siteActive || p.privateSitesHeld.Load() ||
+		len(again.Nodes) != 1 || again.Nodes[0].Name != v.Nodes[0].Name {
+		return pairingRefused, 403
+	}
 	return D{"ok": true, "state": "active", "site": v.Name, "site_id": id, "node": pairedNodeName(id, v.Nodes[0].Name),
 		"certificate": cert, "ca": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.cert.Raw})),
 		"expires_at":  expires.UTC().Format(time.RFC3339),

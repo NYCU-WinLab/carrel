@@ -135,26 +135,39 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			return D{"dry_run": true, "result": counts}
 		}
 		var released bool
+		var hold D
 		if boolean(a["restore_done"]) {
-			var hold D
 			if hold, released = e.P.releaseRestoreHold(); released {
 				// The reconcile must see the sites to give them back their
 				// peers; one that fails leaves them held, for a retry.
 				defer func() {
 					if problem := recover(); problem != nil {
-						e.P.reapplyRestoreHold(hold)
+						e.holdAgain(hold)
 						panic(problem)
 					}
 				}()
 			}
 		}
 		r := e.Reconcile()
+		var withdraw any
+		if released && len(arr(r["unreachable_nodes"])) > 0 {
+			// A node that missed the release would keep the sites held while
+			// the others serve them (#1246): hold them all again.
+			withdraw = e.holdAgain(hold)
+			released = false
+		}
 		e.RefreshStorage()
 		out := D{"dry_run": false, "result": r, "cloud_init_collected": e.CollectCloudInit(), "disk_volumes_collected": e.CollectDiskVolumes()}
 		if released {
 			out["private_sites_released"] = true
 		} else if e.P.privateSitesHeld.Load() {
 			out["private_sites_held"] = true
+			if boolean(a["restore_done"]) {
+				out["next_action"] = "Some nodes did not take the release; bring them back, then run reconcile_run with restore_done again"
+			}
+			if withdraw != nil {
+				out["private_sites_withdraw_error"] = describe(withdraw)
+			}
 		}
 		if gone := e.SweepDeletedMachines(); len(gone) > 0 {
 			out["deleted_records_removed"] = gone
@@ -423,4 +436,14 @@ func (e *Execution) suspendTenant(t D) {
 	if err := attempt(func() { e.Reconcile() }); err != nil {
 		slog.Warn("suspend_reconcile_failed", "tenant", t["n"], "error", describe(err))
 	}
+}
+
+// holdAgain puts a lifted restore hold back after a reconcile_run with
+// restore_done that did not reach every node, and reconciles once more with
+// the hold set, so the nodes that took the release drop the sites' peers
+// again (#1246). It returns that reconcile's failure, if any: the hold stays
+// either way, and the next reconcile withdraws the peers.
+func (e *Execution) holdAgain(hold D) any {
+	e.P.reapplyRestoreHold(hold)
+	return attempt(func() { e.Reconcile() })
 }

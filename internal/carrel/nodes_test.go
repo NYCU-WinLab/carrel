@@ -646,3 +646,45 @@ func TestCheckConfigReadsUpgradedKeys(t *testing.T) {
 		t.Fatal("non-object content changed")
 	}
 }
+
+// A release that a node missed holds the private sites again, and a second
+// pass withdraws the peers the other nodes took (#1246).
+func TestARestoreReleaseANodeMissedHoldsAgain(t *testing.T) {
+	p, b, _ := nodeFixture(t)
+	p.Store.SitePut(restoreHoldKind, restoreHoldID, D{"at": "then"})
+	p.loadRestoreHold()
+	passes := 0
+	var mu sync.Mutex
+	inner := b.call
+	down := true
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "reconcile" {
+			mu.Lock()
+			defer mu.Unlock()
+			if target == "node-01" {
+				passes++
+			}
+			if target == "node-02" && down {
+				return nil, Failure{D{"ok": false, "error": D{"code": "backend_unavailable"}}}
+			}
+			return D{}, nil
+		}
+		return inner(r, target)
+	}
+	run := func() D {
+		return p.execution(context.Background()).Admin("reconcile_run", D{"restore_done": true}, nil)
+	}
+	r := run()
+	if r["private_sites_held"] != true || r["private_sites_released"] != nil || !p.privateSitesHeld.Load() || passes != 2 ||
+		p.Store.SiteGet(restoreHoldKind, restoreHoldID)["at"] != "then" {
+		t.Fatalf("passes %d: %s", passes, encoded(r))
+	}
+	settleGateway(t, p)
+	mu.Lock()
+	down = false
+	mu.Unlock()
+	r = run()
+	if r["private_sites_released"] != true || p.privateSitesHeld.Load() {
+		t.Fatal(encoded(r))
+	}
+}
