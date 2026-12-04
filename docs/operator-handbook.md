@@ -190,7 +190,7 @@ updates the catalog's installed-environment metadata, and retains rollback copie
 minimal template is required before activating 0.9.0; it never falls back to a development image.
 Keep previous generations for rollback. Existing template IDs are never overwritten.
 Each node keeps its own `templates.json` and imports the same prepared image at VMIDs from its own
-block of 20 (PLAN 6.1), because a linked clone works only on the node that holds its template.
+block of 20 (PLAN 6.1), because a clone copies the template from the node's own guest storage.
 `build-templates.py` refuses a VMID that exists on another node. The guest storage id is `storage`
 in `/etc/carrel/node.json`, a ZFS pool or an LVM thin pool (`local-lvm`, what the
 Proxmox installer makes on a disk without ZFS). Set it before `configure-reader.py` and template import. `configure-reader.py` creates the read-only

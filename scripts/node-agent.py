@@ -2803,8 +2803,9 @@ def network_file(m):
 
 
 def zfs_usage(machines, pool):
-    # ZFS accounts blocks per dataset: a linked clone's usedbydataset excludes
-    # the template's blocks, and usedbysnapshots counts what only snapshots hold.
+    # ZFS accounts blocks per dataset: a full clone counts every written
+    # block, a linked clone made before #1371 excludes the template's blocks,
+    # and usedbysnapshots counts what only snapshots hold.
     owners = {m["vmid"]: m["tenant_n"] for m in machines}
     totals = {n: {"live": 0, "snapshots": 0} for n in set(owners.values())}
     rows = run("zfs", "list", "-H", "-p", "-d", "1", "-t", "filesystem,volume",
@@ -3041,8 +3042,9 @@ def migrate(req):
         running = "running" in run("qm", "status", vmid)
         storage, _, name = cfg["scsi0"].split(",")[0].partition(":")
         if storage == storage_id() and name.startswith("base-"):
-            # Proxmox refuses to migrate a linked clone on local storage: its
-            # disk goes to the shared storage first, which also unlinks it.
+            # A machine made before #1371 is a linked clone, and Proxmox
+            # refuses to migrate one on local storage: its disk goes to the
+            # shared storage first, which also unlinks it.
             # A retry finds it there already and goes straight to migrating.
             transit = content_storage("images")
             entry = storage_entry(transit)
