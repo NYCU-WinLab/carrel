@@ -629,6 +629,14 @@ underlay such as WireGuard between nodes (option 3), where a forged packet fails
   first use keeps new certificates near the number of tenants that publish something, and carrel
   keeps a rolling 7-day count per registered domain that stops at 30 for `winlab.tw`, leaving the
   rest to the lab's other sites. Past that budget `domain_add` returns `queued` with `ready_at`.
+  The count is per registered domain, not per site. With `domain_is_public_suffix` set, `domain`
+  is on the Public Suffix List, so each `<slug>.<domain>` is its own registered domain and its
+  wildcard counts only against its own tenant; a tenant's 30 certificates do not queue another.
+  Without the flag every name counts against `domain`. Decision (#1370, #1390): serve tenants from
+  a PSL base domain instead of one zone shared with the lab's other sites. The operator handbook,
+  "Serve tenants from a public-suffix base domain", covers a new site only: changing `domain` on a
+  site with tenant domains or an origin pair fails the gateway build until carrel can rename
+  routes and replace certificates together (#1391).
 - **Special domains and ports**: section 6.10.
 - **Hairpin**: tenants reaching a public name from inside are sent to the gateway directly; a
   tenant's public port works from inside too (section 6.3).
