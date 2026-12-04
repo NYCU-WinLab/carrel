@@ -138,12 +138,13 @@ func pairKey(path string) (*ecdsa.PrivateKey, error) {
 // sticky (#1164): another user who could rename a directory on the path
 // could swap it between a check and its use.
 //
-// The mode check does not see POSIX ACLs: an ACL entry that grants write
-// passes it. A path with `..` is refused, because filepath.Abs would clean
-// `link/..` lexically while the kernel follows the link first.
+// The mode check reads mode bits only. On Linux the group bits of a
+// directory with named ACL entries show the ACL mask, so an effective ACL
+// write grant is refused, but a default ACL is not checked. A path with `..`
+// is refused (see noDotDot).
 func trustedDir(dir string) (string, error) {
-	if slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
-		return "", fmt.Errorf("%s must not contain ..; give the full path", dir)
+	if err := noDotDot(dir); err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -168,6 +169,16 @@ func trustedDir(dir string) (string, error) {
 			return real, nil
 		}
 	}
+}
+
+// noDotDot refuses a path with a `..` element. filepath.Clean, and so
+// filepath.Dir and filepath.Abs, remove `link/..` lexically while the kernel
+// follows the link first, so the raw path must be checked before any of them.
+func noDotDot(path string) error {
+	if slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return fmt.Errorf("%s must not contain ..; give the full path", path)
+	}
+	return nil
 }
 
 // checkDir applies the trust rules to 1 directory; euid is the running user.
@@ -269,7 +280,11 @@ func pair(ctx context.Context, p pairing) error {
 	}
 	// Every file, agent.json too, goes in the checked directory, named by
 	// its real path: a link in -config cannot point a write
-	// elsewhere, and a .. is refused.
+	// elsewhere. A .. is refused on the raw path, before filepath.Dir
+	// cleans it away.
+	if err := noDotDot(p.Config); err != nil {
+		return err
+	}
 	dir, err := trustedDir(filepath.Dir(p.Config))
 	if err != nil {
 		return err
