@@ -883,3 +883,47 @@ func TestAReportClearsATombstoneOnlyWhenTheHostDropsIt(t *testing.T) {
 		t.Fatalf("bytes %v, want %v", got, used-GiB)
 	}
 }
+
+// A failed activation leaves the old live version serving, so its bytes stay
+// charged until the host stops listing it (#1351).
+func TestAFailedActivationDoesNotFreeTheLiveVersionsQuota(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',6) WHERE n=1`)
+	deploy := func(memory int) D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1", "memory_mb": memory}, alice)
+	}
+	ready := func(i int) string { return fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i) }
+	var all []string
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy(512))
+		all = append(all, ready(i))
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, strings.Join(all, ",")))
+	}
+	// 1. The host reports v1 live while the record says current v3.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v1","versions":[%s]}]}`, strings.Join(all, ",")))
+	// 2. v4 fits (3 + 2.5 GiB, no credit for live v1); v1 becomes a tombstone.
+	assertOK(t, deploy(512))
+	e := p.execution(context.Background())
+	var f D
+	for _, s := range p.Store.Objects("services") {
+		if s["name"] == "z" {
+			f = s
+		}
+	}
+	if tombs := e.removedVersions(f); len(tombs) != 1 || str(tombs[0]["version"]) != "v1" {
+		t.Fatalf("tombstones %v, want v1", tombs)
+	}
+	// 3. v4 fails to activate; v1 keeps serving and the host still lists it.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v1","versions":[%s,{"version":"v1","state":"kept"},{"version":"v4","state":"failed","error":"boom"}]}]}`, strings.Join(all[1:], ",")))
+	if got := p.execution(context.Background()).serviceBytes(1); got != 3*GiB {
+		t.Fatalf("charged %v, want 3 GiB with v1 still held", got)
+	}
+	// 4. v5 would peak at 3 + 4 GiB with v1 counted: over 6 GiB.
+	if out := deploy(2048); out["ok"] != false || obj(out["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("v5 admitted while v1 is still on the host: %v", out)
+	}
+	// 5. The host stops listing v1: the same deploy fits (2 + 4 GiB).
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v3","versions":[%s]}]}`, strings.Join(all[1:], ",")))
+	assertOK(t, deploy(2048))
+}
