@@ -192,7 +192,7 @@ def test_template_preparation_preserves_requested_package_install(monkeypatch, p
 
 
 @pytest.mark.parametrize("immutable", [True, False])
-def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutable):
+def test_clone_requires_immutable_template(monkeypatch, tmp_path, immutable):
     machine = dict(MACHINE)
     module = load("node-agent.py")
     (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
@@ -220,7 +220,8 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     if immutable:
         assert module.create(machine)["state"] == "running"
         clone = next(c for c in calls if c[:2] == ("qm", "clone"))
-        assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "0"
+        assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "1"
+        assert clone[clone.index("--storage") + 1] == "local-zfs"
         assert clone[clone.index("--pool") + 1] == "carrel-tenants"
         assert calls.index(("ensure_pool",)) < calls.index(clone)
         # qm clone dropped the reconcile's firewall file: it is back before the first start.
@@ -501,9 +502,9 @@ def test_migrate_reports_a_cleanup_failure_after_cutover_as_a_warning(monkeypatc
         module.migrate({"machine": vm, "target": "carrel02"})
 
 
-def test_migrate_sends_a_thin_linked_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
-    # A thin pool clone has no base- prefix (issue #1027): no NFS hop, and
-    # qm migrate copies the full disk with --with-local-disks.
+def test_migrate_sends_a_full_or_thin_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
+    # A full clone (#1371) or a thin pool clone (#1027) has no base- prefix:
+    # no NFS hop, and qm migrate copies the disk with --with-local-disks.
     module = load("node-agent.py")
     vm = dict(MACHINE, vmid=10101, kind="vm")
     nodes = tmp_path / "nodes"
@@ -2995,6 +2996,43 @@ def test_a_retried_create_of_a_half_made_guest_ends_in_the_pool(monkeypatch, tmp
     assert added == [10100]
 
 
+def test_a_database_create_adds_its_data_disk_once(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
+    marker = module.provision_marker(MACHINE)
+    (tmp_path / "create-10100.json").write_text(json.dumps({"marker": marker, "complete": False}))
+    monkeypatch.setattr(module, "cloud_init_files", lambda m: {})
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kw: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    config = {}
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "pve_get", lambda *a: config)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "status: running")
+    real_exists = module.Path.exists
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: True if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
+    )
+    module.create({**MACHINE, "data_disk_gb": 20})
+    sets = [c for c in calls if "--scsi1" in c]
+    assert len(sets) == 1 and sets[0][sets[0].index("--scsi1") + 1].endswith(
+        ":20,iothread=1,discard=on,ssd=1"
+    )
+    config["scsi1"] = "local-zfs:vm-10100-disk-1"
+    calls.clear()
+    module.create({**MACHINE, "data_disk_gb": 20})
+    assert not [c for c in calls if "--scsi1" in c]
+    calls.clear()
+    module.create(dict(MACHINE))
+    assert not [c for c in calls if "--scsi1" in c]
+
+
 def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
     module = load("node-agent.py")
     monkeypatch.setattr(module, "STATE", tmp_path)
@@ -3158,7 +3196,12 @@ def test_site_nft_scopes_every_reply_to_its_flow():
     module = load("node-agent.py")
     rules = module.site_nft(SITE_STAR)
     dev = module.SITE_DEV
-    assert "related" not in rules and "ct state established" not in rules
+    assert "ct state established" not in rules
+    # The only related packets are frag-needed of an allowed flow (#1143).
+    related = [line for line in rules.splitlines() if "related" in line]
+    assert related and all(
+        "icmp code frag-needed ct state related ct original ip saddr" in r for r in related
+    )
     for line in rules.splitlines():
         if "ct direction reply" in line:
             assert "ip saddr 10." in line and "ip daddr 10." in line and "sport" in line
@@ -3191,6 +3234,10 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
         {"dnat": [{"ip": "10.200.3.1", "proto": "tcp", "port": 80}]},
         {"dnat": [{"ip": "10.200.255.10", "proto": "tcp", "port": 443}]},
         {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
+        # Another tenant's lab /24 (#1146).
+        {"dnat": [{"ip": "10.200.4.20", "proto": "tcp", "port": 80}]},
+        {"network_access": "open"},
+        {"network_access": None},
         {"octet": 10},
         {"octet": 100},
         {"tenant_n": 0},
@@ -3416,6 +3463,21 @@ def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
     assert not calls
 
 
+def test_site_access_is_required_live_and_migrated_at_replay():
+    # A live state must name network_access; a state saved before #1146 has
+    # none and meant "tenant", which boot replay migrates.
+    module = load("node-agent.py")
+    legacy = {k: v for k, v in SITE_STAR[0].items() if k != "network_access"}
+    with pytest.raises(ValueError):
+        module.site_nft([legacy])
+    peer = {"site": 5, "public_key": "k", "prefix": "10.5.1.0/24"}
+    restricted = dict(peer, site=6, network_access="restricted")
+    migrated = module.legacy_site_access({"site_peers": [peer, restricted], "ports": []})
+    assert migrated["site_peers"] == [dict(peer, network_access="tenant"), restricted]
+    assert migrated["ports"] == []
+    assert module.legacy_site_access({}) == {}
+
+
 def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypatch, tmp_path):
     module = load("node-agent.py")
     _stub_reconcile(module, monkeypatch, tmp_path)
@@ -3428,3 +3490,48 @@ def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypa
     assert json.loads((tmp_path / "desired-revision.json").read_text()) == {"revision": "old"}
     # The pending marker stays, so a boot replay does not bring the old star back.
     assert (tmp_path / "reconcile.pending").exists()
+
+
+def test_a_bad_entry_interface_fails_before_the_pending_marker(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    marker = tmp_path / "reconcile.pending"
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "PENDING", marker)
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "config.json")
+    (tmp_path / "config.json").write_text("{}")
+    monkeypatch.setattr(module, "topology_read", lambda: ({}, {}))
+    monkeypatch.setattr(module, "site_ipv6", lambda: None)
+    monkeypatch.setattr(module, "public_ingress", lambda: None)
+    monkeypatch.setattr(module, "private_entry", lambda: "10.9.0.1")
+    (tmp_path / "site.json").write_text("{}")
+    monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
+    monkeypatch.setattr(module, "site", lambda: {"underlay_interface": "vmbr0", "uplink_interface": "eno2 "})
+    with pytest.raises(ValueError):
+        module.reconcile({"tenants": []})
+    assert not marker.exists()
+
+
+def test_site_nft_passes_frag_needed_for_allowed_flows_only():
+    # Path MTU discovery across the tunnel (#1143): fragmentation-needed
+    # related to an allowed flow passes both ways; no other related packet.
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    frag = "icmp type destination-unreachable icmp code frag-needed ct state related"
+    dev = module.SITE_DEV
+    for own, src, dst in [
+        ("10.11.3.0/24", "10.11.3.0/24", "10.200.3.20"),
+        ("10.12.4.0/24", "10.12.4.0/24", module.SITE_JUMP),
+        ("10.11.3.0/24", "10.200.3.0/24", "10.11.3.0/24"),
+    ]:
+        lab_end = dst if src == own else src
+        # The outer addresses bind the error to this site: another site
+        # cannot forge one that names this site's flow.
+        ct = f"ct original ip saddr {src} ct original ip daddr {dst} accept"
+        assert f'iifname "{dev}" ip saddr {own} ip daddr {lab_end} {frag} {ct}' in rules
+        assert f'oifname "{dev}" ip saddr {lab_end} ip daddr {own} {frag} {ct}' in rules
+    # The restricted site has no flow with its owner's lab.
+    assert "ct original ip saddr 10.12.4.0/24 ct original ip daddr 10.200.4.0/24" not in rules
+    for line in rules.splitlines():
+        if "related" in line:
+            assert frag in line and "ct original ip saddr" in line, line
+            assert line.strip().startswith((f'iifname "{dev}" ip saddr ', f'oifname "{dev}" ip saddr ')), line

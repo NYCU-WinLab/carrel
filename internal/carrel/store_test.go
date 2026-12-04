@@ -1,6 +1,10 @@
 package carrel
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+)
 
 func TestOperationQueriesReadOnlyWhatTheyNeed(t *testing.T) {
 	p, _ := fixture(t)
@@ -44,5 +48,28 @@ func TestOperationQueriesReadOnlyWhatTheyNeed(t *testing.T) {
 	// a failed cleanup that still holds resources stay.
 	if s.Get("operations", "stale") != nil || s.Get("operations", "stuck") == nil || s.Get("operations", "done") == nil || s.Get("operations", "unreleased") == nil {
 		t.Fatal("pruned the wrong operations")
+	}
+}
+
+// A read bound to a context gives up when it ends, even while another
+// holder has the store's only connection (#1338).
+func TestRowsContextEndsWhileTheConnectionIsBusy(t *testing.T) {
+	p, _ := fixture(t)
+	conn, err := p.Store.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	done := make(chan any, 1)
+	go func() { done <- attempt(func() { p.Store.ObjectsContext(ctx, "requests", 1) }) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the read answered without the connection")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the read outlived its context")
 	}
 }

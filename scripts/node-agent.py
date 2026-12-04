@@ -273,7 +273,7 @@ def owner_site_prefixes(state, n):
     lab = f"10.200.{n}.0/24"
     out = []
     for p in state.get("site_peers") or []:
-        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access", "tenant") != "tenant":
+        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access") != "tenant":
             continue
         try:
             net = ipaddress.IPv4Network(p.get("prefix"))
@@ -755,6 +755,11 @@ def entry_interfaces(s):
     return [s["underlay_interface"]] + ([] if uplink is None else [uplink])
 
 
+def check_interfaces(ifaces):
+    if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", i) for i in ifaces):
+        raise ValueError("invalid entry interface")
+
+
 def mirror_url(distro):
     mirrors = site().get("apt_mirrors", {}) if SITE.exists() else {}
     url = mirrors.get(distro) if distro in ("debian", "ubuntu") else None
@@ -1012,8 +1017,7 @@ def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
     ifaces = [entry_iface] if isinstance(entry_iface, str) else list(entry_iface or [])
-    if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", i) for i in ifaces):
-        raise ValueError("invalid entry interface")
+    check_interfaces(ifaces)
     ifaces = sorted(set(ifaces))
     match = f'"{ifaces[0]}"' if len(ifaces) == 1 else "{ " + ", ".join(f'"{i}"' for i in ifaces) + " }"
     arriving = [f"iifname {match} {r}" for r in rules] if ifaces else rules
@@ -1169,7 +1173,9 @@ def site_nft(sites):
     (ct direction reply, same addresses and port). There is no blanket
     established or related accept: a forged ICMP error or a reply to a flow
     that never crossed SITE_DEV matches nothing, and when a grant goes away
-    its rules go with it, cutting the flows it allowed. Allowed: from the
+    its rules go with it, cutting the flows it allowed. The one related
+    packet let through is ICMP fragmentation-needed for an allowed flow
+    (#1143), so path MTU discovery works across the tunnel. Allowed: from the
     site, its owner's lab (both ways, network_access "tenant"), the jump
     host's SSH and its DNAT targets; into the site, SSH from the jump host.
 
@@ -1199,18 +1205,30 @@ def site_nft(sites):
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} tcp sport 22 ip daddr {own} ct direction reply accept')
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} tcp dport 22 accept')
         ingress.append(f'iifname "{dev}" ip saddr {own} tcp sport 22 ip daddr {SITE_JUMP} ct direction reply accept')
-        if site.get("network_access", "tenant") == "tenant":
+        # Required (#1146): the control plane always sends it, and a missing
+        # one is never read as "tenant". A state saved before it existed is
+        # migrated at boot replay (legacy_site_access).
+        access = site.get("network_access")
+        if access not in ("tenant", "restricted"):
+            raise ValueError("a private site needs network_access tenant or restricted")
+        # Each allowed flow by its first direction's addresses, for the
+        # path MTU errors below.
+        flows = [(own, SITE_JUMP), (SITE_JUMP, own)]
+        if access == "tenant":
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab} accept')
             egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
+            flows += [(own, lab), (lab, own)]
         for t in site.get("dnat", []):
             ip = ipaddress.IPv4Address(t["ip"])
-            # A tenant's lab /24 only: serials 1 to 254, never infra (0) or fetch (255).
-            if ip not in lab_range or not 1 <= ip.packed[2] <= 254 or ip.packed[3] in (0, 1, 255):
-                raise ValueError("a site's DNAT target is a tenant lab address only")
+            # The owner's own lab /24 only (#1146), never another tenant's,
+            # infra (0) or fetch (255), its network, gateway or broadcast.
+            if ip not in lab_range or ip.packed[2] != n or ip.packed[3] in (0, 1, 255):
+                raise ValueError("a site's DNAT target is an address in its owner's lab /24 only")
             if t["proto"] not in ("tcp", "udp"):
                 raise ValueError("invalid DNAT protocol")
             port = integer(t["port"], 1, 65535)
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {ip} {t["proto"]} dport {port} accept')
+            flows.append((own, ip))
             egress.append(f'oifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {own} ct direction reply accept')
         for t in site.get("entries", []):
             # A lab port or name an admin approved for a machine of the site
@@ -1227,6 +1245,20 @@ def site_nft(sites):
             port = integer(t["port"], 1, 65535)
             egress.append(f'oifname "{dev}" ip saddr {source} ip daddr {ip} {t["proto"]} dport {port} accept')
             ingress.append(f'iifname "{dev}" ip saddr {ip} {t["proto"]} sport {port} ip daddr {source} ct direction reply accept')
+            flows.append((source, ip))
+        # Fragmentation needed for a packet of an allowed flow, either way
+        # (#1143, RFC 1191): related to that flow by conntrack, whose first
+        # direction must be one this site was allowed. No blanket related
+        # accept: any other ICMP error still drops.
+        # The outer addresses are bound too: every site shares SITE_DEV, so
+        # an error into the lab must come from this site's /24 and go to the
+        # flow's lab end, and one into the site the other way round. Else a
+        # site could forge an error naming another site's flow.
+        frag = "icmp type destination-unreachable icmp code frag-needed ct state related"
+        for src, dst in dict.fromkeys(flows):
+            lab_end = dst if src == own else src
+            ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab_end} {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
+            egress.append(f'oifname "{dev}" ip saddr {lab_end} ip daddr {own} {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
     return f"""add table inet carrel_site
 flush table inet carrel_site
 table inet carrel_site {{
@@ -1296,10 +1328,10 @@ def sites(state):
 def site_apply(state):
     try:
         peers = site_peers(state)
-        access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
+        access = {integer(p["site"], 1, 99): p.get("network_access") for p in state.get("site_peers", [])}
         entries = site_entries(state, peers)
         star = [
-            {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
+            {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o), "entries": entries.get(prefix, [])}
             for o, _, prefix in peers
         ]
         rules = site_nft(star)
@@ -2116,6 +2148,16 @@ WantedBy=multi-user.target
 PENDING = STATE / "reconcile.pending"
 
 
+def legacy_site_access(state):
+    """A saved state from before #1146 sends no network_access on its site
+    peers; that release read the missing key as "tenant". Only boot replay
+    migrates it: a live reconcile must name it."""
+    peers = state.get("site_peers")
+    if not isinstance(peers, list):
+        return state
+    return dict(state, site_peers=[dict(p, network_access="tenant") if isinstance(p, dict) and "network_access" not in p else p for p in peers])
+
+
 def replay():
     """At boot, bring back what lives only in /run: private DHCP namespaces and
     VPN interfaces, from the state the last reconcile stored.
@@ -2133,7 +2175,7 @@ def replay():
         return {"replayed": False, "skipped": "pending reconcile"}
     with (STATE / "node.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = json.loads(saved.read_text())
+        state = legacy_site_access(json.loads(saved.read_text()))
         # Every node runs private_dhcp: it also turns IPv6 off on the private
         # bridges and cleans stale namespaces. Only the first exit node serves;
         # vpn() and ipv6() check public_ingress() themselves.
@@ -2170,6 +2212,11 @@ def reconcile(state, first=True, revision=None):
     # by the node adapter's infrastructure lock.
     vnets, subnets_by_vnet = topology_read()
     v6 = site_ipv6()
+    # Site file values this reconcile reads are checked before the marker: a
+    # bad value must not leave reconcile.pending, which makes the boot replay
+    # skip restoring DHCP (#1343).
+    if SITE.exists() and not public_ingress() and private_entry():
+        check_interfaces(entry_interfaces(site()))
     # From here on, node files change. Until desired.json is saved, a boot
     # replay would bring back older state, so it stays out (see replay).
     write(PENDING, "")
@@ -2756,8 +2803,9 @@ def network_file(m):
 
 
 def zfs_usage(machines, pool):
-    # ZFS accounts blocks per dataset: a linked clone's usedbydataset excludes
-    # the template's blocks, and usedbysnapshots counts what only snapshots hold.
+    # ZFS accounts blocks per dataset: a full clone counts every written
+    # block, a linked clone made before #1371 excludes the template's blocks,
+    # and usedbysnapshots counts what only snapshots hold.
     owners = {m["vmid"]: m["tenant_n"] for m in machines}
     totals = {n: {"live": 0, "snapshots": 0} for n in set(owners.values())}
     rows = run("zfs", "list", "-H", "-p", "-d", "1", "-t", "filesystem,volume",
@@ -2994,8 +3042,9 @@ def migrate(req):
         running = "running" in run("qm", "status", vmid)
         storage, _, name = cfg["scsi0"].split(",")[0].partition(":")
         if storage == storage_id() and name.startswith("base-"):
-            # Proxmox refuses to migrate a linked clone on local storage: its
-            # disk goes to the shared storage first, which also unlinks it.
+            # A machine made before #1371 is a linked clone, and Proxmox
+            # refuses to migrate one on local storage: its disk goes to the
+            # shared storage first, which also unlinks it.
             # A retry finds it there already and goes straight to migrating.
             transit = content_storage("images")
             entry = storage_entry(transit)
@@ -3682,8 +3731,11 @@ def create(m):
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
-            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
-                "--pool", TENANT_POOL, timeout=600)
+            # A full clone, not a linked one: Proxmox refuses to migrate a linked
+            # clone on local storage (measured on staging, #1371), and a full
+            # clone on ZFS holds only the written blocks.
+            run("qm", "clone", template["vmid"], vmid, "--full", "1", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, "--storage", storage_id(), timeout=1800)
         if m.get("branch_of"):
             # Only the boot disk and the cloud-init drive come along; a retry
             # after the copy prunes too.
@@ -3720,6 +3772,9 @@ def create(m):
             "order=20,up=3",
         )
         run("qm", "resize", vmid, "scsi0", f"{m['disk_gb']}G")
+        if m.get("data_disk_gb") and "scsi1" not in pve_get(f"/nodes/{NODE}/qemu/{vmid}/config"):
+            # A database's data disk (#1374): a second disk on the same storage.
+            run("qm", "set", vmid, "--scsi1", f"{storage_id()}:{integer(m['data_disk_gb'], 5, 1000)},iothread=1,discard=on,ssd=1")
         for nic in m["nics"]:
             run("qm", "set", vmid, f"--net{integer(nic['index'], 1, 7)}", nic_value(m, nic))
         first_firewall(m)

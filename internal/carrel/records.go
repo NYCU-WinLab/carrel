@@ -40,9 +40,12 @@ type storageUsage struct {
 // guestReport is what the guest reporter last sent. A missing report reads
 // as the zero value: no boot, no time, nothing checked.
 type guestReport struct {
-	ApplicationStatus    string   `json:"application_status"`
-	BootID               string   `json:"boot_id"`
-	Checks               []D      `json:"checks"`
+	ApplicationStatus string `json:"application_status"`
+	BootID            string `json:"boot_id"`
+	Checks            []D    `json:"checks"`
+	// DatabaseCertificates says the reporter asks for database
+	// certificates (#1258): one copied before #1257 never does.
+	DatabaseCertificates bool     `json:"database_certificates,omitempty"`
 	FailedStep           *int     `json:"failed_step"`
 	InitializationStatus string   `json:"initialization_status"`
 	Interfaces           []D      `json:"interfaces"`
@@ -76,6 +79,21 @@ func recentIssuance(s *Store) []certificateRecord {
 		}
 	}
 	return out
+}
+
+// certificateBudgetFull reports whether cap certificates were issued in the
+// last 7 days. When it is full, readyAt is when the oldest of them leaves the
+// window and one more can be issued.
+func certificateBudgetFull(s *Store, cap int) (readyAt float64, full bool) {
+	issued := recentIssuance(s)
+	if len(issued) < cap {
+		return 0, false
+	}
+	earliest := now()
+	for _, c := range issued {
+		earliest = min(earliest, float64(c.IssuedAt))
+	}
+	return earliest + 7*86400, true
 }
 
 // portGrant forwards a public port on the exit node to a machine, or to a

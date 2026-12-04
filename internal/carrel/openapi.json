@@ -444,6 +444,20 @@
         }
       }
     },
+    "/apps/v1/guest/access": {
+      "post": {
+        "x-carrel-audience": "agent",
+        "summary": "Login-time answer for a guest's sshd helper: the machine's principals and the tenant's key lines",
+        "responses": {
+          "200": {
+            "description": "principals and keys"
+          },
+          "403": {
+            "description": "Wrong token or source, a deleting machine or an inactive tenant"
+          }
+        }
+      }
+    },
     "/apps/v1/carrel-deployd": {
       "get": {
         "x-carrel-audience": "public",

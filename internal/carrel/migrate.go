@@ -70,7 +70,7 @@ func (e *Execution) PlanMigration(a D) D {
 	}
 	var target nodeRef
 	if a["node"] == nil {
-		target, _ = e.Place(e.P.siteOfNode(from.Name), num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), from.Name)
+		target, _ = e.Place(e.P.siteOfNode(from.Name), num(m["cpu"]), num(m["memory_mb"]), diskGB(m), from.Name)
 	} else {
 		var ok bool
 		if target, ok = e.nodeNamed(str(a["node"])); !ok {

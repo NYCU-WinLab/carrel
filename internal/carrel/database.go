@@ -3,6 +3,7 @@ package carrel
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net"
 	"regexp"
 	"slices"
@@ -41,7 +42,8 @@ const maxDatabaseClientGrants = 40
 const databaseCredentials = "/home/user/database.env"
 
 // databaseSetup is the first-boot step. $1 is the database name, already
-// checked against databaseName; it is also the role's name. Postgres listens
+// checked against databaseName; it is also the role's name. $2, on a
+// branch, is its parent's VMID (#1260). Postgres listens
 // on localhost and the primary address; carrel's firewall decides who
 // reaches 5432.
 const databaseSetup = `set -eu
@@ -68,6 +70,9 @@ case ",$was," in
 esac
 if [ -n "$seen" ] && [ "$seen" != "$vmid" ]; then other=1; fi
 if [ -n "$cred" ] && [ "$cred" != "$ip" ]; then other=1; fi
+# carrel says so itself: a parent made before carrel-vmid, whose member
+# edited both carrel.conf and the credentials, still reads as a branch.
+if [ -n "${2:-}" ]; then other=1; fi
 if [ -n "$other" ]; then
   touch /etc/postgresql/carrel-branch
 fi
@@ -122,6 +127,36 @@ for key in known if isinstance(known, list) else []:
 ' || true
   rm -rf /home/user/.postgresql/carrel
 fi
+if [ -n "${3:-}" ] && ! mountpoint -q /var/lib/postgresql; then
+  # The data disk: the one whole disk with no partitions and no filesystem
+  # (the cloud-init drive is a rom). It is labelled and mounted at
+  # /var/lib/postgresql before Postgres starts; the cluster the package made
+  # on the boot disk moves onto it.
+  dev=$(blkid -L carrel-pgdata 2>/dev/null || true)
+  if [ -z "$dev" ]; then
+    for d in $(lsblk -dnpo NAME,TYPE | awk '$2 == "disk" {print $1}'); do
+      if [ -z "$(lsblk -nro NAME "$d" | sed 1d)" ] && [ -z "$(blkid -o value -s TYPE "$d" 2>/dev/null || true)" ]; then
+        dev="$d"
+        break
+      fi
+    done
+    [ -n "$dev" ]
+    mkfs.ext4 -q -L carrel-pgdata "$dev"
+  fi
+  systemctl stop postgresql
+  tmp=$(mktemp -d)
+  mount "$dev" "$tmp"
+  if [ ! -e "$tmp/.carrel-pgdata" ]; then
+    cp -a /var/lib/postgresql/. "$tmp/"
+    touch "$tmp/.carrel-pgdata"
+  fi
+  umount "$tmp"
+  rmdir "$tmp"
+  grep -q '^LABEL=carrel-pgdata ' /etc/fstab || echo 'LABEL=carrel-pgdata /var/lib/postgresql ext4 defaults,nofail 0 2' >> /etc/fstab
+  mount /var/lib/postgresql
+  chown postgres:postgres /var/lib/postgresql
+  chmod 755 /var/lib/postgresql
+fi
 systemctl restart postgresql
 pw=$(openssl rand -hex 24)
 if [ -z "$(runuser -u postgres -- psql -tAc "select 1 from pg_roles where rolname = '$name'")" ]; then
@@ -138,6 +173,16 @@ chown user:user ` + databaseCredentials + `
 rm -f /etc/postgresql/carrel-branch
 `
 
+// The data disk of a new database, in GiB (database.data_disk_gb).
+const (
+	minDataDiskGB = 5
+	maxDataDiskGB = 1000
+)
+
+// diskGB is every virtual disk of a machine that counts in quota and
+// placement: the boot disk and a database's data disk.
+func diskGB(m D) float64 { return num(m["disk_gb"]) + num(m["data_disk_gb"]) }
+
 // maxBranchDisk is the largest parent disk a branch copies, in GiB.
 const maxBranchDisk = 100
 
@@ -152,6 +197,9 @@ func (e *Execution) databaseBranch(t, a D) D {
 	}
 	parent := e.Machine(t, db["branch_of"])
 	pdb := obj(parent["database"])
+	if pdb["data_disk"] == true {
+		fail("invalid", "A database with a data disk cannot be branched yet", D{"recovery": "revise_request", "machine": parent["name"]})
+	}
 	if pdb["certificates"] != true || parent["kind"] != "vm" {
 		fail("invalid", "database.branch_of must name a database machine made with machine_create database", D{"recovery": "revise_request", "machine": parent["name"]})
 	}
@@ -216,11 +264,30 @@ func withDatabase(m, a D, parent D) D {
 	m["packages"] = append(arr(m["packages"]), "postgresql")
 	// First of the member's commands: they find the database set up, and on
 	// a branch they never reach the parent with its credentials.
-	m["runcmd"] = append([]any{[]any{"sh", "-c", databaseSetup, "carrel-database", name}}, arr(m["runcmd"])...)
+	setup := []any{"sh", "-c", databaseSetup, "carrel-database", name}
+	if parent != nil {
+		setup = append(setup, strconv.Itoa(integer(parent["vmid"])))
+	}
+	record := D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials, "certificates": true}
+	if parent == nil {
+		// A new database keeps its data directory on a disk of its own, so a
+		// branch can later copy only that disk. A branch keeps its parent's layout.
+		size := 20
+		if db["data_disk_gb"] != nil {
+			size = integer(db["data_disk_gb"])
+		}
+		if size < minDataDiskGB || size > maxDataDiskGB {
+			fail("invalid", fmt.Sprintf("database.data_disk_gb must be from %d to %d", minDataDiskGB, maxDataDiskGB), D{"recovery": "revise_request"})
+		}
+		m["data_disk_gb"] = size
+		record["data_disk"] = true
+		setup = append(setup, "", "data")
+	}
+	m["runcmd"] = append([]any{setup}, arr(m["runcmd"])...)
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
 	// certificates: first boot includes the certificate rules (#644); an
 	// older database does not, so database_access refuses it.
-	m["database"] = D{"engine": "postgresql", "name": name, "user": name, "port": 5432, "credentials": databaseCredentials, "certificates": true}
+	m["database"] = record
 	if parent != nil {
 		obj(m["database"])["branch_of"] = parent["name"]
 	}
@@ -329,6 +396,12 @@ func (e *Execution) DatabaseAccess(a, w, t D) D {
 		c, role := pair(v)
 		if str(c["allocation_id"]) == "" {
 			fail("invalid", "This machine predates database certificates", D{"recovery": "revise_request", "machine": c["name"]})
+		}
+		// Its reporter was copied when it was made: one from before #1257
+		// never asks for a certificate, so the grant would never work. A
+		// machine that has not reported yet runs the current one.
+		if r := e.S.guestReport(c["vmid"]); r.ReportedAt != nil && !r.DatabaseCertificates {
+			fail("invalid", "This machine's guest reporter predates database certificates and would never fetch one; recreate the machine, or connect with the password in "+databaseCredentials, D{"recovery": "revise_request", "machine": c["name"]})
 		}
 		if slices.ContainsFunc(grants, func(g databaseGrant) bool {
 			return g.VMID == integer(c["vmid"]) && g.AllocationID == str(c["allocation_id"]) && g.Role == role

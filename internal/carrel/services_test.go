@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -671,4 +672,258 @@ func TestResealServiceValuesMovesStoredValuesToTheCurrentKey(t *testing.T) {
 	if integer(obj(again["counts"])["current"]) != 2 {
 		t.Fatalf("counts after reseal %v", again)
 	}
+}
+
+// A deploy counts the version it prunes as freed: the host deletes it
+// before it builds (#249), so a tenant at its limit can still redeploy.
+func TestPrunedBytesStayChargedToOtherServicesUntilTheHostDropsThem(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',7) WHERE n=1`)
+	deploy := func(name string) D {
+		return a.Call(context.Background(), "service_deploy", D{"name": name, "image": "x/y:1"}, alice)
+	}
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy("z"))
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, versions))
+	}
+	// z's redeploy prunes v1 and is credited for it: 3 - 1 + 2.5 GiB.
+	assertOK(t, deploy("z"))
+	// a builds before the host prunes z/v1, so v1 still counts for a.
+	if out := deploy("a"); out["ok"] != false || obj(out["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("a deployed into space z has not freed yet: %v", out)
+	}
+	// The host pruned v1 and reports z without it.
+	report(t, a, `{"services":[{"id":"t1-z","current":"v3","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824}]}]}`)
+	assertOK(t, deploy("a"))
+}
+
+func TestAKeptVersionStaysCharged(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',20) WHERE n=1`)
+	deploy := func() D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice)
+	}
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy())
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, versions))
+	}
+	assertOK(t, deploy())
+	e := p.execution(context.Background())
+	before := e.serviceBytes(1)
+	// The host still holds v1 (kept, live or a busy lock): it stays charged.
+	report(t, a, `{"services":[{"id":"t1-z","current":"v1","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824},{"version":"v1","state":"kept"}]}]}`)
+	if got := e.serviceBytes(1); got != before {
+		t.Fatalf("charged %v, want %v while v1 is on the host", got, before)
+	}
+	report(t, a, `{"services":[{"id":"t1-z","current":"v3","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824}]}]}`)
+	if got := e.serviceBytes(1); got != before-GiB {
+		t.Fatalf("charged %v, want %v once v1 is gone", got, before-GiB)
+	}
+}
+
+func TestARedeployDoesNotCountTheLiveVersionAsFreed(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',5) WHERE n=1`)
+	deploy := func() D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "a", "image": "x/y:1"}, alice)
+	}
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy())
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		// The host still serves v1: it reads a stale current.
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-a","current":"v1","versions":[%s]}]}`, versions))
+	}
+	// v1 is live on the host, so the next deploy frees nothing.
+	if out := deploy(); out["ok"] != false || obj(out["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("deploy over the limit: %v", out)
+	}
+}
+
+func TestARedeployCountsTheVersionItPrunes(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',5) WHERE n=1`)
+	deploy := func() D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "a", "image": "x/y:1"}, alice)
+	}
+	held := `{"services":[{"id":"t1-a","current":"%s","versions":[%s]}]}`
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy())
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(held, fmt.Sprintf("v%d", i), versions))
+	}
+	// 3 GiB kept, plus a 2.5 GiB build, is over 5 GiB; v1 is pruned.
+	assertOK(t, deploy())
+	// The host prunes v1 before it builds and reports it gone.
+	report(t, a, `{"services":[{"id":"t1-a","current":"v3","versions":[{"version":"v2","state":"ready","bytes":1073741824},{"version":"v3","state":"ready","bytes":1073741824}]}]}`)
+	e := p.execution(context.Background())
+	if used := e.serviceBytes(1); used > 5*GiB {
+		t.Fatalf("kept %v bytes, over the limit", used)
+	}
+}
+
+// A pruned version stays as a removed tombstone: charged, but hidden from
+// the API and never named to the host.
+func TestAPrunedVersionIsAChargedTombstone(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',20) WHERE n=1`)
+	versions := ""
+	for i := 1; i <= 4; i++ {
+		assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, versions))
+	}
+	assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+	e := p.execution(context.Background())
+	var f D
+	for _, s := range p.Store.Objects("services") {
+		if s["name"] == "z" {
+			f = s
+		}
+	}
+	tombs := e.removedVersions(f)
+	if len(tombs) == 0 {
+		t.Fatal("no tombstone after a prune")
+	}
+	for _, v := range e.ServiceVersions(f) {
+		if v["state"] == "removed" {
+			t.Fatalf("ServiceVersions lists a tombstone: %v", v)
+		}
+	}
+	if got := e.serviceBytes(1); got < num(tombs[0]["bytes"]) || num(tombs[0]["bytes"]) != GiB {
+		t.Fatalf("tombstone not charged: %v", got)
+	}
+	for _, s := range arr(p.desiredServices(ServiceHostConfig{Name: str(f["host"])})["services"]) {
+		for _, v := range arr(obj(s)["versions"]) {
+			if str(obj(v)["version"]) == str(tombs[0]["version"]) {
+				t.Fatalf("host told to keep the tombstone: %v", v)
+			}
+		}
+	}
+}
+
+// A tombstone is deleted once a report from its host covers the service and
+// no longer lists the version; anything else leaves it charged.
+func TestAReportClearsATombstoneOnlyWhenTheHostDropsIt(t *testing.T) {
+	p, a := serviceFixture(t)
+	p.Config.ServiceHosts = append(p.Config.ServiceHosts, ServiceHostConfig{Name: "fn02", Router: "10.200.0.20:8091", TokenSHA256: digest("cfh_other")})
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',20) WHERE n=1`)
+	var all []string
+	for i := 1; i <= 4; i++ {
+		assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+		all = append(all, fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i))
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, strings.Join(all, ",")))
+	}
+	assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+	e := p.execution(context.Background())
+	var f D
+	for _, s := range p.Store.Objects("services") {
+		if s["name"] == "z" {
+			f = s
+		}
+	}
+	tombs := e.removedVersions(f)
+	if len(tombs) == 0 {
+		t.Fatal("no tombstone after a prune")
+	}
+	gone := str(tombs[0]["version"])
+	var others []string
+	for _, v := range all {
+		if !strings.Contains(v, `"`+gone+`"`) {
+			others = append(others, v)
+		}
+	}
+	count := func() int { return len(p.execution(context.Background()).removedVersions(f)) }
+	before, used := count(), p.execution(context.Background()).serviceBytes(1)
+
+	// Still listed: kept and charged.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","versions":[%s]}]}`, strings.Join(all, ",")))
+	// A report that omits the service changes nothing.
+	report(t, a, `{"services":[]}`)
+	// Another host's report changes nothing.
+	if code, _ := hostCall(t, a, "POST", "/services/v1/agent/report", "cfh_other", fmt.Sprintf(`{"services":[{"id":"t1-z","versions":[%s]}]}`, strings.Join(others, ","))); code != 200 {
+		t.Fatal(code)
+	}
+	if count() != before || p.execution(context.Background()).serviceBytes(1) != used {
+		t.Fatalf("tombstone changed early: %d, %v", count(), p.execution(context.Background()).serviceBytes(1))
+	}
+
+	// Dropped by its own host: deleted and its bytes freed.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","versions":[%s]}]}`, strings.Join(others, ",")))
+	if p.Store.Get("service_versions", serviceVersionID(str(f["id"]), gone)) != nil {
+		t.Fatal("tombstone survived a report that dropped it")
+	}
+	if got := p.execution(context.Background()).serviceBytes(1); got != used-GiB {
+		t.Fatalf("bytes %v, want %v", got, used-GiB)
+	}
+}
+
+// A failed activation leaves the old live version serving, so its bytes stay
+// charged until the host stops listing it (#1351).
+func TestAFailedActivationDoesNotFreeTheLiveVersionsQuota(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',6) WHERE n=1`)
+	deploy := func(memory int) D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1", "memory_mb": memory}, alice)
+	}
+	ready := func(i int) string { return fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i) }
+	var all []string
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy(512))
+		all = append(all, ready(i))
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, strings.Join(all, ",")))
+	}
+	// 1. The host reports v1 live while the record says current v3.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v1","versions":[%s]}]}`, strings.Join(all, ",")))
+	// 2. v4 fits (3 + 2.5 GiB, no credit for live v1); v1 becomes a tombstone.
+	assertOK(t, deploy(512))
+	e := p.execution(context.Background())
+	var f D
+	for _, s := range p.Store.Objects("services") {
+		if s["name"] == "z" {
+			f = s
+		}
+	}
+	if tombs := e.removedVersions(f); len(tombs) != 1 || str(tombs[0]["version"]) != "v1" {
+		t.Fatalf("tombstones %v, want v1", tombs)
+	}
+	// 3. v4 fails to activate; v1 keeps serving and the host still lists it.
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v1","versions":[%s,{"version":"v1","state":"kept"},{"version":"v4","state":"failed","error":"boom"}]}]}`, strings.Join(all[1:], ",")))
+	if got := p.execution(context.Background()).serviceBytes(1); got != 3*GiB {
+		t.Fatalf("charged %v, want 3 GiB with v1 still held", got)
+	}
+	// 4. v5 would peak at 3 + 4 GiB with v1 counted: over 6 GiB.
+	if out := deploy(2048); out["ok"] != false || obj(out["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("v5 admitted while v1 is still on the host: %v", out)
+	}
+	// 5. The host stops listing v1: the same deploy fits (2 + 4 GiB).
+	report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v3","versions":[%s]}]}`, strings.Join(all[1:], ",")))
+	assertOK(t, deploy(2048))
 }

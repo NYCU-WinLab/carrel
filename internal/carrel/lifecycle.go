@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -462,7 +463,8 @@ func (e *Execution) GuestReport(body D, source string) D {
 			ifs = append(ifs, pick(i, "mac", "ip", "mtu"))
 		}
 	}
-	e.S.Put("guest_reports", m["vmid"], integer(m["tenant_n"]), D{"vmid": m["vmid"], "initialization_status": init, "application_status": app, "checks": safe, "interfaces": ifs, "failed_step": body["failed_step"], "boot_id": body["boot_id"], "reported_at": now(), "principals": guestPrincipals(body["principals"])})
+	e.S.Put("guest_reports", m["vmid"], integer(m["tenant_n"]), D{"vmid": m["vmid"], "initialization_status": init, "application_status": app, "checks": safe, "interfaces": ifs, "failed_step": body["failed_step"], "boot_id": body["boot_id"], "reported_at": now(), "principals": guestPrincipals(body["principals"]),
+		"database_certificates": reporterFeature(body, "database_certificates") || body["database_csrs"] != nil})
 	e.P.notifyReport(integer(m["vmid"]))
 	answer := D{}
 	// The VM's principals file (machine_access): the reporter writes it.
@@ -473,6 +475,13 @@ func (e *Execution) GuestReport(body D, source string) D {
 		answer[k] = v
 	}
 	return answer
+}
+
+// reporterFeature is whether the guest reporter lists feature among the
+// features it says it has.
+func reporterFeature(body D, feature string) bool {
+	list, _ := body["features"].([]any)
+	return len(list) <= 20 && slices.Contains(list, any(feature))
 }
 
 // keepCloudInit stores the files a node reported for a VM, unchanged.

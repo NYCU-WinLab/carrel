@@ -339,7 +339,13 @@ func pluginCharge(k PluginObjectKind, m D) D {
 	out := D{}
 	for _, c := range k.Charges {
 		v := c.Amount
-		if c.Per != "" {
+		switch c.Per {
+		case "":
+		case "disk_gb":
+			// A disk object (a backup, a snapshot) covers every disk of the
+			// machine, a database's data disk too.
+			v *= diskGB(m)
+		default:
 			v *= num(m[c.Per])
 		}
 		out[c.Dimension] = math.Round((num(out[c.Dimension])+v)*100) / 100
@@ -410,7 +416,7 @@ func (e *Execution) planPluginObject(pl PluginInfo, op PluginOperation, a, t, m 
 			}
 		}
 		if k.Disk {
-			e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, num(m["disk_gb"]), nil, true)
+			e.Admission(e.P.siteOf(m), e.P.nodeOf(m), 0, 0, diskGB(m), nil, true)
 		}
 		return id, nil, charge
 	case "delete":
@@ -472,7 +478,7 @@ func (e *Execution) reservePluginObject(pl PluginInfo, op PluginOperation, a, t,
 			rec.Charge[d] = num(v)
 		}
 		if k.Disk {
-			rec.DiskGB, rec.Configuration = integer(m["disk_gb"]), diskConfiguration(m)
+			rec.DiskGB, rec.Configuration = int(diskGB(m)), diskConfiguration(m)
 		}
 		e.Put(pluginObjectRows, id, n, rec)
 	case op.ObjectEffect == "delete":

@@ -1400,3 +1400,46 @@ func TestBackupVolumeAcceptsUpperCaseStorageID(t *testing.T) {
 		}
 	}
 }
+
+// A database machine's data disk is part of its backup: a freeze charges
+// both disks to frozen_gb, and a thaw places and charges both (#1402).
+func TestFreezeAndThawCountTheDataDisk(t *testing.T) {
+	p, b, _ := freezeSite(t)
+	m := p.Store.Get("machines", "10100")
+	m["data_disk_gb"], m["database"] = 30, D{"engine": "postgresql", "name": "box", "data_disk": true}
+	p.Store.Put("machines", 10100, 1, m)
+	if d := freezeDelta(m); num(d["frozen_gb"]) != 50 || num(d["disk_gb"]) != -50 {
+		t.Fatalf("freeze delta: %v", d)
+	}
+	assertOK(t, member(p, "machine_freeze", D{"machine": "box", "confirm": "box"}))
+	used := obj(obj(member(p, "quota_get", D{})["quota"])["used"])
+	if num(used["disk_gb"]) != 0 || num(used["frozen_gb"]) != 50 {
+		t.Fatalf("after freeze: %s", encoded(used))
+	}
+	f := frozenRow(p.Store, 10100)
+	if f["data_disk_gb"] == nil || frozenDisks([]D{f}) != 50 || num(thawDelta(f)["frozen_gb"]) != -50 || num(thawDelta(f)["disk_gb"]) != 50 {
+		t.Fatalf("frozen row: %s", encoded(f))
+	}
+	if q := obj(p.execution(context.Background()).PublicFrozen(f)["quota"]); num(q["frozen_gb"]) != 50 {
+		t.Fatalf("listed frozen quota: %v", q)
+	}
+	// A node with room for the boot disk but not for both disks refuses it.
+	call := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "inventory" {
+			inv := baseInventory()
+			inv["disk_committed_bytes"] = (1500*1.5 - 40) * GiB
+			return inv, nil
+		}
+		return call(r, target)
+	}
+	if r := member(p, "machine_thaw", D{"machine": "box"}); failure(r)["code"] == nil || p.Store.Get("machines", "10100") != nil {
+		t.Fatalf("a thaw was placed on a node without room for the data disk: %s", encoded(r))
+	}
+	b.call = call
+	assertOK(t, member(p, "machine_thaw", D{"machine": "box"}))
+	used = obj(obj(member(p, "quota_get", D{})["quota"])["used"])
+	if num(used["disk_gb"]) != 50 || num(used["frozen_gb"]) != 0 {
+		t.Fatalf("after thaw: %s", encoded(used))
+	}
+}

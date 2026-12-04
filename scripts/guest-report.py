@@ -126,12 +126,19 @@ def openssl(*args):
     return subprocess.run(["openssl", *args], capture_output=True, text=True, check=True, timeout=30).stdout
 
 
-def spent(cert, seconds):
-    """Whether the certificate is missing or ends within seconds."""
+def spent(cert, seconds, ca):
+    """Whether the certificate is missing, ends within seconds, or no longer
+    verifies against the CA kept in ca: after a CA rotation it is asked for
+    again at the next report, not when it nears its end (#1258)."""
     if not cert.exists():
         return True
     check = ["openssl", "x509", "-in", str(cert), "-noout", "-checkend", str(seconds)]
-    return subprocess.run(check, capture_output=True, check=False, timeout=30).returncode != 0
+    if subprocess.run(check, capture_output=True, check=False, timeout=30).returncode != 0:
+        return True
+    if not ca.exists():
+        return False
+    verify = ["openssl", "verify", "-partial_chain", "-CAfile", str(ca), str(cert)]
+    return subprocess.run(verify, capture_output=True, check=False, timeout=30).returncode != 0
 
 
 def certificate_request(key, owner=None):
@@ -199,7 +206,7 @@ def is_certificate(text):
 
 def database_requests():
     asked = {}
-    if PG_CARREL.is_dir() and spent(PG_CARREL / "server.crt", SERVER_RENEW):
+    if PG_CARREL.is_dir() and spent(PG_CARREL / "server.crt", SERVER_RENEW, PG_CARREL / "ca.pem"):
         postgres = pwd.getpwnam("postgres")
         asked["server"] = certificate_request(PG_CARREL / "server.key", postgres)
     if (CLIENT_DIR / "index.json").exists():
@@ -220,7 +227,7 @@ def client_requests():
         machine, _, role = str(key).partition("/")
         if MACHINE_NAME.fullmatch(machine) and DB_NAME.fullmatch(role):
             base = CLIENT_DIR / f"{machine}-{role}"
-            if spent(base.with_suffix(".crt"), CLIENT_RENEW):
+            if spent(base.with_suffix(".crt"), CLIENT_RENEW, CLIENT_DIR / "root.crt"):
                 clients[key] = certificate_request(base.with_suffix(".key"))
     return clients
 
@@ -239,6 +246,9 @@ def apply_database_server(ca, server):
         except (ipaddress.AddressValueError, TypeError):
             return
         lines.append(f"hostssl {name} {role} {ip}/32 cert\n")
+        # No fallback to the password line without TLS (#1347): the server's
+        # general "host all all ... scram-sha-256" rule would otherwise accept it.
+        lines.append(f"hostnossl {name} {role} {ip}/32 reject\n")
     PG_CARREL.mkdir(mode=0o755, exist_ok=True)
     changed = put(PG_CARREL / "ca.pem", ca)
     if is_certificate(server.get("cert")):
@@ -272,6 +282,35 @@ def apply_database_server(ca, server):
         done = subprocess.run(["systemctl", "reload", "postgresql"], capture_output=True, check=False, timeout=60)
         if done.returncode == 0:
             pending.unlink()
+    if not pending.exists():
+        end_revoked_sessions(name, lines)
+
+
+def end_revoked_sessions(name, lines):
+    """End the sessions the rules no longer allow (#1258): Postgres checks
+    hba.conf only at login, so a revoked client keeps the connection it has.
+    Only sessions that signed in with a client certificate, from another
+    host, of a role that is not a superuser, are ended: only the carrel
+    rules let those in, and a password session (the setup's host lines) is
+    left alone. It runs on every report, after the reload is done, so a
+    failed run is tried again."""
+    # The certificate rules only: their hostnossl reject twins let no one in.
+    allowed = [line.split() for line in lines if line.startswith("hostssl ")]
+    keep = ", ".join(f"('{name}', '{role}', '{ip.removesuffix('/32')}')" for _, _, role, ip, _ in allowed)
+    sql = (
+        "select count(pg_terminate_backend(a.pid)) from pg_stat_activity a"
+        " join pg_stat_ssl s using (pid) join pg_roles r on r.rolname = a.usename"
+        f" where a.backend_type = 'client backend' and a.datname = '{name}'"
+        " and s.ssl and s.client_dn is not null and not r.rolsuper"
+        " and a.client_addr is not null and not (a.client_addr <<= inet '127.0.0.0/8')"
+        " and a.client_addr <> inet '::1'"
+    )
+    if keep:
+        sql += f" and (a.datname, a.usename, host(a.client_addr)) not in ({keep})"
+    subprocess.run(
+        ["runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql],
+        capture_output=True, check=False, timeout=30,
+    )
 
 
 def apply_database_clients(ca, clients):
@@ -335,6 +374,9 @@ def main():
     config = json.loads(Path("/etc/carrel/guest.json").read_text())
     report = collect(config)
     report["principals"] = current_principals()
+    # The control plane grants database access only to a reporter that asks
+    # for certificates (#1258).
+    report["features"] = ["database_certificates"]
     try:
         asked = database_requests()
         if asked:

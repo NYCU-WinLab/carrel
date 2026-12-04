@@ -1400,8 +1400,9 @@ migration. The files stay on each node's `local` storage, never on shared storag
 hold keys, member commands and the readiness token. Deletion removes them on every node.
 `machine_reset_access` is the one action that stores new bytes.
 
-Machines are linked clones of their node's base template (7.2), and Proxmox refuses to migrate a
-linked clone on local storage. `machine_migrate` (admin) therefore moves a machine in three steps,
+New machines are full clones of their node's base template (7.2), which Proxmox migrates directly
+(`qm migrate --with-local-disks`). Proxmox refuses to migrate a linked clone on local storage, and
+a machine created before full clones are still one. `machine_migrate` (admin) moves such a machine in three steps,
 online when it runs: move its disks to the shared storage (`qm disk move`), migrate it (the disks
 are shared, so only memory moves), and move the disks to the target node's guest storage. The
 first move also detaches the disk from the template. Each step is bandwidth-limited, because the
@@ -1660,7 +1661,9 @@ to tenant networks, one instance per `reuse` service.
    host. The desired state marks a version whose image is on that registry (`has_auth`), the host
    fetches the credentials from `GET /services/v1/agent/auth` to pull it, and an image on any
    other registry is pulled without them. The credentials belong to the tenant: any member can
-   deploy any image the stored token can read on that registry.
+   deploy any image the stored token can read on that registry. They go only to that registry
+   and its known token service: Docker Hub's `auth.docker.io` and GitLab's `gitlab.com` beside
+   registries that serve their own, such as ghcr.io and quay.io (#260).
    The image pull is built: 5.6 seconds for
    `traefik/whoami` from Docker Hub, 6.7 seconds for the 118 MB test image from a tarball, both
    from image to `asleep`.

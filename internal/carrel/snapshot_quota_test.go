@@ -185,3 +185,21 @@ func TestStorageSampleIsDatedByTheControlPlane(t *testing.T) {
 		t.Fatal(held, measured)
 	}
 }
+
+// A snapshot of a database machine covers its data disk too: it is charged
+// and admitted at the size of both disks (#1402).
+func TestASnapshotOfADatabaseCountsItsDataDisk(t *testing.T) {
+	p, b := fixture(t)
+	withSnapshotPlugin(t, p, b, b.call)
+	p.Store.Put("machines", 10100, 1, D{"vmid": 10100, "tenant_n": 1, "name": "db", "kind": "vm", "node": "carrel01", "cpu": 1, "memory_mb": 1024, "disk_gb": 10, "data_disk_gb": 90, "database": D{"data_disk": true}, "state": "ready"})
+	app := NewApp(p, nil)
+	call := func(tool string, args D) D { return app.Call(context.Background(), tool, args, person("alice", false)) }
+	if used, _ := snapshotGBOf(t, call("snapshot_create", D{"machine": "db", "name": "s1", "dry_run": true})); used != 100 {
+		t.Fatalf("a snapshot of a 10 + 90 GiB database is charged %v GiB", used)
+	}
+	// A node with room for the boot disk but not for both refuses it.
+	b.inventory["disk_committed_bytes"] = (1500*1.5 - 50) * GiB
+	if r := call("snapshot_create", D{"machine": "db", "name": "s1", "dry_run": true}); obj(r["error"])["code"] == nil {
+		t.Fatalf("a snapshot was admitted for the boot disk only: %s", encoded(r))
+	}
+}
