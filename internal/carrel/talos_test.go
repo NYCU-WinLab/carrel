@@ -130,3 +130,32 @@ func TestCapabilitiesFollowTheSite(t *testing.T) {
 		t.Fatal("the site's fetcher is not reported, or the contract changed")
 	}
 }
+
+// A private site's jump host reaches its machines on SSH only, so an image
+// imported with ports is refused there and still planned on the lab (#1146).
+func TestAnImageWithPortsStaysOffAPrivateSite(t *testing.T) {
+	e, st, alice, _ := privateStateFixture(t)
+	e.P.Config.SSHJump = true
+	tenant := find(e.S.Tenants(), func(t D) bool { return integer(t["n"]) == alice })
+	vol := "rs822rp1:import/carrel-t001-talos-cdcdcdcdcdcd.qcow2"
+	e.S.Put("images", "img1", alice, decode(string(encoded(imageRecord{ID: "img1", TenantN: alice, Name: "talos", Kind: "qcow2", SHA256: strings.Repeat("cd", 32), Size: 300 << 20, VirtualSize: 1 << 30, State: "ready", Volume: vol, Ports: []int{50000, 6443}}))))
+	e.S.Put("keys", "k", alice, D{"id": "k", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAliceAliceAliceAliceAliceAliceAliceAlice"})
+	plan := func(site string) any {
+		return attempt(func() {
+			e.DeploymentPlan(tenant, D{"site": site, "machines": []any{D{"name": "cp1", "image": "tenant:talos", "user_data": "x"}}})
+		})
+	}
+	f := plan(st.Name)
+	if f == nil || !strings.Contains(string(encoded(f)), "SSH machines only") {
+		t.Fatal("a ported image was planned on a private site:", f)
+	}
+	f = attempt(func() {
+		e.Member("machine_create", D{"site": st.Name, "name": "cp2", "image": "tenant:talos", "user_data": "x", "dry_run": true}, D{}, tenant)
+	})
+	if f == nil || !strings.Contains(string(encoded(f)), "SSH machines only") {
+		t.Fatal("machine_create put a ported image on a private site:", f)
+	}
+	if f := plan(e.P.home().Name); f != nil && strings.Contains(string(encoded(f)), "SSH machines only") {
+		t.Fatal("the lab refused a ported image:", f)
+	}
+}
