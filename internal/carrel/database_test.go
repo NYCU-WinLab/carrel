@@ -177,4 +177,38 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	if got, _ := os.ReadFile(creds); !strings.Contains(string(got), "0011223344556677") {
 		t.Fatalf("a re-run changed the password: %q", got)
 	}
+	// A parent made before carrel-vmid, whose member edited both
+	// carrel.conf and the credentials, looks like itself to the guest...
+	must(os.Remove(filepath.Join(dir, "etc", "postgresql", "carrel-vmid")))
+	edited := "DATABASE_URL=postgresql://shop:mine@db.example:5432/shop\n"
+	must(os.WriteFile(creds, []byte(edited), 0o600))
+	must(os.WriteFile(guest, []byte(`{"vmid": 10103, "token": "t"}`), 0o600))
+	stub("openssl", "echo 8899aabbccddeeff")
+	run()
+	if got, _ := os.ReadFile(creds); string(got) != edited {
+		t.Fatalf("no branch, yet: %q", got)
+	}
+	// ...so carrel names the parent on a branch's first boot (#1260).
+	must(os.Remove(filepath.Join(dir, "etc", "postgresql", "carrel-vmid")))
+	cmd = exec.Command("sh", "-c", script, "carrel-database", "shop", "10103")
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got, _ := os.ReadFile(creds); !strings.Contains(string(got), "8899aabbccddeeff") {
+		t.Fatalf("branch named by carrel: %q", got)
+	}
+}
+
+// A branch's first-boot step names its parent's VMID; a database does not.
+func TestABranchSetupNamesItsParent(t *testing.T) {
+	parent := D{"vmid": 10101, "image": "debian-13", "disk_gb": 20, "database": D{"name": "shop"}, "allocation_id": "a", "node": "n", "name": "db"}
+	m := withDatabase(D{"kind": "vm", "image": "debian-13"}, D{"database": D{}}, parent)
+	if step := arr(arr(m["runcmd"])[0]); len(step) != 6 || step[5] != "10101" {
+		t.Fatalf("branch step: %v", step)
+	}
+	m = withDatabase(D{"kind": "vm", "image": "debian-13"}, D{"database": D{"name": "shop"}}, nil)
+	if step := arr(arr(m["runcmd"])[0]); len(step) != 5 {
+		t.Fatalf("database step: %v", step)
+	}
 }
