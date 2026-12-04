@@ -1563,7 +1563,19 @@ Read the `dry_run` messages before you stop any VM. Stop the VM, run `machine_ca
    within about 15 seconds.
 4. The guest reports to carrel: the `guest_reports` row is fresh and comes from the new reporter.
 
-Never change the cloud-init instance id of a VM: it reruns first boot and regenerates the host keys.
+Never change the cloud-init instance id of a VM by hand: it reruns first boot and regenerates the host keys.
+A VM created after #1372 has a pinned id (`carrel-<uuid4>`) in its meta snippet
+`local:snippets/carrel-<vmid>-meta.json`, so changing its user-data or migrating it does not rerun
+first boot. An older VM has no snippet; its id comes from the SHA-1 of its stored user-data and
+network bytes, so never regenerate those files. Only `machine_reset_access` changes a pinned id, on purpose.
+
+Staging check for the pinned id, on a new VM:
+
+1. Change its user-data and migrate it to another node.
+2. Run `cloud-init status` and compare the SSH host keys with the ones from before: they are
+   unchanged and first boot did not rerun.
+3. Run `machine_reset_access`, then check again: first boot does run (`cloud-init status` shows a
+   new run). The reset file keeps the host keys, so they stay the same.
 The `machine_access` message that tells owners to add files by hand applies only to a machine
 without `ca_sync`; once a VM is backfilled it has a puller and the message no longer applies.
 
