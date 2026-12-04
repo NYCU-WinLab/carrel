@@ -23,6 +23,23 @@ from pathlib import Path
 MIN_FREE = 6 * 1024**3
 ENV = dict(os.environ)
 MIRROR = "deb.debian.org"
+HELPER = Path(__file__).with_name("guest-access.py")
+HELPER_PATH = "/usr/local/lib/carrel/guest-access.py"
+# Login asks Carrel through the helper. Both commands run as root: the helper
+# reads the readiness token in /etc/carrel/guest.json (0600) and writes a root
+# cache, so `nobody` could do neither and every login would fail (#1386).
+# No AuthorizedPrincipalsFile and no carrel-keys drop-in: a revoked entry in
+# those files would still log in beside the helper. The CA file is empty here;
+# a machine created with a CA gets the real key at first boot, and without one
+# the drop-in trusts nothing.
+SSHD_DROP_IN = "/etc/ssh/sshd_config.d/40-carrel-guest-access.conf"
+SSHD_CONFIG = (
+    "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
+    f"AuthorizedPrincipalsCommand {HELPER_PATH} principals %u\n"
+    "AuthorizedPrincipalsCommandUser root\n"
+    f"AuthorizedKeysCommand {HELPER_PATH} keys %u\n"
+    "AuthorizedKeysCommandUser root\n"
+)
 
 
 def run(*args):
@@ -146,6 +163,13 @@ def main():
         "--install", ",".join(packages),
         *extra,
         "--write", "/etc/qemu/qemu-ga.conf:[general]\nblock-rpcs=" + blocked + "\n",
+        "--mkdir", "/usr/local/lib/carrel",
+        "--copy-in", f"{HELPER}:/usr/local/lib/carrel",
+        "--run-command", f"chown root:root /usr/local/lib/carrel {HELPER_PATH} && chmod 0755 /usr/local/lib/carrel {HELPER_PATH}",
+        "--mkdir", "/etc/ssh/sshd_config.d",
+        "--write", f"{SSHD_DROP_IN}:{SSHD_CONFIG}",
+        "--write", "/etc/ssh/ssh_user_ca.pub:",
+        "--run-command", f"chown root:root {SSHD_DROP_IN} /etc/ssh/ssh_user_ca.pub && chmod 0644 {SSHD_DROP_IN} /etc/ssh/ssh_user_ca.pub",
         "--run-command", "systemctl enable qemu-guest-agent fstrim.timer apt-daily.timer apt-daily-upgrade.timer",
         "--run-command", "export PATH=/usr/local/bin:/usr/sbin:$PATH; " + verify + " && apt-get clean",
         "--delete", "/etc/apt/apt.conf.d/99carrel-build",

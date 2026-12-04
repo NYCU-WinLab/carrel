@@ -139,6 +139,21 @@ def test_minimal_preparation_does_not_fetch_development_tools(tmp_path, monkeypa
         manifest["packages"]
     )
     assert not {"docker.io", "build-essential", "python3-pip"} & set(manifest["packages"])
+    # The template carries the login helper and the command-based sshd drop-in.
+    custom = [c for c in calls if c[0] == "virt-customize" and "--copy-in" in c]
+    assert len(custom) == 1
+    args = [str(a) for a in custom[0]]
+    assert any(a.endswith("guest-access.py:/usr/local/lib/carrel") for a in args)
+    dropin = next(a for a in args if a.startswith(module.SSHD_DROP_IN + ":"))
+    text = dropin.split(":", 1)[1]
+    assert "AuthorizedPrincipalsCommandUser root\n" in text and "AuthorizedKeysCommandUser root\n" in text
+    assert "AuthorizedPrincipalsCommand /usr/local/lib/carrel/guest-access.py principals %u\n" in text
+    assert "AuthorizedKeysCommand /usr/local/lib/carrel/guest-access.py keys %u\n" in text
+    assert "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n" in text
+    assert "nobody" not in text and "AuthorizedPrincipalsFile" not in text
+    assert "/etc/ssh/ssh_user_ca.pub:" in args  # empty CA file: trusts nothing until a CA is set
+    modes = next(a for a in args if "chmod 0755" in a)
+    assert "chown root:root" in modes and "0644" in " ".join(args)
     resize = next(c for c in calls if c[0] == "guestfish")
     assert resize[resize.index("part-resize") + 2] == "3"
     assert resize[-1] == "/dev/sda3"
