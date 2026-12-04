@@ -69,6 +69,12 @@ def site_ipv6(site):
 # uplink or tailscale0.
 PRIVATE_HOSTS = "/var/lib/carrel/private-hosts"
 RESOLVER_CONF = "/etc/carrel/resolver.conf"
+VRF_BRIDGE_SYSCTL = Path("/etc/sysctl.d/92-carrel-vrf-bridge.conf")
+# Proxmox's /usr/lib/sysctl.d/pve-firewall.conf sets all.rp_filter = 2. It
+# sorts after 91-carrel-tenants.conf, so every boot undid carrel's 0. A file
+# of the same name in /etc replaces it (sysctl.d(5)): the whole file, so a
+# key Proxmox adds there later is replaced too.
+PVE_FIREWALL_SYSCTL = Path("/etc/sysctl.d/pve-firewall.conf")
 
 
 def private_resolver_conf():
@@ -650,10 +656,24 @@ WantedBy=multi-user.target
         run("sysctl", "-w", "net.ipv6.conf.all.forwarding=0", "net.ipv6.conf.default.forwarding=0")
         forward6_mark.unlink()
     Path("/etc/sysctl.d/91-carrel-tenants.conf").write_text(
-        "net.ipv4.ip_forward=1\nnet.ipv4.udp_l3mdev_accept=1\nnet.ipv4.conf.all.rp_filter=0\nnet.ipv4.conf.default.rp_filter=0\n"
+        "net.ipv4.ip_forward=1\nnet.ipv4.udp_l3mdev_accept=1\nnet.ipv4.conf.default.rp_filter=0\n"
         # The resolver and the readiness relay take TCP from the tenant VRF
         # on a private node; carrel_tenant_host limits what (#1115).
         + ("net.ipv4.tcp_l3mdev_accept=1\n" if layout["private"] else "")
+    )
+    PVE_FIREWALL_SYSCTL.write_text(
+        "# Written by carrel: replaces Proxmox's all.rp_filter = 2, see install-network.py\n"
+        "net.ipv4.conf.all.rp_filter=0\n"
+    )
+    # An exit node sends ICMP errors to a lab guest on another node from the
+    # anycast gateway address (10.200.N.1), which that node holds too, so it
+    # drops them as martians: path MTU discovery to a site breaks (#1202).
+    # Only the L3VNI VXLAN port sits on vrfbr_tenants, so only underlay peers
+    # reach it; a host that can forge a peer there could already inject any
+    # tenant frame (PLAN 6.3).
+    # systemd-sysctl applies these keys whenever the bridge appears.
+    VRF_BRIDGE_SYSCTL.write_text(
+        "net.ipv4.conf.vrfbr_tenants.rp_filter=0\nnet.ipv4.conf.vrfbr_tenants.accept_local=1\n"
     )
     Path("/etc/network/if-up.d/carrel-vrf").write_text(
         '#!/bin/sh\n[ "$IFACE" = xvrfp_tenants ] || exit 0\nip route replace vrf vrf_tenants default via 10.255.255.1 dev xvrfp_tenants\n'
@@ -671,7 +691,7 @@ ExecStart=/usr/sbin/nft -f /etc/carrel/conntrack.nft
 [Install]
 WantedBy=multi-user.target
 """)
-    run("sysctl", "-p", "/etc/sysctl.d/91-carrel-tenants.conf")
+    run("sysctl", "-p", "/etc/sysctl.d/91-carrel-tenants.conf", str(PVE_FIREWALL_SYSCTL))
     firewall = Path("/etc/pve/firewall/cluster.fw")
     if not firewall.exists():
         firewall.write_text("[OPTIONS]\nenable: 1\npolicy_in: ACCEPT\npolicy_out: ACCEPT\n")
@@ -681,6 +701,8 @@ WantedBy=multi-user.target
     if sdn_changed:
         run("pvesh", "set", "/cluster/sdn")
         pending.unlink(missing_ok=True)
+    if Path("/proc/sys/net/ipv4/conf/vrfbr_tenants").exists():
+        run("sysctl", "-p", str(VRF_BRIDGE_SYSCTL))
     run(
         "systemctl",
         "enable",
