@@ -55,11 +55,22 @@ def template_vmid(name):
     """
     # VMs and containers share one VMID space.
     used = {int(conf.stem) for kind in ("qemu-server", "lxc") for conf in (PVE / "nodes").glob(f"*/{kind}/*.conf")}
-    for conf in sorted((PVE / "qemu-server").glob("*.conf"), key=lambda c: int(c.stem)):
+    confs = sorted((PVE / "qemu-server").glob("*.conf"), key=lambda c: int(c.stem))
+    for conf in confs:
         text = conf.read_text()
         if f"name: carrel-template-{name}\n" in text and "template: 1" in text:
             return int(conf.stem)
+    # An import that stopped part way: build() removes it and starts again in
+    # its place, so retries leave no VM behind (#1277).
+    for conf in confs:
+        if unfinished(conf.read_text(), name):
+            return int(conf.stem)
     return next(vmid for vmid in range(9010, 10000) if vmid not in used)
+
+
+def unfinished(text, name):
+    """True for a VM this script created for the image but did not finish."""
+    return f"name: carrel-template-{name}\n" in text and "tags: carrel-template\n" in text and "template: 1" not in text
 
 
 def build(vmid, name, path, storage):
@@ -71,9 +82,12 @@ def build(vmid, name, path, storage):
         raise RuntimeError("Refusing a template VMID used on another node")
     if local.exists():
         text = local.read_text()
-        if f"name: carrel-template-{name}\n" not in text or "template: 1" not in text:
+        if unfinished(text, name):
+            run("qm", "destroy", vmid, "--purge", "1", "--destroy-unreferenced-disks", "1")
+        elif f"name: carrel-template-{name}\n" not in text or "template: 1" not in text:
             raise RuntimeError("Refusing occupied template VMID")
-        return
+        else:
+            return
     info = json.loads(run("qemu-img", "info", "--output=json", path))
     if info.get("backing-filename") or info.get("data-file"):
         raise RuntimeError("External image data refused")

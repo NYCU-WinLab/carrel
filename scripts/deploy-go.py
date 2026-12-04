@@ -48,14 +48,28 @@ INSTALLED = "/var/lib/carrel/installed.json"
 # and a run could write INSTALLED after another failed. install.sh holds its
 # own lock in the same directory and runs this one inside it.
 DEPLOY_LOCK = Path("/run/carrel/deploy.lock")
-# The node's active template map (install-control.py).
+# The node's active template map and its storage (install-control.py).
 ACTIVE_TEMPLATES = Path("/etc/carrel/templates.json")
+NODE_JSON = Path("/etc/carrel/node.json")
 
 
 def new_templates(candidate):
     """True when a candidate templates.json changes the node's active map."""
     active = json.loads(ACTIVE_TEMPLATES.read_text()) if ACTIVE_TEMPLATES.exists() else {}
     return any(active.get(name) != entry for name, entry in json.loads(candidate.read_text()).items())
+
+
+def templates_off_storage():
+    """True when an active template is not a base disk on the node's storage,
+    as after install.sh with another --storage (#1277)."""
+    if not NODE_JSON.exists() or not ACTIVE_TEMPLATES.exists():
+        return False
+    storage = json.loads(NODE_JSON.read_text()).get("storage")
+    for entry in json.loads(ACTIVE_TEMPLATES.read_text()).values():
+        found = run(["qm", "config", str(entry["vmid"])], check=False, capture_output=True)
+        if found.returncode or f"\nscsi0: {storage}:base-" not in "\n" + found.stdout:
+            return True
+    return False
 
 
 def run(args, check=True, **kwargs):
@@ -234,7 +248,7 @@ def main():
     # New templates are a change to install, whatever already serves; a
     # candidate the node already uses is not (#1276 review).
     changed = args.templates and (not args.local or new_templates(args.templates))
-    if args.local and not changed and (health := serving(args.release[1:])):
+    if args.local and not changed and (health := serving(args.release[1:])) and not templates_off_storage():
         # Running again changes nothing on a healthy host (#1253).
         print(json.dumps({"version": health["version"], "unchanged": True}))
         return
