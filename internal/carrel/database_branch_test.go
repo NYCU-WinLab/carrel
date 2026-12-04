@@ -249,6 +249,11 @@ func TestSuspendSkipsABranchBeingCopied(t *testing.T) {
 	m := p.Store.Get("machines", "10101")
 	m["branch_copy"] = "pending"
 	p.Store.Put("machines", "10101", 1, m)
+	// Copied: create may have started its VM, so it stops.
+	seedMachine(p, "copied", 10102)
+	c := p.Store.Get("machines", "10102")
+	c["branch_copy"] = "copied"
+	p.Store.Put("machines", "10102", 1, c)
 	b.call = func(r D, _ string) (any, error) {
 		if r["op"] == "action" && integer(obj(r["machine"])["vmid"]) == 10101 {
 			return nil, errors.New("no VM yet")
@@ -262,5 +267,8 @@ func TestSuspendSkipsABranchBeingCopied(t *testing.T) {
 	}
 	if p.Store.Get("machines", "10100")["state"] != "stopped" {
 		t.Fatal("the other machine was not stopped")
+	}
+	if p.Store.Get("machines", "10102")["state"] != "stopped" {
+		t.Fatal("a copied branch was not stopped")
 	}
 }

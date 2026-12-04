@@ -524,7 +524,7 @@ func TestCredentialGuard(t *testing.T) {
 		t.Fatalf("a registry bound with :443 refused its own host: %v", err)
 	}
 	next.hosts = next.hosts[:2]
-	for _, bad := range []string{"https://evil.example/token", "http://auth.docker.io/token", "https://index.docker.io:8443/v2/"} {
+	for _, bad := range []string{"https://evil.example/token", "http://auth.docker.io/token", "https://index.docker.io:8443/v2/", "https://auth.doc\u212aer.io/token"} {
 		if err := send(bad, "Basic dTpw"); err == nil {
 			t.Fatalf("%s got the password", bad)
 		}
