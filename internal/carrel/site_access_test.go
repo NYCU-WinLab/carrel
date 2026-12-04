@@ -38,3 +38,47 @@ func TestSiteOpenTo(t *testing.T) {
 		t.Errorf("default rule: %+v", r)
 	}
 }
+
+// usableSites applies the access rule (#1409): a limited site is kept only
+// for a listed tenant, a call with no tenant sees open sites only, and a
+// site with no rule stays open.
+func TestUsableSitesAppliesAccess(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	e := &Execution{P: p, S: p.Store}
+	names := func(t D) []string {
+		out := []string{}
+		for _, s := range e.usableSites(t) {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+	if got := names(D{"n": 1}); !equal(got, []string{"b09", "gpu"}) {
+		t.Fatalf("no rules: %v", got)
+	}
+	p.Store.SitePut(siteAccessKind, "gpu", D{"mode": "limited", "tenants": []int{2}})
+	if got := names(D{"n": 1}); !equal(got, []string{"b09"}) {
+		t.Fatalf("unlisted tenant: %v", got)
+	}
+	if got := names(D{"n": 2}); !equal(got, []string{"b09", "gpu"}) {
+		t.Fatalf("listed tenant: %v", got)
+	}
+	if got := names(nil); !equal(got, []string{"b09"}) {
+		t.Fatalf("no tenant: %v", got)
+	}
+	// An unlisted tenant cannot place on the limited site, and the refusal
+	// lists only usable sites.
+	r := failureResult(recoverValue(func() { e.siteFor(D{"n": 1}, D{"site": "gpu"}) }))
+	f := obj(r["error"])
+	if f["code"] != "invalid" || !equal(f["sites"], []string{"b09"}) {
+		t.Fatal(string(encoded(r)))
+	}
+	if s := e.siteFor(D{"n": 2}, D{"site": "gpu"}); s.Name != "gpu" {
+		t.Fatalf("listed tenant: %v", s.Name)
+	}
+	// An operation that already chose the site keeps it.
+	e.Op = D{"site": "gpu"}
+	if s := e.siteFor(D{"n": 1}, D{}); s.Name != "gpu" {
+		t.Fatalf("op site: %v", s.Name)
+	}
+}

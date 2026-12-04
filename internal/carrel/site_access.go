@@ -8,8 +8,8 @@ import (
 
 // Site access (PLAN 6.10, #1409): who may use a lab site. The rule is a
 // site-table row of kind siteAccessKind keyed by site name, like a zone, so
-// it works for config and stored sites alike. No row means open. Nothing
-// reads it yet; usableSites will.
+// it works for config and stored sites alike. No row means open. usableSites
+// applies it.
 
 const siteAccessKind = "site_access"
 
