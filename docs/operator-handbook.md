@@ -1170,6 +1170,12 @@ newest 7 kept, and a restore over the machine (#572). See
   removed at the next run, and the 7 newest of the others stay.
 - A machine with a schedule cannot be deleted, frozen, moved or given a larger disk until its owner
   runs `backup_disable`. A restore is refused while the machine has snapshots.
+- A removal Proxmox refuses with 400, 401 or 403 fails the run at once; fix the token, then run
+  `backup_disable` again.
+- The token no longer holds `Sys.Audit` on the node. After you upgrade the plugin on every node,
+  run the configure script once on any node; it removes the old `/nodes` ACLs and the
+  `CarrelBackupNode` role. An older plugin still asks for `Sys.Audit` in its Probe, so upgrade it
+  first.
 
 #### The freeze plugin
 
@@ -1195,9 +1201,22 @@ kind in `plugin_objects` (`freeze/frozen/<vmid>/<vmid>`), which keeps the machin
 - Each node must list the storage's backups within 3 seconds, or Probe says unsupported there. A
   node that logs `pvestatd: status update time (10.9 seconds)` checks a storage slowly: on NFS, let
   the node reach TCP port 111 of the server, or have the server reject the port.
+  A thaw lists the backup again when it starts, within the 5 seconds the agent gives one plugin
+  call, so a node with a slow storage cannot start a thaw either.
+- On a Proxmox Backup Server, the account PVE signs in to the PBS with needs `Datastore.Prune` on
+  the datastore (for example the role `DatastorePowerUser`), besides `DatastoreBackup`. Without it
+  PVE's removal task fails: the plugin reports the backup as kept and protects it again, so thawed
+  and deleted machines leave their backups behind. Probe checks the PVE token only, not this
+  account.
+- After the backup storage changes, a node lists the old one as a former storage, so a machine
+  frozen there still thaws from it. Nothing sweeps a former storage: once no frozen machine names
+  it, remove its leftover `carrel-freeze` backups by hand, then run
+  `configure-freeze-plugin.py --forget-backup-storage` on every node that lists it.
 - Upgrade carrel and the plugin together. A plugin from this release answers `verification: none`
   on a storage that is no Proxmox Backup Server, and an older carrel marks such a frozen machine
-  `backup_unexpected`.
+  `backup_unexpected`. A deploy that stopped half way can leave an older plugin on some nodes: a thaw
+  placed there refuses a backup that only the newer plugin reads, and its retry stays on that node.
+  Finish the deploy on every node, then run `operation_retry`.
 - `backup_storage` and `freeze_verify_wait` in `config.json` are read and ignored from this release
   on; `freeze_release` and `frozen_total_gb` stay.
 - A thaw runs on the node carrel places the machine on, so every node needs the plugin.

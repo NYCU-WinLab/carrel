@@ -14,6 +14,9 @@ import (
 // again with the task's UPID, so a plugin that restarts finds the task
 // again, or learns that it never started.
 type run struct {
+	// resend is set while a removal whose first answer was lost is sent
+	// again; it is never saved.
+	resend    bool
 	Key       string `json:"key"`
 	Operation string `json:"operation"`
 	Kind      string `json:"kind"`

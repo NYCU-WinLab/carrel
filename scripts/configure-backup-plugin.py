@@ -9,7 +9,6 @@ plugin checks for in its Probe (plugins/backup/pve.go), and nothing else:
   Datastore.Allocate, to write, read and remove backups, and to read the
   storage's configuration;
 - on the guest storage, when it differs: Datastore.AllocateSpace, to restore;
-- on /nodes/<this node>: Sys.Audit, to read its tasks;
 - on /sdn/zones/tenants and /sdn/zones/private: SDN.Use, which PVE checks on
   each NIC a token restores.
 
@@ -63,9 +62,11 @@ ROLES = {
     "CarrelBackupVM": "VM.Audit VM.Backup",
     "CarrelBackupBackup": "Datastore.Audit Datastore.AllocateSpace Datastore.Allocate",
     "CarrelBackupGuest": "Datastore.AllocateSpace",
-    "CarrelBackupNode": "Sys.Audit",
     "CarrelBackupSDN": "SDN.Use",
 }
+# Roles an older run made. The token reads only its own tasks, which PVE
+# allows without Sys.Audit on the node (#1249).
+FORMER_ROLES = ("CarrelBackupNode",)
 SDN_ZONES = ("tenants", "private")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 # A PVE storage id, as plugins/backup and node-agent.py read one.
@@ -155,7 +156,6 @@ def acls(node, backup, guest):
     out = {
         "/vms": "CarrelBackupVM",
         f"/storage/{backup}": "CarrelBackupBackup",
-        f"/nodes/{node}": "CarrelBackupNode",
     }
     if guest != backup:
         out[f"/storage/{guest}"] = "CarrelBackupGuest"
@@ -209,14 +209,14 @@ def remove():
         if a.get("ugid") == TOKEN_ID:
             pveum("acl", "delete", a["path"], "--tokens", TOKEN_ID, "--roles", a["roleid"], optional=True)
     pveum("user", "token", "remove", "root@pam", TOKEN, optional=True)
-    for role in ROLES:
+    for role in (*ROLES, *FORMER_ROLES):
         pveum("role", "delete", role, optional=True)
     for path in (SECRET, NODES, ENV, CA):
         path.unlink(missing_ok=True)
         path.with_name(path.name + ".tmp").unlink(missing_ok=True)
     if (
         any(t["tokenid"] == TOKEN for t in listed("user", "token", "list", "root@pam"))
-        or any(r["roleid"] in ROLES for r in listed("role", "list"))
+        or any(r["roleid"] in ROLES or r["roleid"] in FORMER_ROLES for r in listed("role", "list"))
         or any(a.get("ugid") == TOKEN_ID for a in listed("acl", "list"))
     ):
         raise SystemExit("Backup token cleanup incomplete; run --remove again")
@@ -299,6 +299,10 @@ def provision(args):
             pveum("acl", "delete", a["path"], "--tokens", TOKEN_ID, "--roles", a["roleid"])
     for path, role in sorted(keep):
         pveum("acl", "modify", path, "--tokens", TOKEN_ID, "--roles", role)
+    # The ACLs above no longer use a former role.
+    for role in FORMER_ROLES:
+        if role in have:
+            pveum("role", "delete", role, optional=True)
     authorization = json.loads(SECRET.read_text())["authorization"]
     PLUGIN_ENV.mkdir(mode=0o755, parents=True, exist_ok=True)
     # The plugin's dynamic user reads the CA in it, whatever root's umask.

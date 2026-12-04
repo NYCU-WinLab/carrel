@@ -388,8 +388,23 @@ func comparable(k, v string) string {
 	if !(isDisk(k) || k == "rootfs" || strings.HasPrefix(k, "mp")) {
 		return v
 	}
+	// An absent key is not a disk with no size: a disk added or removed
+	// since the backup counts (#1249.1).
+	if v == "" {
+		return ""
+	}
+	// A CD-ROM with an ISO or none is its medium: a restore puts back the
+	// ISO the backup had, which may have been ejected or deleted since
+	// (#1249.1). A cloud-init drive is made anew, so only its kind counts.
 	if strings.Contains(v, "media=cdrom") {
-		return "cdrom"
+		medium, _, _ := strings.Cut(v, ",")
+		// A cloud-init drive is remade for the guest, on whatever storage:
+		// its volume, vm-<vmid>-cloudinit, may differ. Any other medium (an
+		// ISO, a host device, none, the physical drive) must be the same.
+		if _, volume, ok := strings.Cut(medium, ":"); ok && cloudInitVolume.MatchString(volume) {
+			return "cdrom"
+		}
+		return "cdrom=" + medium
 	}
 	for _, part := range strings.Split(v, ",") {
 		if size, ok := strings.CutPrefix(part, "size="); ok {
@@ -432,10 +447,20 @@ func (s *server) start(ctx context.Context, r *run) (string, error) {
 	return "", fmt.Errorf("no task for phase %q", r.Phase)
 }
 
+// cloudInitVolume is a cloud-init drive's volume name, on block storage
+// (vm-100-cloudinit) or file storage (100/vm-100-cloudinit.qcow2).
+var cloudInitVolume = regexp.MustCompile(`(^|/)vm-[0-9]+-cloudinit(\.[a-z0-9]+)?$`)
+
+// lasting says whether PVE refused a request for a reason a resend keeps:
+// the request itself, or the token's rights.
+func lasting(api *apiError) bool {
+	return api.Status == 400 || api.Status == 401 || api.Status == 403
+}
+
 // send saves the run, then starts its phase's task and saves the UPID. A
 // request whose answer is lost leaves no UPID: follow finds the task or
 // sends again. refused: PVE answered the run's first request with an error,
-// so nothing ran.
+// or a removal with a lasting refusal, so nothing ran.
 func (s *server) send(ctx context.Context, r *run, first bool) (refused bool, err error) {
 	now := s.now().Unix()
 	if tt := taskType(r); tt != "" {
@@ -468,6 +493,11 @@ func (s *server) send(ctx context.Context, r *run, first bool) (refused bool, er
 	var api *apiError
 	switch {
 	case errors.As(err, &api) && first:
+		r.Done, r.State, r.Error = true, "failed", api.Error()
+		refused = true
+	case errors.As(err, &api) && r.Phase == "remove" && lasting(api) && !r.resend:
+		// The backup is still there, so PVE refused this removal itself, and
+		// would refuse it again every time it is sent (#1249).
 		r.Done, r.State, r.Error = true, "failed", api.Error()
 		refused = true
 	case errors.As(err, &api):
@@ -652,7 +682,11 @@ func (s *server) remove(ctx context.Context, r *run) {
 	}
 	if r.Removing != "" {
 		if r.UPID == "" && s.now().Sub(time.Unix(r.SentAt, 0)) >= resendAfter {
+			// The first request's answer was lost, so its removal may still
+			// run: a refusal of this one proves nothing (#1249).
+			r.resend = true
 			_, _ = s.send(ctx, r, false)
+			r.resend = false
 		} else if r.UPID != "" {
 			// The removal ended and the backup is still there.
 			r.Done, r.State, r.Error = true, "failed", "PVE could not remove backup "+r.Removing

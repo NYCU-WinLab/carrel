@@ -119,6 +119,14 @@ func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
 	if len(e.P.privateSites(siteActive)) != 0 || len(e.sitePeers()) != 0 || len(e.P.routedNodes()) != len(e.P.nodeConfigs()) {
 		t.Fatal("a held site still has a peer or a route")
 	}
+	// A member's call names the hold, not a missing node (#1246).
+	home := e.S.Get("machines", "10110")
+	if f := attempt(func() { e.P.nodeOf(home) }); obj(failureResult(f)["error"])["site_state"] != siteHeld {
+		t.Fatalf("a held site's machine: %v", f)
+	}
+	if got := e.P.privateSiteState(st); got != siteHeld {
+		t.Fatalf("site state %s", got)
+	}
 	// site_revoke still finds it.
 	if len(e.P.privateSites(sitePending, siteActive, siteRevoked)) != 1 {
 		t.Fatal("a held site is hidden from site_revoke")
@@ -138,7 +146,7 @@ func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
 	if _, again := e.P.releaseRestoreHold(); again || e.P.restoreHeld() {
 		t.Fatal("a confirmed release left the hold")
 	}
-	if len(e.P.privateSites(siteActive)) != 1 || len(e.sitePeers()) != 1 || st.State != siteActive {
+	if len(e.P.privateSites(siteActive)) != 1 || len(e.sitePeers()) != 1 || e.P.privateSiteState(st) != siteActive {
 		t.Fatal("the released site has no peer")
 	}
 }

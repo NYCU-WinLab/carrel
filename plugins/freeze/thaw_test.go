@@ -36,6 +36,8 @@ type thawNode struct {
 	refuseLockedNow   bool   // the same, but before a task starts, as for a container
 	storeType         string // "pbs" unless set
 	storeFails        bool   // the storage configuration answers 500
+	storeDisabled     bool   // the storage configuration marks the storage disabled
+	listFails         bool   // the storage content list answers 500
 	calls             []string
 	backups           map[string]*thawBackup
 	tasks             []taskEntry
@@ -162,9 +164,16 @@ func (n *thawNode) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var stores []map[string]any
 		if !n.storeFails {
 			stores = []map[string]any{{"storage": "pbs", "type": typ, "content": "backup", "shared": 1}}
+			if n.storeDisabled {
+				stores[0]["disable"] = 1
+			}
 		}
 		storeConfig(w, "pbs", stores)
 	case r.Method == "GET" && path == content:
+		if n.listFails {
+			http.Error(w, "storage error", 500)
+			return
+		}
 		list := []map[string]any{}
 		for id, b := range n.backups {
 			if v := r.Form.Get("vmid"); v != "" && !strings.Contains(id, "/"+v+"/") && !strings.Contains(id, "-"+v+"-") {
@@ -706,5 +715,20 @@ func TestAMachineFrozenOnAFormerStorageThaws(t *testing.T) {
 	s2 := fixtureWith(t, "pbs-new", newThawNode().ServeHTTP)
 	if _, err := s2.StartOperation(context.Background(), thawReq("t2")); err == nil || !strings.Contains(err.Error(), "not on the site's backup storage") {
 		t.Fatalf("unknown storage: %v", err)
+	}
+}
+
+// A list that fails on a disabled storage is a precondition, named; one that
+// fails on a storage that looks fine is an outage (#1263.1).
+func TestThawNamesADisabledStorageWhoseListFails(t *testing.T) {
+	s, n := thawSite(t)
+	n.listFails = true
+	if _, err := s.StartOperation(context.Background(), thawReq("t0")); status.Code(err) != codes.Unavailable {
+		t.Fatalf("a failed list on a sound storage: %v", err)
+	}
+	n.storeDisabled = true
+	_, err := s.StartOperation(context.Background(), thawReq("t0"))
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "disabled") || n.called("POST") != 0 {
+		t.Fatalf("a failed list on a disabled storage: %v, calls %v", err, n.calls)
 	}
 }
