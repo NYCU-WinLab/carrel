@@ -115,7 +115,13 @@ func readFailed(err error) {
 	}
 }
 func (s *Store) Rows(q string, args ...any) []D {
-	rows, e := s.q.QueryContext(context.Background(), q, args...)
+	return s.RowsContext(context.Background(), q, args...)
+}
+
+// RowsContext is Rows bound to ctx: a read still waiting for the store's
+// connection when ctx ends fails as an unreadable store (#1338).
+func (s *Store) RowsContext(ctx context.Context, q string, args ...any) []D {
+	rows, e := s.q.QueryContext(ctx, q, args...)
 	readFailed(e)
 	defer rows.Close()
 	cols, e := rows.Columns()
@@ -179,6 +185,18 @@ func (s *Store) Objects(kind string, tenant ...int) []D {
 	return r
 }
 func (s *Store) objectData(kind string, tenant ...int) []string {
+	return s.objectDataContext(context.Background(), kind, tenant...)
+}
+
+// ObjectsContext is Objects bound to ctx (#1338).
+func (s *Store) ObjectsContext(ctx context.Context, kind string, tenant ...int) []D {
+	r := []D{}
+	for _, data := range s.objectDataContext(ctx, kind, tenant...) {
+		r = append(r, decode(data))
+	}
+	return r
+}
+func (s *Store) objectDataContext(ctx context.Context, kind string, tenant ...int) []string {
 	q := "SELECT data FROM objects WHERE kind=?"
 	a := []any{kind}
 	if len(tenant) > 0 {
@@ -187,7 +205,7 @@ func (s *Store) objectData(kind string, tenant ...int) []string {
 	}
 	q += " ORDER BY id"
 	r := []string{}
-	for _, v := range s.Rows(q, a...) {
+	for _, v := range s.RowsContext(ctx, q, a...) {
 		r = append(r, str(v["data"]))
 	}
 	return r

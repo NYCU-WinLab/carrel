@@ -223,8 +223,16 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 		conn := &bufferedConn{Conn: c, r: buffered.Reader, closed: make(chan struct{})}
 		// The recheck only reads: it never reports the stream's certificate,
 		// which a renewal since may have replaced.
-		again := r.WithContext(context.WithValue(context.Background(), streamRecheckKey{}, true))
-		go watchStream(conn, p.streamRecheckEvery(), func() bool { return allowed(again, node) })
+		// Its store read ends with the stream and after streamRecheckTimeout,
+		// so a recheck waiting for the store's connection cannot keep the
+		// watcher alive (#1338).
+		base, stop := context.WithCancel(context.WithValue(context.Background(), streamRecheckKey{}, true))
+		go func() { <-conn.closed; stop() }()
+		go watchStream(conn, p.streamRecheckEvery(), func() bool {
+			ctx, cancel := context.WithTimeout(base, streamRecheckTimeout)
+			defer cancel()
+			return allowed(r.WithContext(ctx), node)
+		})
 		to <- conn
 	})
 }
@@ -233,6 +241,9 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 // again: a revoked private site, or a node taken off the agent, loses its
 // consoles within this long, not when they end on their own (#1162).
 const streamRecheck = 30 * time.Second
+
+// streamRecheckTimeout bounds one recheck's store read.
+const streamRecheckTimeout = 10 * time.Second
 
 // streamRecheckEvery is streamRecheck, or a test's shorter interval.
 func (p *Platform) streamRecheckEvery() time.Duration {

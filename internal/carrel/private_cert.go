@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/tls"
@@ -253,7 +254,7 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 // 1 site and node, and that site is active, holds that node, and was
 // approved for this certificate's key. node is the carrel node name the
 // agent claims as. It returns when the certificate expires.
-func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, now time.Time) (time.Time, bool) {
+func (p *Platform) privateCertificate(ctx context.Context, state *tls.ConnectionState, node string, now time.Time) (time.Time, bool) {
 	ca := p.privateSiteCA()
 	if ca == nil || state == nil || len(state.PeerCertificates) == 0 {
 		return time.Time{}, false
@@ -277,7 +278,7 @@ func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, n
 		return time.Time{}, false
 	}
 	key := pairingPin(leaf.RawSubjectPublicKeyInfo)
-	for _, r := range p.Store.Objects("requests", v.Owner) {
+	for _, r := range p.Store.ObjectsContext(ctx, "requests", v.Owner) {
 		if r["kind"] == privateSiteRequest && r["status"] == "approved" && integer(r["site_id"]) == id && secureEqual(str(r["key_sha256"]), key) {
 			return leaf.NotAfter, true
 		}
@@ -289,7 +290,7 @@ func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, n
 // pairing listener, by the certificate its approval issued. It never reads
 // lab nodes' entries, and a lab certificate or token is never accepted.
 func (p *Platform) privateAgentAllowed(r *http.Request, node string) bool {
-	expires, ok := p.privateCertificate(r.TLS, node, time.Now())
+	expires, ok := p.privateCertificate(r.Context(), r.TLS, node, time.Now())
 	if ok && !rechecking(r) {
 		p.Hub.Certificate(node, expires)
 	}
