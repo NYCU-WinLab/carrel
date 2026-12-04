@@ -100,6 +100,8 @@ type Platform struct {
 	pairingOn atomic.Bool
 	// privCA is the private site CA (#1153).
 	privCA privateCA
+	// streamRecheck, when set, replaces the console streams' recheck interval (tests).
+	streamRecheck time.Duration
 	// dbCA is the database CA (#644).
 	dbCA      privateCA
 	delegated sync.Mutex

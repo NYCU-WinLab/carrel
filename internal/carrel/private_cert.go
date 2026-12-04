@@ -290,7 +290,7 @@ func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, n
 // lab nodes' entries, and a lab certificate or token is never accepted.
 func (p *Platform) privateAgentAllowed(r *http.Request, node string) bool {
 	expires, ok := p.privateCertificate(r.TLS, node, time.Now())
-	if ok {
+	if ok && !rechecking(r) {
 		p.Hub.Certificate(node, expires)
 	}
 	return ok
