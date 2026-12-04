@@ -72,7 +72,7 @@ func mergeVMIDs(own map[int]bool, id int) map[int]bool {
 // Inside an inventory's resources a foreign VMID is dropped, not refused.
 func badReport(v any, own map[int]bool, key string) string {
 	if s, ok := v.(string); ok {
-		if (key == "user" || key == "network") && len(s) > maxCloudInitFile {
+		if (key == "user" || key == "network" || key == "meta") && len(s) > maxCloudInitFile {
 			return "cloud_init file too long: " + key
 		}
 		// num and integer read a numeric string as its number only under
