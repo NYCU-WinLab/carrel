@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 import time
@@ -611,8 +612,10 @@ def test_migrate_unlinks_a_linked_clone_through_shared_storage_and_is_idempotent
     monkeypatch.setattr(module, "SNIPPETS", tmp_path)
     (tmp_path / "carrel-10100-user.json").write_text("u")
     (tmp_path / "carrel-10100-vendor.json").write_text("v")
+    (tmp_path / "carrel-10100-meta.json").write_text("m")
     monkeypatch.setattr(module, "NODE", "carrel01")
     module.cloud_init_remove({"machine": vm})
+    assert not (tmp_path / "carrel-10100-meta.json").exists()
     assert not (tmp_path / "carrel-10100-user.json").exists()
     assert not (tmp_path / "carrel-10100-vendor.json").exists()
     monkeypatch.setattr(module, "NODE", "carrel02")
@@ -645,6 +648,34 @@ def test_delete_removes_the_vendor_data_of_an_imported_vm(monkeypatch, tmp_path)
     monkeypatch.setattr(module.Path, "unlink", lambda self, missing_ok=False: removed.append(str(self)))
     module.action({"machine": vm, "action": "delete", "confirm": "linked"})
     assert "/var/lib/vz/snippets/carrel-10100-vendor.json" in removed
+    assert "/var/lib/vz/snippets/carrel-10100-meta.json" in removed
+
+
+def test_a_new_vm_gets_a_pinned_instance_id_that_user_data_does_not_change(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "SNIPPETS", tmp_path)
+    real_write = module.write
+    monkeypatch.setattr(
+        module,
+        "write",
+        lambda path, data, mode: (
+            real_write(path, data, mode) if str(path).startswith(str(tmp_path)) else None
+        ),
+    )
+    meta = tmp_path / "carrel-10100-meta.json"
+    vm = dict(MACHINE, kind="vm", service_ports=[50000], ssh_keys=[], user_data="version: v1alpha1\n")
+    # Without the pin, the cicustom string has no meta part.
+    assert "meta=" not in module.cloud_init(vm)
+    assert not meta.exists()
+    first = module.cloud_init(vm, pin=True)
+    assert first.endswith(",meta=local:snippets/carrel-10100-meta.json")
+    content = meta.read_text()
+    assert re.fullmatch(r"instance-id: carrel-[0-9a-f-]{36}\n", content)
+    assert oct(meta.stat().st_mode & 0o777) == "0o600"
+    # Different user-data, same VM: the id stays.
+    again = module.cloud_init(dict(vm, user_data="version: v1alpha2\n"), pin=True)
+    assert again == first
+    assert meta.read_text() == content
 
 
 def test_jump_sync_accepts_only_forwarding_lines_to_tenant_ssh():
