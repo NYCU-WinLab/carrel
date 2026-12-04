@@ -259,7 +259,27 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		out = D{"request": publicRequests([]D{r})[0], "dry_run": false,
 			"site": D{"id": id, "name": name, "kind": siteKindPrivate, "state": siteActive, "prefix": privatePrefix(octet), "node": carrel}}
 	})
+	if problem := e.sendSiteMarks(); problem != "" {
+		out["site_marks_offsite"] = D{"stored": false, "problem": problem}
+	}
 	return out
+}
+
+// sendSiteMarks copies the marks to the backup host after an approval
+// commits (#1236): site-marks.json lives in CT 100, and a rebuilt CT 100
+// would otherwise hand the same id and octet out again. The host keeps the
+// larger of each mark. A failure is reported, not fatal: the approval
+// stands, and the next approval or the operator copies the marks again.
+func (e *Execution) sendSiteMarks() string {
+	m := e.readSiteMarks()
+	problem := attempt(func() {
+		e.Call(D{"op": "site_marks", "next_site_id": m.NextSiteID, "next_octet": m.NextOctet}, "carrel-backup")
+	})
+	if problem != nil {
+		slog.Warn("site_marks_offsite_failed", "error", describe(problem))
+		return describe(problem)
+	}
+	return ""
 }
 
 // defaultNetworks is the range NetworkSpec hands tenant n's networks from

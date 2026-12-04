@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Off-site store for the control plane's nightly backup, as an SSH forced command.
 
-It runs on a host outside the cluster (today spawner, the old PVE) and accepts one
-request: a gzip archive under 10 MB, kept as control-<date>.tar.gz, 14 days.
+It runs on a host outside the cluster (today spawner, the old PVE) and accepts 2
+requests: a gzip archive under 10 MB, kept as control-<date>.tar.gz, 14 days; and
+the private site marks after each approval, kept as site-marks.json with the larger
+of each mark, so a rebuilt CT 100 never hands a site id or octet out again (#1236).
 """
 
 import base64
@@ -33,6 +35,26 @@ def store(archive, incomplete=False):
     return {"file": name, "bytes": len(archive)}
 
 
+def site_marks(req):
+    new = {}
+    for key in ("next_site_id", "next_octet"):
+        value = req.get(key)
+        if type(value) is not int or not 0 <= value <= 1_000_000:
+            raise ValueError(f"invalid {key}")
+        new[key] = value
+    path = BASE / "site-marks.json"
+    try:
+        old = json.loads(path.read_text())
+    except FileNotFoundError:
+        old = {}
+    marks = {k: max(v, old.get(k, 0) if type(old.get(k, 0)) is int else 0) for k, v in new.items()}
+    pending = BASE / "site-marks.pending"
+    pending.write_text(json.dumps(marks, sort_keys=True))
+    pending.chmod(0o600)
+    pending.replace(path)
+    return marks
+
+
 def main():
     BASE.mkdir(mode=0o700, exist_ok=True)
     with (BASE / "lock").open("w") as lock:
@@ -41,9 +63,12 @@ def main():
         if len(raw) > 14_000_000:
             raise ValueError("oversized request")
         req = json.loads(raw)
-        if req.get("op") != "backup":
+        if req.get("op") == "site_marks":
+            result = site_marks(req)
+        elif req.get("op") == "backup":
+            result = store(base64.b64decode(req["archive"], validate=True), bool(req.get("missing_nodes")))
+        else:
             raise ValueError("unknown operation")
-        result = store(base64.b64decode(req["archive"], validate=True), bool(req.get("missing_nodes")))
         print(json.dumps({"ok": True, "result": result}))
 
 

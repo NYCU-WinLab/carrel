@@ -586,11 +586,25 @@ func TestPrivateSiteApprovalAndLabRows(t *testing.T) {
 // A restored older store hands out neither the id nor the octet of a site
 // approved after its backup: the marks file is outside the store (#1155).
 func TestPrivateSiteApprovalAfterARestore(t *testing.T) {
-	p, _ := fixture(t)
+	p, b := fixture(t)
 	withPairing(t, p)
 	srv, client := pairingServer(t, p, unlimited())
 	admin := person("root", true)
-	first := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)["site"])
+	// Each approval copies the marks to the backup host (#1236).
+	var offsite []D
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "site_marks" && target == "carrel-backup" {
+			offsite = append(offsite, r)
+			return D{"next_site_id": r["next_site_id"], "next_octet": r["next_octet"]}, nil
+		}
+		return inner(r, target)
+	}
+	approved := p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)
+	first := obj(approved["site"])
+	if len(offsite) != 1 || integer(offsite[0]["next_site_id"]) != integer(first["id"])+1 || approved["site_marks_offsite"] != nil {
+		t.Fatalf("marks off site: %v %s", offsite, encoded(approved))
+	}
 	// The restore: the row, the sequence and the store's mark are gone.
 	p.Store.Exec(`DELETE FROM paired_sites`)
 	p.Store.Exec(`DELETE FROM sqlite_sequence WHERE name='paired_sites'`)
@@ -600,8 +614,20 @@ func TestPrivateSiteApprovalAfterARestore(t *testing.T) {
 	if integer(second["id"]) <= integer(first["id"]) || second["prefix"] != "10.2.0.0/16" {
 		t.Fatalf("after a restore: %v then %v", first, second)
 	}
-	// Without the file, approval refuses rather than guess.
+	// A backup host that does not answer leaves the approval standing, and says so.
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "site_marks" {
+			return nil, errors.New("unreachable")
+		}
+		return inner(r, target)
+	}
 	must(p.Store.PairedSiteState(integer(second["id"]), siteRevoked))
+	third := p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, admin)
+	if obj(third["site"])["state"] != siteActive || obj(third["site_marks_offsite"])["stored"] != false {
+		t.Fatalf("an unreachable backup host: %s", encoded(third))
+	}
+	must(p.Store.PairedSiteState(integer(obj(third["site"])["id"]), siteRevoked))
+	// Without the file, approval refuses rather than guess.
 	id := fileSite(t, p, client, srv.URL)
 	p.Config.SiteMarksFile = ""
 	if r := p.Execute(context.Background(), "request_approve", D{"id": id}, admin); failure(r)["code"] != "unavailable" {
