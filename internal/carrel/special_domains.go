@@ -212,7 +212,7 @@ func (e *Execution) checkName(t D, kind, name, ignore, ignoreGrant string) (stri
 		fail("invalid", "This name is in no zone carrel manages", D{"recovery": "revise_request"})
 	}
 	if zone == specialZone {
-		e.requireSiteNames()
+		e.requireSiteNamesFor(kind)
 	}
 	if !e.zoneOpen(zone, integer(t["n"])) {
 		fail("forbidden", "This zone is not open to this tenant", D{"recovery": "revise_request"})
@@ -368,8 +368,13 @@ func (e *Execution) DomainRequest(a, w, t D) D { return e.FileRequest(domainRequ
 func (e *Execution) approveDomain(tool string, a, w, r, t D) D {
 	dry := boolean(a["dry_run"])
 	if tool == "request_approve" {
-		// A grant is a name to serve. A rejection stays open (#991).
-		e.P.requireNamed("domains")
+		// A grant is a name to serve. A rejection stays open (#991). An
+		// SRV name needs no gateway (#1005).
+		if r["domain_kind"] == "srv" {
+			e.P.requireNamed("srv_names")
+		} else {
+			e.P.requireNamed("domains")
+		}
 		zone, existing := e.checkSpecialName(t, str(r["domain_kind"]), str(r["name"]), str(r["id"]))
 		r["zone"] = zone
 		if existing && !boolean(a["adopt"]) {

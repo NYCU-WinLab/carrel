@@ -55,9 +55,17 @@ const zoneProbeOwner = "carrel:zone-probe"
 // no gateway or no DNS provider. Whatever plans such a name calls it before
 // it writes anything: the certificate and the record come later, outside the
 // request.
-func (e *Execution) requireSiteNames() {
+func (e *Execution) requireSiteNames() { e.requireSiteNamesFor("") }
+
+// requireSiteNamesFor is requireSiteNames for a name of kind: an SRV name
+// points at a public port and needs no gateway (#1005).
+func (e *Execution) requireSiteNamesFor(kind string) {
 	// Before the provider: a name needs the gateway that serves it.
-	e.P.requireNamed("domains")
+	if kind == "srv" {
+		e.P.requireNamed("srv_names")
+	} else {
+		e.P.requireNamed("domains")
+	}
 	e.P.requireNamed("site_names")
 	requireProviderKeys(zoneAccess{ID: e.P.Config.CloudflareZone, Token: e.P.Config.CloudflareToken})
 }

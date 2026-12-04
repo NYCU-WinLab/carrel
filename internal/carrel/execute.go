@@ -89,7 +89,9 @@ func (e *Execution) Dispatch(tool string, a, w D) (D, any) {
 	}
 	dry := boolean(a["dry_run"])
 	e.awaitFreezePlugin(tool)
-	if !named("admin_tools", tool) {
+	if srvCall(tool, a) {
+		e.P.requireNamed("srv_names")
+	} else if !named("admin_tools", tool) {
 		e.P.requireFeature(tool, e.namedSite(tool, a)...)
 	}
 	switch tool {

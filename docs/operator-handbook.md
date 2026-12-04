@@ -333,19 +333,24 @@ With `--release` and `--config`, `install.sh` also does step 4 and installs the 
    the tenant resolver alone, with no Caddy; the node forwards no port 80 or 443 to it; carrel
    sends it the hosts file only; and `domain_add`, `domain_request`, `domain_transfer`,
    `domain_proxy`, `zone_add`, an HTTPS publication, a service preview and `service_link` with
-   previews fail with `unsupported` (feature `domains`). The 2 files must agree:
+   previews fail with `unsupported` (feature `domains`). An SRV name is the exception (feature
+   `srv_names`, #1005): it points at a public port the node forwards, so `domain_request` with
+   kind `srv`, its approval and `domain_add` under the grant still work, and the start check
+   does not count it. The 2 files must agree:
    `gateway-sync.py` takes the hosts alone only where it finds no Caddy, and refuses it where
    Caddy is installed, so a mismatch shows as a failed gateway sync. Carrel does not start
-   with `no_gateway` while published names remain: remove them with `domain_remove` first.
+   with `no_gateway` while published names other than SRV names remain: remove them with
+   `domain_remove` first.
    Converting a site that has a gateway to none, in order:
-   1. Remove every published name with `domain_remove`.
+   1. Remove every published name except SRV names with `domain_remove`.
    2. Set `"no_gateway": true` in the site file and in `config.json`.
    3. On the node, run `pct exec 101 -- systemctl disable --now caddy` and
       `pct exec 101 -- rm /usr/local/bin/caddy`. `bootstrap-platform.py` stops and says so
       where it still finds Caddy.
    4. Run `bootstrap-platform.py`, then restart carrel. The next grant maintenance pass
       removes the address record of each grant that carrel wrote; carrel approves no domain
-      request and publishes no new record. A record carrel did not write stays.
+      request but an SRV one, and publishes no new address record. A record carrel did not write
+      stays.
 
    Converting a site with no gateway to one, in order:
    1. Remove `no_gateway` from the site file and from `config.json`.

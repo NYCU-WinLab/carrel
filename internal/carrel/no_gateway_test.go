@@ -275,3 +275,63 @@ func TestNoGatewayGrantsNothingAndPublishesNothing(t *testing.T) {
 		t.Fatal("maintenance wrote nothing with a gateway")
 	}
 }
+
+// An SRV name points at a public port the node forwards, so a site with no
+// gateway serves it: request, approval and domain_add work, the record is
+// written, and the start check does not count it (#1005). Every other kind
+// is still refused.
+func TestNoGatewayServesSRVNames(t *testing.T) {
+	p, b, _ := originFixture(t)
+	dns := &statefulDNS{records: map[string][]D{}, list: true}
+	p.Config.CloudflareAPI = dns.serve(t).URL
+	p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
+	p.sshProbe = func(context.Context, D) bool { return true }
+	rec := &recorder{fakeBackend: b, p: p}
+	p.Backend = rec
+	rec.startGuests(t)
+	runQueue(p)
+	p.Config.NoGateway = true
+	app := NewApp(p, nil)
+	ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
+	key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGoldenGoldenGoldenGoldenGoldenGoldenGold golden"
+	assertOK(t, app.Call(ctx, "machine_create", D{"name": "web", "image": "debian-13", "size": "small", "ssh_keys": []any{key}}, alice))
+	port := app.Call(ctx, "port_request", D{"public_port": 25565, "reason": "minecraft"}, alice)
+	assertOK(t, port)
+	assertOK(t, app.Call(ctx, "request_approve", D{"id": obj(port["request"])["id"]}, admin))
+	assertOK(t, app.Call(ctx, "port_open", D{"machine": "web", "port": 25565, "proto": "tcp", "public_port": 25565}, alice))
+
+	// Any other kind is the gateway's.
+	for _, kind := range []string{"exact", "wildcard", "delegated"} {
+		name := map[string]string{"exact": "mc.winlab.tw", "wildcard": "*.mc.winlab.tw", "delegated": "*.d.winlab.tw"}[kind]
+		failure := obj(app.Call(ctx, "domain_request", D{"name": name, "kind": kind, "reason": "a name"}, alice)["error"])
+		if failure["code"] != "unsupported" || failure["feature"] != "domains" {
+			t.Fatalf("%s: %s", kind, encoded(failure))
+		}
+	}
+	srv := app.Call(ctx, "domain_request", D{"name": "_minecraft._tcp.mc.winlab.tw", "kind": "srv", "reason": "minecraft"}, alice)
+	assertOK(t, srv)
+	assertOK(t, app.Call(ctx, "request_approve", D{"id": obj(srv["request"])["id"]}, admin))
+	added := app.Call(ctx, "domain_add", D{"machine": "web", "name": "_minecraft._tcp.mc.winlab.tw", "target_port": 25565}, alice)
+	if state := obj(added["operation"])["state"]; state != "succeeded" {
+		t.Fatalf("domain_add: %s", encoded(added))
+	}
+	p.execution(ctx).MaintainGrants()
+	dns.mu.Lock()
+	records := encoded(dns.records["_minecraft._tcp.mc.winlab.tw"])
+	dns.mu.Unlock()
+	if !strings.Contains(string(records), `"SRV"`) || !strings.Contains(string(records), "25565") {
+		t.Fatalf("SRV record: %s", records)
+	}
+	if problem := GatewayConflict(p.Store, p.Config); problem != "" {
+		t.Fatalf("an SRV name stopped the start: %s", problem)
+	}
+	// A sub name is still refused, and then it counts.
+	if failure := obj(obj(app.Call(ctx, "domain_add", D{"machine": "web", "sub": "app", "target_port": 8080}, alice)["operation"])["error"]); failure["feature"] != "domains" {
+		t.Fatalf("sub: %s", encoded(failure))
+	}
+	sites := dicts(app.Call(ctx, "catalog_get", D{}, alice)["sites"])
+	features := obj(sites[0]["features"])
+	if obj(features["srv_names"])["available"] != true || obj(features["domains"])["available"] != false {
+		t.Fatalf("catalog: %s", encoded(features))
+	}
+}
