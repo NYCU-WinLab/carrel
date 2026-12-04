@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 )
 
 // An admin approves a private site request filed by a redeem (#1093): the
@@ -259,6 +260,7 @@ func (e *Execution) approvePrivateSite(dry bool, w, r, t D) D {
 		out = D{"request": publicRequests([]D{r})[0], "dry_run": false,
 			"site": D{"id": id, "name": name, "kind": siteKindPrivate, "state": siteActive, "prefix": privatePrefix(octet), "node": carrel}}
 	})
+	e.P.siteMarksChanged()
 	return out
 }
 
@@ -309,4 +311,72 @@ func (e *Execution) refusePrivatePool(n int, prefix netip.Prefix) {
 			fail("invalid", "Private subnet overlaps a private site's address pool", D{"recovery": "revise_request"})
 		}
 	}
+}
+
+// siteMarksChanged wakes the sync that copies the marks to the backup host.
+func (p *Platform) siteMarksChanged() {
+	if p.siteMarksWake == nil {
+		return
+	}
+	select {
+	case p.siteMarksWake <- struct{}{}:
+	default:
+	}
+}
+
+// siteMarksHostProblem says why there is no backup host to copy to; tests
+// replace it, as their backend has no SSH configuration.
+var siteMarksHostProblem = (*Platform).backupHostProblem
+
+// siteMarksSyncEvery is how often the sync sends the marks again.
+var siteMarksSyncEvery = time.Hour
+
+// startSiteMarksSync copies the marks to the backup host at start (which
+// seeds a site upgraded with marks already handed out), after each approval,
+// and every hour (#1236). site-marks.json lives in CT 100,
+// so a rebuilt CT 100 would otherwise hand the same id and octet out again.
+// It runs outside the writer: a slow backup host holds nothing.
+func (p *Platform) startSiteMarksSync() {
+	// A backup host added later is found on the next pass.
+	if p.Config.SiteMarksFile == "" {
+		return
+	}
+	p.siteMarksWake = make(chan struct{}, 1)
+	p.wg.Add(1)
+	go func() {
+		defer p.wg.Done()
+		for {
+			p.syncSiteMarks()
+			select {
+			case <-p.ctx.Done():
+				return
+			case <-p.siteMarksWake:
+			case <-time.After(siteMarksSyncEvery):
+			}
+		}
+	}()
+}
+
+// syncSiteMarks sends the marks, every pass: a backup host replaced since
+// the last copy gets them again within the hour. It says whether a copy
+// landed, or there was nothing to send.
+func (p *Platform) syncSiteMarks() bool {
+	if siteMarksHostProblem(p) != "" {
+		return false
+	}
+	var m siteMarks
+	if problem := attempt(func() { m = p.execution(p.ctx).readSiteMarks() }); problem != nil {
+		return false
+	}
+	if m == (siteMarks{}) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(p.ctx, 30*time.Second)
+	defer cancel()
+	if _, err := p.Backend.Call(ctx, D{"op": "site_marks", "next_site_id": m.NextSiteID, "next_octet": m.NextOctet}, "carrel-backup"); err != nil {
+		slog.Warn("site_marks_offsite_failed", "error", err.Error(), "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
+		return false
+	}
+	slog.Info("site_marks_offsite", "next_site_id", m.NextSiteID, "next_octet", m.NextOctet)
+	return true
 }

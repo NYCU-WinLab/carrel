@@ -72,3 +72,31 @@ def test_incomplete_archive_does_not_replace_the_one_of_the_day(tmp_path, monkey
     assert result["result"]["kept"] is True
     (stored,) = module.BASE.glob("control-*.tar.gz")
     assert stored.read_bytes() == first
+
+
+def test_keeps_the_larger_of_each_site_mark(tmp_path, monkeypatch, capsys):
+    module = load(tmp_path, monkeypatch)
+    result = send(module, monkeypatch, capsys, {"op": "site_marks", "next_site_id": 5, "next_octet": 9})
+    assert result == {"ok": True, "result": {"next_site_id": 5, "next_octet": 9}}
+    # A restored control plane with older marks never lowers them.
+    result = send(module, monkeypatch, capsys, {"op": "site_marks", "next_site_id": 3, "next_octet": 12})
+    assert result["result"] == {"next_site_id": 5, "next_octet": 12}
+    stored = module.BASE / "site-marks.json"
+    assert json.loads(stored.read_text()) == {"next_octet": 12, "next_site_id": 5}
+    assert stored.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"next_site_id": "5", "next_octet": 1},
+        {"next_site_id": -1, "next_octet": 1},
+        {"next_octet": 1},
+        {"next_site_id": True, "next_octet": 1},
+        {"next_site_id": 1, "next_octet": 101},
+    ],
+)
+def test_refuses_bad_site_marks(tmp_path, monkeypatch, capsys, bad):
+    module = load(tmp_path, monkeypatch)
+    with pytest.raises(ValueError):
+        send(module, monkeypatch, capsys, {"op": "site_marks", **bad})

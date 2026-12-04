@@ -874,3 +874,52 @@ func TestSitePairNeedsTheListener(t *testing.T) {
 		t.Fatalf("%v", r)
 	}
 }
+
+// The marks go to the backup host on every pass, a failed copy is sent
+// again, and an approval wakes the sync (#1236).
+func TestSiteMarksSyncToTheBackupHost(t *testing.T) {
+	p, b := fixture(t)
+	withPairing(t, p)
+	srv, client := pairingServer(t, p, unlimited())
+	host := "no backup host"
+	saved := siteMarksHostProblem
+	siteMarksHostProblem = func(*Platform) string { return host }
+	t.Cleanup(func() { siteMarksHostProblem = saved })
+	var sent []D
+	down := false
+	inner := b.call
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "site_marks" && target == "carrel-backup" {
+			if down {
+				return nil, errors.New("unreachable")
+			}
+			sent = append(sent, r)
+			return D{}, nil
+		}
+		return inner(r, target)
+	}
+	p.siteMarksWake = make(chan struct{}, 1)
+	site := obj(p.Execute(context.Background(), "request_approve", D{"id": fileSite(t, p, client, srv.URL)}, person("root", true))["site"])
+	select {
+	case <-p.siteMarksWake:
+	default:
+		t.Fatal("an approval did not wake the sync")
+	}
+	// No backup host yet: nothing goes, and one added later is used.
+	if p.syncSiteMarks() || len(sent) != 0 {
+		t.Fatal("marks went with no backup host")
+	}
+	host = ""
+	down = true
+	if p.syncSiteMarks() || len(sent) != 0 {
+		t.Fatal("a failed copy counted as sent")
+	}
+	down = false
+	if !p.syncSiteMarks() || len(sent) != 1 || integer(sent[0]["next_site_id"]) != integer(site["id"])+1 {
+		t.Fatalf("copy: %v", sent)
+	}
+	// Sent again each pass, for a backup host replaced meanwhile.
+	if !p.syncSiteMarks() || len(sent) != 2 {
+		t.Fatal("the marks were not sent again")
+	}
+}
