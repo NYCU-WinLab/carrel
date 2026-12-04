@@ -3,6 +3,7 @@ package carrel
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -21,7 +22,13 @@ func TestReadSmallFile(t *testing.T) {
 	if _, data, err := readSmallFile(small, 64); err != nil || string(data) != "key" {
 		t.Fatalf("small: %q %v", data, err)
 	}
-	for _, path := range []string{big, fifo, dir} {
+	sock := filepath.Join(dir, "sock")
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, path := range []string{big, fifo, dir, sock} {
 		if _, _, err := readSmallFile(path, 64); !errors.Is(err, errNotSmallFile) {
 			t.Fatalf("%s: %v", path, err)
 		}

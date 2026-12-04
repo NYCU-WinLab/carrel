@@ -237,6 +237,11 @@ var errNotSmallFile = errors.New("not a regular file within the limit")
 func readSmallFile(path string, limit int64) (fs.FileInfo, []byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		// A socket or another kind that cannot be opened is skipped like
+		// any other file that is not regular.
+		if info, statErr := os.Stat(path); statErr == nil && !info.Mode().IsRegular() {
+			return nil, nil, errNotSmallFile
+		}
 		return nil, nil, err
 	}
 	defer f.Close()
