@@ -1246,10 +1246,15 @@ def site_nft(sites):
         # (#1143, RFC 1191): related to that flow by conntrack, whose first
         # direction must be one this site was allowed. No blanket related
         # accept: any other ICMP error still drops.
+        # The outer addresses are bound too: every site shares SITE_DEV, so
+        # an error into the lab must come from this site's /24 and go to the
+        # flow's lab end, and one into the site the other way round. Else a
+        # site could forge an error naming another site's flow.
         frag = "icmp type destination-unreachable icmp code frag-needed ct state related"
         for src, dst in dict.fromkeys(flows):
-            ingress.append(f'iifname "{dev}" {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
-            egress.append(f'oifname "{dev}" {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
+            lab_end = dst if src == own else src
+            ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab_end} {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
+            egress.append(f'oifname "{dev}" ip saddr {lab_end} ip daddr {own} {frag} ct original ip saddr {src} ct original ip daddr {dst} accept')
     return f"""add table inet carrel_site
 flush table inet carrel_site
 table inet carrel_site {{
