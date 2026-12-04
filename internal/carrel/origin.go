@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -106,9 +108,17 @@ func (e *Execution) maintenanceReconciles() bool {
 			continue
 		}
 		var held any
+		var inventory D
 		if err := attempt(func() {
-			held = obj(obj(e.Call(D{"op": "inventory"}, st.first().Target))["desired"])["revision"]
+			inventory = obj(e.Call(D{"op": "inventory"}, st.first().Target))
+			held = obj(inventory["desired"])["revision"]
 		}); err != nil {
+			return false
+		}
+		// No revision is a fresh node only while its cluster runs no tenant
+		// guest: a live node that never wrote one still holds tenants (#806).
+		if (held == nil || held == "") && holdsTenantGuests(inventory) {
+			slog.Error("origin_reconcile_refused", "type", "maintenance", "site", st.Name, "reason", "the cluster runs tenant guests this empty database did not create")
 			return false
 		}
 		// The revision sent, or while a send is unacknowledged the one the node
@@ -121,6 +131,28 @@ func (e *Execution) maintenanceReconciles() bool {
 	}
 	return true
 }
+
+// holdsTenantGuests says whether a node's inventory lists a guest carrel
+// made for a tenant: tagged carrel and tenant-N, as node-agent tags them.
+// The list is /cluster/resources, so it covers every node of the cluster.
+func holdsTenantGuests(inventory D) bool {
+	for _, g := range dicts(inventory["resources"]) {
+		if g["type"] != "qemu" && g["type"] != "lxc" {
+			continue
+		}
+		carrel, tenant := false, false
+		for _, tag := range strings.Split(str(g["tags"]), ";") {
+			carrel = carrel || tag == "carrel"
+			tenant = tenant || tenantTag.MatchString(tag)
+		}
+		if carrel && tenant {
+			return true
+		}
+	}
+	return false
+}
+
+var tenantTag = regexp.MustCompile(`^tenant-[0-9]+$`)
 
 // MaintainOrigin keeps the origin certificate fresh and moves carrel's record
 // to the site's address once the gateway holds a valid certificate for it.
