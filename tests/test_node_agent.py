@@ -1690,6 +1690,7 @@ def backfill_setup(
     monkeypatch.setattr(module, "disk_volume", lambda m: {"disk_volume": "local-zfs:vm-10100-disk-0"})
     monkeypatch.setattr(module, "power_status", lambda m: power)
     monkeypatch.setattr(module, "free_nbd", lambda: "/dev/nbd0")
+    monkeypatch.setattr(module, "wait_nbd_size", lambda device: calls.append(["wait_nbd_size", device]))
     monkeypatch.setattr(module, "root_partitions", lambda device: [(device + "p1", fstype)])
     real_mkdtemp = module.tempfile.mkdtemp
     parents = []
@@ -1740,6 +1741,41 @@ def backfill_setup(
     monkeypatch.setattr(module, "run", run)
     module.backfill_parents = parents
     return module, guest, calls
+
+
+def test_ca_backfill_waits_for_the_nbd_size_before_reading_partitions(monkeypatch, tmp_path):
+    module, _, calls = backfill_setup(monkeypatch, tmp_path)
+    module.ca_backfill(dict(MACHINE, ssh_user_ca=CA, ca_principals=["alice"]))
+    names = [c[0] for c in calls if c[0] in ("qemu-nbd", "wait_nbd_size", "udevadm", "mount")]
+    assert names[:4] == ["qemu-nbd", "wait_nbd_size", "udevadm", "mount"]
+
+
+def test_wait_nbd_size_returns_once_the_kernel_reports_a_size(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    size = tmp_path / "nbd0" / "size"
+    size.parent.mkdir()
+    size.write_text("0\n")
+    reads = []
+
+    def sleep(_):
+        reads.append(1)
+        if len(reads) == 3:
+            size.write_text("20971520\n")
+
+    monkeypatch.setattr(module.time, "sleep", sleep)
+    module.wait_nbd_size("/dev/nbd0", sysfs=str(tmp_path))
+    assert len(reads) == 3
+
+
+def test_wait_nbd_size_gives_up_and_names_the_device(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    (tmp_path / "nbd0").mkdir()
+    (tmp_path / "nbd0" / "size").write_text("0\n")
+    clock = iter(range(100))
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    with pytest.raises(module.CommandFailure, match="nbd0 still has no size"):
+        module.wait_nbd_size("/dev/nbd0", timeout=5, sysfs=str(tmp_path))
 
 
 def test_ca_backfill_writes_the_ca_files_and_reporter_and_is_idempotent(monkeypatch, tmp_path):
