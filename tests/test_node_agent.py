@@ -705,6 +705,17 @@ def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
     assert "iifname" not in output.split("chain postrouting")[0]
     with pytest.raises(ValueError):
         module.ports_nft({"ports": []}, "10.9.0.1", jump_port=2222, entry_iface='vmbr0" accept')
+    with pytest.raises(ValueError):
+        module.ports_nft({"ports": []}, "10.9.0.1", jump_port=2222, entry_iface=["vmbr0", 'x" accept'])
+    # An uplink apart from the underlay takes the entry too (#1289).
+    both = module.ports_nft(
+        {"ports": []},
+        "10.9.0.1",
+        jump_port=module.PRIVATE_JUMP_PORT,
+        entry_iface=module.entry_interfaces({"underlay_interface": "vmbr0", "uplink_interface": "eno2"}),
+    )
+    assert 'iifname { "eno2", "vmbr0" } ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22' in both
+    assert module.entry_interfaces({"underlay_interface": "vmbr0"}) == ["vmbr0"]
     assert "dport 22 " not in rules
     assert str(module.PAIRING_PORT) not in rules
     assert "10.200.0.4" not in output.split("chain postrouting")[0]
