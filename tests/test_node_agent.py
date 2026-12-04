@@ -3158,7 +3158,12 @@ def test_site_nft_scopes_every_reply_to_its_flow():
     module = load("node-agent.py")
     rules = module.site_nft(SITE_STAR)
     dev = module.SITE_DEV
-    assert "related" not in rules and "ct state established" not in rules
+    assert "ct state established" not in rules
+    # The only related packets are frag-needed of an allowed flow (#1143).
+    related = [line for line in rules.splitlines() if "related" in line]
+    assert related and all(
+        "icmp code frag-needed ct state related ct original ip saddr" in r for r in related
+    )
     for line in rules.splitlines():
         if "ct direction reply" in line:
             assert "ip saddr 10." in line and "ip daddr 10." in line and "sport" in line
@@ -3447,3 +3452,29 @@ def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypa
     assert json.loads((tmp_path / "desired-revision.json").read_text()) == {"revision": "old"}
     # The pending marker stays, so a boot replay does not bring the old star back.
     assert (tmp_path / "reconcile.pending").exists()
+
+
+def test_site_nft_passes_frag_needed_for_allowed_flows_only():
+    # Path MTU discovery across the tunnel (#1143): fragmentation-needed
+    # related to an allowed flow passes both ways; no other related packet.
+    module = load("node-agent.py")
+    rules = module.site_nft(SITE_STAR)
+    frag = "icmp type destination-unreachable icmp code frag-needed ct state related"
+    dev = module.SITE_DEV
+    for own, src, dst in [
+        ("10.11.3.0/24", "10.11.3.0/24", "10.200.3.20"),
+        ("10.12.4.0/24", "10.12.4.0/24", module.SITE_JUMP),
+        ("10.11.3.0/24", "10.200.3.0/24", "10.11.3.0/24"),
+    ]:
+        lab_end = dst if src == own else src
+        # The outer addresses bind the error to this site: another site
+        # cannot forge one that names this site's flow.
+        ct = f"ct original ip saddr {src} ct original ip daddr {dst} accept"
+        assert f'iifname "{dev}" ip saddr {own} ip daddr {lab_end} {frag} {ct}' in rules
+        assert f'oifname "{dev}" ip saddr {lab_end} ip daddr {own} {frag} {ct}' in rules
+    # The restricted site has no flow with its owner's lab.
+    assert "ct original ip saddr 10.12.4.0/24 ct original ip daddr 10.200.4.0/24" not in rules
+    for line in rules.splitlines():
+        if "related" in line:
+            assert frag in line and "ct original ip saddr" in line, line
+            assert line.strip().startswith((f'iifname "{dev}" ip saddr ', f'oifname "{dev}" ip saddr ')), line
