@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,52 +73,19 @@ func TestARefusalCarriesNoBody(t *testing.T) {
 	}
 }
 
-func TestAV2TokenSecretAloneIsRedacted(t *testing.T) {
-	if got := redact("invalid secret 0123456789ABCDEF0123456789abcdef", "Bearer nbt_abcdefgh.0123456789abcdef0123456789abcdef"); strings.Contains(got, "0123456789") {
-		t.Fatal(got)
-	}
-}
-
-func TestATokenOfOtherBytesWithholdsTheBody(t *testing.T) {
-	if got := redact("bad request", "Token \xff\xfe0123456789abcdef"); got != "(body withheld)" {
-		t.Fatal(got)
-	}
-}
-
-// Only NetBox's own error text reaches the error: a proxy's echo of the
-// token, encoded or cut short, never does (#1243).
-func TestOnlyNetBoxErrorTextReachesTheError(t *testing.T) {
+// No body reaches the error, whatever its status or shape: an echo of the
+// token can hide in any form and any field (#1243).
+func TestNoBodyReachesTheError(t *testing.T) {
 	auth := "Token 0123456789abcdefABCDEF0123456789abcdef01"
-	token := strings.Fields(auth)[1]
 	b64 := base64.StdEncoding.EncodeToString([]byte(auth))
-	for _, c := range []struct {
-		status int
-		body   string
-		want   string
-	}{
-		{400, `{"detail":"A device with this name already exists."}`, "detail: A device with this name already exists."},
-		{400, `{"slug":["Enter a valid slug."],"name":["This field is required."]}`, "name: This field is required.; slug: Enter a valid slug."},
-		{400, `[{"name":["This field is required."]},{}]`, "name: This field is required."},
-		{409, `{"detail":"Conflict."}`, "detail: Conflict."},
-		// A NetBox-shaped body that carries a token form, in any field.
-		{400, `{"token":["` + b64 + `"]}`, "(body withheld)"},
-		{400, `{"detail":"denied for ` + token[:12] + `"}`, "(body withheld)"},
-		{400, `{"detail":"denied for Token ` + token + `"}`, "(body withheld)"},
-		{400, `{"name":[{"nested":"` + token + `"}]}`, "(body withheld)"},
-		{400, `{"Bad-Key":["x"]}`, "(body withheld)"},
-		// A proxy's statuses and its own text.
-		{407, `{"detail":"Proxy authentication required."}`, "(body withheld)"},
-		{502, `<html>upstream said ` + b64 + `</html>`, "(body withheld)"},
-		{500, `{"detail":"Server error."}`, "(body withheld)"},
-		{400, `denied for "` + auth + `"`, "(body withheld)"},
-		{400, ``, "(body withheld)"},
-	} {
-		got := errorDetail(c.status, []byte(c.body), nil, auth)
-		if got != c.want {
-			t.Errorf("%d %s: got %q, want %q", c.status, c.body, got, c.want)
+	for _, status := range []int{400, 404, 407, 409, 500, 502} {
+		for _, body := range []string{`{"detail":"A device with this name already exists."}`, `{"` + b64 + `":["x"]}`, `<html>` + b64 + `</html>`, ``} {
+			if got := errorDetail(status, []byte(body), nil); got != "(body withheld)" {
+				t.Errorf("%d %s: %q", status, body, got)
+			}
 		}
-		if strings.Contains(strings.ToLower(got), strings.ToLower(token[:8])) {
-			t.Errorf("%d %s: a part of the token got through: %q", c.status, c.body, got)
-		}
+	}
+	if got := errorDetail(400, nil, io.ErrUnexpectedEOF); got != "(body incomplete)" {
+		t.Error(got)
 	}
 }
