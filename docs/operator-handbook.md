@@ -1042,8 +1042,13 @@ what a disk rewind must find unchanged (#663).
   drops the machine, the record stays, keeps charging the tenant and counts against the first
   node's disk, and the plugin cannot delete it without the machine. Check the storage, remove the
   object by hand if it still exists, then forget the record with `plugin_record_forget`
-  (`tenant`, `vmid`, `record`, `confirm`). It only drops the record and is refused while a
-  machine or frozen machine has the VMID. Until then no new machine of the tenant gets that VMID.
+  (`tenant`, `vmid`, `plugin`, `kind`, `record`, `confirm`). It only drops the record and is
+  refused while a machine or frozen machine has the VMID, or while a delete of the record has not
+  ended (retry that delete first). Until then no new machine of the tenant gets that VMID.
+- The tool needs a record whose machine row is already gone. A VM deleted outside carrel while its
+  row is `ready` keeps its row: the sweep drops only rows already `deleting`, and `machine_delete`
+  refuses a machine whose plugin records hold `delete`. Disable the plugin object first (such as
+  `backup_disable`), or recreate the VM, before you delete it.
 - Each new run reads the guest's power again, so a retry never runs on a guest the last run
   brought back.
 - A run that succeeded is not repeated: when the guest does not come back, a retry only starts it.

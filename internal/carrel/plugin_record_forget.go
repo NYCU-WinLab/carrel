@@ -1,5 +1,7 @@
 package carrel
 
+import "slices"
+
 // ForgetPluginRecord drops a plugin object record whose machine is gone
 // (#680.1). A record of a kind that holds delete outlives its machine when the
 // sweep drops a VM that vanished outside carrel: it keeps charging the tenant
@@ -14,12 +16,15 @@ func (e *Execution) ForgetPluginRecord(a D) D {
 		fail("not_found", "Tenant not found")
 	}
 	n, vmid, name := integer(t["n"]), integer(a["vmid"]), str(a["record"])
+	plugin, kind := str(a["plugin"]), str(a["kind"])
 	if a["confirm"] != name {
 		fail("invalid", "confirm must equal the record name", D{"recovery": "revise_request"})
 	}
+	// Two plugins may each keep a record of the same name on one VMID: the
+	// plugin and kind name exactly one.
 	var found *pluginObject
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows, n) {
-		if o.VMID == vmid && o.Name == name && !o.Gone && !isFrozenRecord(o) {
+		if o.Plugin == plugin && o.Kind == kind && o.VMID == vmid && o.Name == name && !o.Gone && !isFrozenRecord(o) {
 			found = &o
 			break
 		}
@@ -31,9 +36,12 @@ func (e *Execution) ForgetPluginRecord(a D) D {
 		fail("conflict", "The machine still exists; delete the object through its plugin", D{"recovery": "revise_request"})
 	}
 	if found.DeletingBy != "" {
-		for _, op := range e.S.ActiveOperations() {
-			if op["id"] == found.DeletingBy {
-				fail("conflict", "A delete of this record is running; wait for it to end", D{"recovery": "retry", "operation": found.DeletingBy})
+		// A delete that failed after its start was sent, with no end heard,
+		// may still be running on the node: retry it to learn how it ended.
+		if op := e.S.Get("operations", found.DeletingBy); op != nil {
+			plug := obj(op["plugin"])
+			if !slices.Contains(terminal, str(op["state"])) || (boolean(plug["start_sent"]) && !boolean(plug["ended"])) {
+				fail("conflict", "A delete of this record has not ended; wait for it, or retry it with operation_retry", D{"recovery": "retry", "operation": found.DeletingBy})
 			}
 		}
 	}
@@ -42,5 +50,5 @@ func (e *Execution) ForgetPluginRecord(a D) D {
 		return merge(out, D{"dry_run": true, "forgotten": false})
 	}
 	e.S.Remove(pluginObjectRows, found.ID)
-	return merge(out, D{"dry_run": false, "forgotten": true})
+	return merge(out, D{"dry_run": false, "forgotten": true, "quota_after": e.Quota(t, "")})
 }

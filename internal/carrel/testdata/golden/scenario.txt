@@ -614,8 +614,8 @@ db audit id=<id> at=<at> actor=root tenant=null tool=machine_ca_backfill args={"
 db audit id=<id> at=<at> actor=alice tenant=null tool=machine_ca_backfill args={"dry_run":true,"tenant":"alice"} outcome=forbidden
 db audit id=<id> at=<at> actor=root tenant=null tool=machine_unfence args={"confirm":"api","machine":"api","tenant":"alice"} outcome=conflict
 db audit id=<id> at=<at> actor=alice tenant=null tool=machine_unfence args={"confirm":"api","machine":"api","tenant":"alice"} outcome=forbidden
-db audit id=<id> at=<at> actor=root tenant=null tool=plugin_record_forget args={"confirm":"s1","dry_run":true,"record":"s1","tenant":"alice","vmid":10199} outcome=not_found
-db audit id=<id> at=<at> actor=alice tenant=null tool=plugin_record_forget args={"confirm":"s1","record":"s1","tenant":"alice","vmid":10199} outcome=forbidden
+db audit id=<id> at=<at> actor=root tenant=null tool=plugin_record_forget args={"confirm":"s1","dry_run":true,"kind":"snapshot","plugin":"snapshot","record":"s1","tenant":"alice","vmid":10199} outcome=not_found
+db audit id=<id> at=<at> actor=alice tenant=null tool=plugin_record_forget args={"confirm":"s1","kind":"snapshot","plugin":"snapshot","record":"s1","tenant":"alice","vmid":10199} outcome=forbidden
 db audit id=<id> at=<at> actor=root tenant=null tool=node_drain args={"node":"carrel01"} outcome=unsupported
 db audit id=<id> at=<at> actor=root tenant=null tool=node_undrain args={"node":"carrel01"} outcome=ok
 db audit id=<id> at=<at> actor=root tenant=null tool=site_revoke args={"dry_run":true,"site":"nobody"} outcome=not_found

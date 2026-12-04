@@ -3193,7 +3193,7 @@
     },
     {
       "name": "plugin_record_forget",
-      "description": "Admin: forget a plugin object record whose machine is gone. A record whose kind holds delete, such as a snapshot, outlives a VM that vanished outside carrel: it keeps charging the tenant and counting against node disk, and its plugin cannot delete it without the machine. Check the storage first: only the record goes, no plugin is asked to delete anything, so an object that still exists must be removed by hand. Refused while a machine or frozen machine has the VMID, and while a delete of the record runs. confirm must equal the record name. dry_run shows the record.",
+      "description": "Admin: forget a plugin object record whose machine is gone. A record whose kind holds delete, such as a snapshot, outlives a VM that vanished outside carrel: it keeps charging the tenant and counting against node disk, and its plugin cannot delete it without the machine. Check the storage first: only the record goes, no plugin is asked to delete anything, so an object that still exists must be removed by hand. plugin, kind, vmid and record name exactly one record. Refused while a machine or frozen machine has the VMID, and while a delete of the record has not ended. confirm must equal the record name. dry_run shows the record.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3206,6 +3206,18 @@
             "minimum": 100,
             "maximum": 999999999,
             "description": "The VMID the record names."
+          },
+          "plugin": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The plugin that keeps the record, such as snapshot."
+          },
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The record's kind within its plugin, such as snapshot."
           },
           "record": {
             "type": "string",
@@ -3226,6 +3238,8 @@
         "required": [
           "tenant",
           "vmid",
+          "plugin",
+          "kind",
           "record",
           "confirm"
         ],
