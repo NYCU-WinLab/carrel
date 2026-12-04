@@ -294,7 +294,8 @@ def end_revoked_sessions(name, lines):
     rules let those in, and a password session (the setup's host lines) is
     left alone. It runs on every report, after the reload is done, so a
     failed run is tried again."""
-    allowed = [line.split() for line in lines]
+    # The certificate rules only: their hostnossl reject twins let no one in.
+    allowed = [line.split() for line in lines if line.startswith("hostssl ")]
     keep = ", ".join(f"('{name}', '{role}', '{ip.removesuffix('/32')}')" for _, _, role, ip, _ in allowed)
     sql = (
         "select count(pg_terminate_backend(a.pid)) from pg_stat_activity a"
