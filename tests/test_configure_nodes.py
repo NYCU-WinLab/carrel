@@ -753,7 +753,14 @@ def test_the_jump_host_takes_both_keys_as_a_forced_command(monkeypatch):
         return ""
 
     monkeypatch.setattr(module, "run", run)
-    assert module.jump("ssh-ed25519 SERVICE", "ssh-ed25519 NODE") == "ssh-ed25519 HOSTKEY"
+    assert module.jump("TOKEN", "ssh-ed25519 SERVICE", "ssh-ed25519 NODE") == "ssh-ed25519 HOSTKEY"
+    # The login check: the script, the url, and the token on stdin (never in the arguments).
+    assert ("pct", "push", "102", module.JUMP_ACCESS, module.JUMP_ACCESS, "--perms", "755") in [
+        a for a, _ in calls
+    ]
+    token = next((a, i) for a, i in calls if i == "TOKEN\n")
+    assert "TOKEN" not in " ".join(token[0]) and "access-token" in token[0][-1]
+    assert module.JUMP_ACCESS_URL in next(a[-1] for a, _ in calls if "access-url" in a[-1])
     written = next(i for a, i in calls if i and "authorized_keys.carrel-next" in a[-1])
     assert written.splitlines() == [
         "ssh-ed25519 ADMIN admin",
@@ -1730,3 +1737,12 @@ def test_a_private_site_takes_no_ssh_push(monkeypatch, tmp_path, capsys):
     module.main()
     assert calls == []
     assert json.loads(capsys.readouterr().out) == {"private": True, "pushed": []}
+
+
+def test_the_jump_access_token_is_made_once_in_ct_100_and_the_config_names_it(monkeypatch):
+    module = load("configure-nodes.py")
+    seen = []
+    monkeypatch.setattr(module, "ct", lambda *a, **k: seen.append(a) or "abc123\n")
+    assert module.jump_access_token() == "abc123"
+    script = seen[0][-1]
+    assert "if ! [ -s $f ]" in script and module.JUMP_ACCESS_TOKEN in script and "chmod 600" in script

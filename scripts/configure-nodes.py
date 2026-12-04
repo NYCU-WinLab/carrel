@@ -106,15 +106,22 @@ def drop_host(text, alias):
 
 JUMP_SYNC = "/usr/local/lib/carrel/jump-sync.py"
 JUMP_CERT = "/usr/local/lib/carrel/jump-cert.py"
-# Lab certificates on the jump host, for the user ca: jump-cert.py turns a certificate's
-# principals into one line naming the machines they open (certs.json, which
-# jump-sync.py keeps). The script and its folder belong to root, as sshd
-# requires of an AuthorizedKeysCommand. The Match block keeps the command off `jump@`,
-# which would otherwise start python3 for every key before authentication; a Match
-# ends with its drop-in file, so nothing read after it is scoped to ca.
-JUMP_CERT_SSHD = f"""# Managed by carrel configure-nodes.py: lab certificates.
-Match User ca
-    AuthorizedKeysCommand {JUMP_CERT} %u %t %k
+JUMP_ACCESS = "/usr/local/lib/carrel/jump-access.py"
+# Where the jump host's sshd asks the control plane (CT 100) at each login (#1369), and the
+# shared token for it: one file in CT 100 that config.json names, one copy in CT 102.
+JUMP_ACCESS_URL = "http://10.200.0.3:8080/internal/jump-access"
+JUMP_ACCESS_TOKEN = "/etc/carrel/jump-access-token"
+JUMP_ACCESS_DIR = "/etc/carrel-jump"
+# Login-time check on the jump host, for the users `jump` and `ca`: jump-access.py asks the
+# control plane which authorized_keys lines fit the offered key or certificate. The pushed
+# files (/etc/carrel-jump/jump, certs.json via jump-cert.py) stay and sshd still reads the
+# keys file, so a control plane that is down or rolled back loses nothing and the old path
+# is one config revert away. The script and its folder belong to root, as sshd requires of
+# an AuthorizedKeysCommand. The Match block keeps the command off other users (root), and
+# a Match ends with its drop-in file, so nothing read after it is scoped to them.
+JUMP_CERT_SSHD = f"""# Managed by carrel configure-nodes.py: login-time access check.
+Match User jump,ca
+    AuthorizedKeysCommand {JUMP_ACCESS} %u %t %k
     AuthorizedKeysCommandUser nobody
 """
 AUTHORIZED = Path("/root/.ssh/authorized_keys")
@@ -883,12 +890,33 @@ def jump_cert_apply(f):
     )
 
 
-def jump(*keys):
+def jump_access_token():
+    """The shared token for the jump host's login check: made once in CT 100 (root and carrel
+    only), read again by every later run so a rerun keeps it. Never printed."""
+    return ct("sh", "-c",
+              f"set -e; umask 077; f={JUMP_ACCESS_TOKEN}; "
+              "if ! [ -s $f ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > $f.next && mv $f.next $f; fi; "
+              "chown carrel:carrel $f; chmod 600 $f; cat $f").strip()
+
+
+def jump(token, *keys):
     """Install jump-sync.py in CT 102 as the forced command for CT 100's keys (issue #98), as gateway() does."""
     run("pct", "exec", "102", "--", "install", "-d", "-m", "755", "/usr/local/lib/carrel")
     run("pct", "push", "102", JUMP_SYNC, JUMP_SYNC, "--perms", "755")
     run("pct", "push", "102", JUMP_CERT, JUMP_CERT, "--perms", "755")
-    run("pct", "exec", "102", "--", "chown", "root:root", JUMP_SYNC, JUMP_CERT)
+    run("pct", "push", "102", JUMP_ACCESS, JUMP_ACCESS, "--perms", "755")
+    run("pct", "exec", "102", "--", "chown", "root:root", JUMP_SYNC, JUMP_CERT, JUMP_ACCESS)
+    # The helper runs as nobody: the folder and the url stay root's, the token and the
+    # outage cache belong to nobody alone (jump-access.py accepts files owned by root or by
+    # the user it runs as, never writable by others).
+    run("pct", "exec", "102", "--", "sh", "-c",
+        f"set -e; umask 077; install -d -m 755 -o root -g root {JUMP_ACCESS_DIR}"
+        f" && install -d -m 700 -o nobody -g nogroup /var/lib/carrel-jump/access"
+        f" && printf '%s\\n' '{JUMP_ACCESS_URL}' > {JUMP_ACCESS_DIR}/access-url.next"
+        f" && chmod 644 {JUMP_ACCESS_DIR}/access-url.next && mv {JUMP_ACCESS_DIR}/access-url.next {JUMP_ACCESS_DIR}/access-url"
+        f" && cat > {JUMP_ACCESS_DIR}/access-token.next && chown nobody:nogroup {JUMP_ACCESS_DIR}/access-token.next"
+        f" && chmod 600 {JUMP_ACCESS_DIR}/access-token.next && mv {JUMP_ACCESS_DIR}/access-token.next {JUMP_ACCESS_DIR}/access-token",
+        input=token + "\n")
     # The certificate user: no keys file, so it takes only lab certificates.
     run("pct", "exec", "102", "--", "sh", "-c",
         "id ca >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent ca")
@@ -1199,7 +1227,7 @@ def main():
     if agents and not Path("/usr/local/lib/carrel/carrel-agent").exists():
         raise SystemExit("install the node programs here first (carrel-agent missing)")
     infra = [GATEWAY, JUMP] if site.get("ssh_jump") else [GATEWAY]
-    for program in [*PROGRAMS, "gateway-sync.py", *(["jump-sync.py", "jump-cert.py"] if site.get("ssh_jump") else [])]:
+    for program in [*PROGRAMS, "gateway-sync.py", *(["jump-sync.py", "jump-cert.py", "jump-access.py"] if site.get("ssh_jump") else [])]:
         if not Path("/usr/local/lib/carrel", program).exists():
             raise SystemExit(f"install the node programs here first ({program} missing)")
     # A wrong backup_target stops the run before anything changes.
@@ -1240,7 +1268,8 @@ def main():
     # 3. The gateway's forced command in CT 101.
     keys = [service, *([key] if key else [])]
     gateway_key = gateway(*keys)
-    jump_key = jump(*keys) if site.get("ssh_jump") else None
+    jump_token = jump_access_token() if site.get("ssh_jump") else None
+    jump_key = jump(jump_token, *keys) if jump_token else None
     # 4. CT 100: targets, pinned host keys, the node list.
     entries = []
     for n in nodes:
@@ -1261,7 +1290,8 @@ def main():
     client, certificates = listener_identity(site, agent_identity(site, nodes, agents) if agents else None)
     pairing = pairing_listener(site)
     listed = json.dumps({"nodes": node_entries(nodes, agents, agent_digests(nodes, agents), certificates), **listener,
-                         **client, **pairing, **database_ca()})
+                         **client, **pairing, **database_ca(),
+                         **({"jump_access_token_file": JUMP_ACCESS_TOKEN} if jump_token else {})})
     # Edited in place inside CT 100 so no other key leaves it.
     ct("python3", "-c", (
         "import json,os,sys;from pathlib import Path;p=Path('/etc/carrel/config.json');"

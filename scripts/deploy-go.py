@@ -33,7 +33,8 @@ BINARIES = ("carrel", "carrel-deployd", "carrel-fetch")
 OPTIONAL = ("carrel-agent",)
 # install-control.py runs the release; the rest are the node programs it installs.
 SCRIPTS = ("install-control.py", "node-agent.py", "configure-reader.py", "configure-nodes.py",
-           "guest-report.py", "gateway-sync.py", "jump-sync.py", "jump-cert.py")
+           "guest-report.py", "gateway-sync.py", "jump-sync.py", "jump-cert.py",
+           "jump-access.py")
 # The firewall check and the two installers it renders from; a release from before #1199 has none.
 FIREWALL_CHECK = ("firewall-drift.py", "install-network.py", "bootstrap-platform.py")
 # With --local: CT 100, its configuration and carrel's health endpoint there.

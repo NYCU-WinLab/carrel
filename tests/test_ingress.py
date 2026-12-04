@@ -184,7 +184,7 @@ def test_the_jump_host_drops_infra_and_gateways_before_it_reaches_tenants():
     assert not [
         r
         for r in rules[: rules.index("OUT DROP -dest 10.200.0.0/24")]
-        if r.startswith("OUT ACCEPT") and "53" not in r
+        if r.startswith("OUT ACCEPT") and "53" not in r and "dport 8080" not in r
     ]
     assert "10.200.254.1" in rules and "10.200.0.1" not in rules
 
