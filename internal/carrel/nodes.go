@@ -62,13 +62,19 @@ func (p *Platform) nodeOf(m D) nodeRef {
 	if !ok {
 		// A machine kept on a revoked or pending private site is not an
 		// infrastructure fault: name the site (#1198).
-		for _, s := range p.privateSites(sitePending, siteRevoked) {
+		for _, s := range p.privateSites(sitePending, siteActive, siteRevoked) {
 			if s.Owner == integer(m["tenant_n"]) && s.has(str(m["node"])) {
+				state := p.privateSiteState(s)
 				msg := "The private site of this machine is revoked; its machine records are kept (machines_kept)"
-				if s.State == sitePending {
+				switch state {
+				case sitePending:
 					msg = "The private site of this machine is not active yet"
+				case siteHeld:
+					msg = "The private site of this machine is held after a control plane restore; an administrator lifts the hold"
+				case siteActive:
+					continue
 				}
-				fail("backend_unavailable", msg, D{"site": s.Name, "site_state": s.State, "recovery": "contact_administrator"})
+				fail("backend_unavailable", msg, D{"site": s.Name, "site_state": state, "recovery": "contact_administrator"})
 			}
 		}
 		fail("backend_unavailable", "The machine's node is not configured", D{"recovery": "retry_infrastructure"})
