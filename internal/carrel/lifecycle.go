@@ -484,15 +484,37 @@ func reporterFeature(body D, feature string) bool {
 	return len(list) <= 20 && slices.Contains(list, any(feature))
 }
 
-// keepCloudInit stores the files a node reported for a VM, unchanged.
+// keepCloudInit stores the files a node reported for a VM, unchanged. Each
+// file must be a string of at most maxStoredCloudInitFile bytes; otherwise
+// nothing is stored and any earlier record stays. A private site's files are
+// capped lower, at maxCloudInitFile, in badReport (#1212).
 func (e *Execution) keepCloudInit(m D, files any) {
 	f := obj(files)
-	user, network := str(f["user"]), str(f["network"])
-	if user == "" || network == "" {
+	user, okUser := cloudInitFile(f["user"])
+	network, okNetwork := cloudInitFile(f["network"])
+	meta, okMeta := cloudInitFile(f["meta"])
+	if !okUser || !okNetwork || !okMeta || user == "" || network == "" {
 		return
 	}
 	r := cloudInitRecord{VMID: integer(m["vmid"]), User: user, UserSHA256: digest(user), Network: network, NetworkSHA256: digest(network)}
+	if meta != "" {
+		r.Meta, r.MetaSHA256 = meta, digest(meta)
+	}
 	e.S.Put("cloud_init", m["vmid"], integer(m["tenant_n"]), decode(string(encoded(r))))
+}
+
+// maxStoredCloudInitFile is the size node-agent's restore_cloud_init accepts
+// for one file; a longer one could never be written back.
+const maxStoredCloudInitFile = 4_000_000
+
+// cloudInitFile reads one reported cloud-init file: absent is "", a string
+// within maxStoredCloudInitFile is itself, anything else is refused.
+func cloudInitFile(v any) (string, bool) {
+	if v == nil {
+		return "", true
+	}
+	s, ok := v.(string)
+	return s, ok && len(s) <= maxStoredCloudInitFile
 }
 
 // cloudInitFiles returns the stored files of a VM, for a node to write back
@@ -502,7 +524,14 @@ func (e *Execution) cloudInitFiles(m D) D {
 	if !ok || m["kind"] != "vm" || digest(r.User) != r.UserSHA256 || digest(r.Network) != r.NetworkSHA256 {
 		return nil
 	}
-	return D{"user": r.User, "network": r.Network}
+	files := D{"user": r.User, "network": r.Network}
+	if r.Meta != "" {
+		if digest(r.Meta) != r.MetaSHA256 {
+			return nil
+		}
+		files["meta"] = r.Meta
+	}
+	return files
 }
 
 // keepDiskVolume records the root disk's Proxmox volume a node reported, the

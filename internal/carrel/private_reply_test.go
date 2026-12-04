@@ -107,4 +107,12 @@ func TestAPrivateCloudInitIsBounded(t *testing.T) {
 	if _, err := checkPrivateReply(req, reply(t, big), own); err == nil {
 		t.Error("an oversized cloud_init file was accepted")
 	}
+	okMeta := `{"cloud_init":{"user":"u","network":"n","meta":"` + strings.Repeat("a", maxCloudInitFile) + `"}}`
+	bigMeta := `{"cloud_init":{"user":"u","network":"n","meta":"` + strings.Repeat("a", maxCloudInitFile+1) + `"}}`
+	if _, err := checkPrivateReply(req, reply(t, okMeta), own); err != nil {
+		t.Error(err)
+	}
+	if _, err := checkPrivateReply(req, reply(t, bigMeta), own); err == nil {
+		t.Error("an oversized cloud_init meta file was accepted")
+	}
 }
