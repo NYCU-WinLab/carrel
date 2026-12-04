@@ -298,7 +298,12 @@ type snapshotRecord struct {
 // cloudInitRecord keeps the exact cloud-init files of a VM (issue #93).
 // Proxmox makes the instance id the SHA-1 of these bytes, so the copy a node
 // gets back must be these bytes; regenerating them reruns cloud-init.
+//
+// A VM made after #1372 also keeps a meta file, which pins its instance id.
+// Older records have none and load as before.
 type cloudInitRecord struct {
+	Meta          string `json:"meta,omitempty"`
+	MetaSHA256    string `json:"meta_sha256,omitempty"`
 	Network       string `json:"network"`
 	NetworkSHA256 string `json:"network_sha256"`
 	User          string `json:"user"`
