@@ -597,6 +597,7 @@ func TestContractAnnotations(t *testing.T) {
 		"machine_delete": true, "image_delete": true,
 		"public_ip_release": true, "vip_remove": true, "service_remove": true, "app_unlink": true,
 		"app_webhook_rotate": true, "webhook_rotate": true, "env_remove": true,
+		"plugin_record_forget": true,
 	}
 	tools := dicts(Contract["tools"])
 	if len(tools) == 0 {

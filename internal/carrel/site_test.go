@@ -416,3 +416,13 @@ func TestFeaturesAreCheckedOnTheTargetSite(t *testing.T) {
 		t.Fatal("b09 has 2 nodes")
 	}
 }
+
+// A plugin object that outlived its machine keeps its VMID, so a new machine
+// does not inherit its record and holds (#680.2).
+func TestASlotWithAnOrphanPluginRecordIsNotFree(t *testing.T) {
+	p, _ := fixture(t)
+	putSnapshotRecord(p, 1, 10100, "s1", 20, "", nil)
+	if slot := p.execution(context.Background()).freeSlot(p.Store.TenantN(1)); slot != 1 {
+		t.Fatal(slot)
+	}
+}

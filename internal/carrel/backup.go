@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -118,18 +119,14 @@ func (p *Platform) Backup(ctx context.Context, configDir string) (result D, err 
 		if err != nil {
 			return nil, err
 		}
-		info, err := os.Stat(absolute)
+		info, data, err := readSmallFile(absolute, 64<<10)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		if errors.Is(err, errNotSmallFile) {
 			slog.Warn("backup_file_skipped", "path", absolute, "reason", "not a regular file of at most 64 KiB")
 			continue
 		}
-		data, err := os.ReadFile(absolute)
 		if err != nil {
 			return nil, err
 		}
@@ -246,4 +243,38 @@ func (p *Platform) reportBackupAge(since time.Time) {
 		from = at
 	}
 	p.Telemetry.Gauge("carrel.backup.age", "s", max(now()-from, 0))
+}
+
+var errNotSmallFile = errors.New("not a regular file within the limit")
+
+// readSmallFile reads a regular file of at most limit bytes through one open
+// file, so the file checked is the file read (#1236). O_NONBLOCK keeps a FIFO
+// put at the path from blocking the open.
+func readSmallFile(path string, limit int64) (fs.FileInfo, []byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		// A socket or another kind that cannot be opened is skipped like
+		// any other file that is not regular.
+		if info, statErr := os.Stat(path); statErr == nil && !info.Mode().IsRegular() {
+			return nil, nil, errNotSmallFile
+		}
+		return nil, nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, nil, errNotSmallFile
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	// The file grew after the check.
+	if int64(len(data)) > limit {
+		return nil, nil, errNotSmallFile
+	}
+	return info, data, nil
 }

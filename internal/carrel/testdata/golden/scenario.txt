@@ -261,6 +261,8 @@ backfill mcp {"error":{"code":"invalid","message":"No SSH user CA is configured"
 backfill mcp {"error":{"code":"forbidden","message":"admin membership required","site":"b09"},"ok":false}
 unfence mcp {"error":{"code":"conflict","message":"The machine is not fenced","recovery":"revise_request","site":"b09"},"ok":false}
 unfence mcp {"error":{"code":"forbidden","message":"admin membership required","site":"b09"},"ok":false}
+forget mcp {"error":{"code":"not_found","message":"No plugin record of that name on that VMID in the tenant","recovery":"revise_request","site":"b09"},"ok":false}
+forget mcp {"error":{"code":"forbidden","message":"admin membership required","site":"b09"},"ok":false}
 drain mcp {"error":{"code":"unsupported","feature":"machine_migrate","message":"This site does not support machine_migrate: The site has one node, so there is nowhere to move a machine","recovery":"revise_request","site":"b09","sites_with_feature":[]},"ok":false}
 drain mcp {"drained":false,"dry_run":false,"node":"carrel01","ok":true}
 drain mcp {"error":{"code":"not_found","message":"No private site has that name","recovery":"revise_request","site":"b09","sites":[]},"ok":false}
@@ -612,6 +614,8 @@ db audit id=<id> at=<at> actor=root tenant=null tool=machine_ca_backfill args={"
 db audit id=<id> at=<at> actor=alice tenant=null tool=machine_ca_backfill args={"dry_run":true,"tenant":"alice"} outcome=forbidden
 db audit id=<id> at=<at> actor=root tenant=null tool=machine_unfence args={"confirm":"api","machine":"api","tenant":"alice"} outcome=conflict
 db audit id=<id> at=<at> actor=alice tenant=null tool=machine_unfence args={"confirm":"api","machine":"api","tenant":"alice"} outcome=forbidden
+db audit id=<id> at=<at> actor=root tenant=null tool=plugin_record_forget args={"confirm":"s1","dry_run":true,"kind":"snapshot","plugin":"snapshot","record":"s1","tenant":"alice","vmid":10199} outcome=not_found
+db audit id=<id> at=<at> actor=alice tenant=null tool=plugin_record_forget args={"confirm":"s1","kind":"snapshot","plugin":"snapshot","record":"s1","tenant":"alice","vmid":10199} outcome=forbidden
 db audit id=<id> at=<at> actor=root tenant=null tool=node_drain args={"node":"carrel01"} outcome=unsupported
 db audit id=<id> at=<at> actor=root tenant=null tool=node_undrain args={"node":"carrel01"} outcome=ok
 db audit id=<id> at=<at> actor=root tenant=null tool=site_revoke args={"dry_run":true,"site":"nobody"} outcome=not_found

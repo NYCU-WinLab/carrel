@@ -262,6 +262,18 @@ func (p *Platform) privateSites(states ...string) []site {
 	return out
 }
 
+// siteHeld is how an active private site shows while the restore hold is
+// set (#1246): its row says active, but it has no route or peer.
+const siteHeld = "held"
+
+// privateSiteState is a private site's state as members and admins see it.
+func (p *Platform) privateSiteState(s site) string {
+	if s.State == siteActive && p.privateSitesHeld.Load() {
+		return siteHeld
+	}
+	return s.State
+}
+
 // restoreHoldKind is the site row a restore from the nightly archive leaves
 // (install-control.py) and reconcile_run with restore_done removes (#1237).
 const restoreHoldKind, restoreHoldID = "restore", "private_sites_hold"

@@ -21,8 +21,11 @@ func (e *Execution) freeSlot(t D) int {
 	for _, m := range append(e.S.Objects("machines", n), frozenRows(e.S, n)...) {
 		used[integer(m["vmid"])] = true
 	}
-	for _, g := range e.goneRecords(n) {
-		used[g.VMID] = true
+	// A plugin object that outlived its machine (one that holds delete, or a
+	// gone machine) keeps its VMID: a new machine with that VMID would inherit
+	// its record and holds (#680.2).
+	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows, n) {
+		used[o.VMID] = true
 	}
 	slot := 0
 	for ; slot < 100; slot++ {
