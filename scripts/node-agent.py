@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 
 STATE = Path("/var/lib/carrel")
@@ -2659,8 +2660,20 @@ def vendor_data(m):
     return "vendor=local:snippets/" + name
 
 
-def cloud_init(m, *, prepared=False, environment="development"):
+def meta_snippet(m):
+    """Pin the NoCloud instance id of a new VM (#1375). Proxmox otherwise
+    derives it from a SHA-1 of the user-data. The id is `carrel-<uuid4>`,
+    made once: a file already there is kept, so a retry does not change it."""
+    name = f"carrel-{m['vmid']}-meta.json"
+    path = SNIPPETS / name
+    if not path.exists():
+        write(path, "instance-id: carrel-" + str(uuid.uuid4()) + "\n", 0o600)
+    return "meta=local:snippets/" + name
+
+
+def cloud_init(m, *, prepared=False, environment="development", pin=False):
     name = f"carrel-{m['vmid']}-user.json"
+    meta = ["," + meta_snippet(m)] if pin else []
     if m.get("service_ports"):
         # An image without SSH (issue #94): the member's own document, which
         # Talos reads as its machine config. Without one, an empty
@@ -2669,7 +2682,7 @@ def cloud_init(m, *, prepared=False, environment="development"):
         if not isinstance(user, str) or len(user.encode()) > 65536:
             raise ValueError("user_data is a string of at most 64 KiB")
         write("/var/lib/vz/snippets/" + name, user, 0o600)
-        return "user=local:snippets/" + name + ",network=local:snippets/" + network_file(m)
+        return "user=local:snippets/" + name + ",network=local:snippets/" + network_file(m) + "".join(meta)
     keys(m["ssh_keys"])
     blocked = GUEST_BLOCKED_RPCS
     data = {
@@ -2748,7 +2761,7 @@ def cloud_init(m, *, prepared=False, environment="development"):
             "maxsize": str(m.get("swap_mb", 1024)) + "M",
         }
     write("/var/lib/vz/snippets/" + name, "#cloud-config\n" + json.dumps(data), 0o600)
-    return "user=local:snippets/" + name + ",network=local:snippets/" + network_file(m)
+    return "user=local:snippets/" + name + ",network=local:snippets/" + network_file(m) + "".join(meta)
 
 
 def guest_mtu(m):
@@ -3019,7 +3032,7 @@ def migrate_prepare(req):
         # The VM has never booted here: a file left by an earlier VM with
         # this VMID, or an older copy of this one, gives way to the stored bytes.
         vmid = machine(m)
-        for kind in ("user", "network"):
+        for kind in ("user", "network", "meta"):
             (SNIPPETS / f"carrel-{vmid}-{kind}.json").unlink(missing_ok=True)
         restore_cloud_init(m, req["cloud_init"])
     return {"state": "ready"}
@@ -3267,7 +3280,7 @@ def cloud_init_remove(req):
     vmid = machine(m)
     if located(m) == NODE:
         raise ValueError("machine is still on this node")
-    for kind in ("user", "network", "vendor"):
+    for kind in ("user", "network", "vendor", "meta"):
         (SNIPPETS / f"carrel-{vmid}-{kind}.json").unlink(missing_ok=True)
     return {"state": "removed"}
 
@@ -3764,6 +3777,8 @@ def create(m):
             "--nameserver",
             nameserver(n),
             "--cicustom",
+            # No pin=True yet (#1375): migration, thaw (#1377) and reset_access
+            # (#1379) must carry the meta file first, or a pinned VM breaks.
             cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development")),
             *([] if m.get("service_ports") else ["--ciuser", "user", "--sshkeys", keyfile]),
             "--onboot",
@@ -4256,6 +4271,7 @@ def action_locked(req):
         Path(f"/var/lib/vz/snippets/carrel-{vmid}-user.json").unlink(missing_ok=True)
         Path(f"/var/lib/vz/snippets/carrel-{vmid}-network.json").unlink(missing_ok=True)
         Path(f"/var/lib/vz/snippets/carrel-{vmid}-vendor.json").unlink(missing_ok=True)
+        Path(f"/var/lib/vz/snippets/carrel-{vmid}-meta.json").unlink(missing_ok=True)
         (STATE / f"create-{vmid}.json").unlink(missing_ok=True)
     elif op == "rename":
         # The VM's name, or the CT's hostname, follows the record. Ownership
