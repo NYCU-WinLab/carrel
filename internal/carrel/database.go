@@ -84,17 +84,31 @@ if [ -e /etc/postgresql/carrel-branch ]; then
   # branch's, and the branch gets a password of its own.
   branch=1
   rm -f /etc/postgresql/carrel/hba.conf /etc/postgresql/carrel/server.crt /etc/postgresql/carrel/server.key /etc/postgresql/carrel/ca.pem "$dir/conf.d/carrel-tls.conf"
-  # Only the client files guest-report.py wrote, as its index lists them
-  # ("machine/role"); the member's own database-*.env files stay (#1260).
-  if [ -f /home/user/.postgresql/carrel/index.json ]; then
-    grep -o '"[a-z][a-z0-9-]*/[a-z][a-z0-9_]*"' /home/user/.postgresql/carrel/index.json | tr -d '"' | while IFS=/ read -r m r; do
-      rm -f "/home/user/database-$m-$r.env"
-    done
-  fi
+  # Only the client files guest-report.py wrote: an entry of its index
+  # ("machine/role") whose file is a regular file in the reporter's own
+  # format. A member's database-*.env stays (#1260).
+  python3 -c '
+import json, os, re, stat
+try:
+    known = json.load(open("/home/user/.postgresql/carrel/index.json"))
+except Exception:
+    known = []
+for key in known if isinstance(known, list) else []:
+    m = re.fullmatch(r"([a-z][a-z0-9-]{0,31})/([a-z][a-z0-9_]{0,31})", key) if isinstance(key, str) else None
+    if not m:
+        continue
+    path = "/home/user/database-%s-%s.env" % (m[1], m[2])
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            continue
+        with open(path) as f:
+            text = f.read(4096)
+        if text.startswith("DATABASE_URL=" + chr(39) + "postgresql://") and "sslrootcert=/home/user/.postgresql/carrel/root.crt" in text:
+            os.unlink(path)
+    except OSError:
+        pass
+' || true
   rm -rf /home/user/.postgresql/carrel
-  # The parent's machine-id is its DHCP DUID and journal name (#1260).
-  rm -f /etc/machine-id /var/lib/dbus/machine-id
-  systemd-machine-id-setup >/dev/null
 fi
 systemctl restart postgresql
 pw=$(openssl rand -hex 24)
