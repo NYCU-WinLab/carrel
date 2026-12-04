@@ -117,6 +117,43 @@ def test_empty_answer_removes_the_cache_file(access):
     assert not list(access.CACHE.iterdir())
 
 
+def test_store_prunes_entries_older_than_max_age(access):
+    access.CACHE.mkdir()
+    old = access.CACHE / "old"
+    old.write_text(GOOD)
+    t = old.stat().st_mtime - access.MAX_AGE - 1
+    os.utime(old, (t, t))
+    fresh = access.CACHE / "fresh"
+    fresh.write_text(GOOD)
+    assert access.answer("jump", "ssh-ed25519", KEY) == GOOD
+    names = {f.name for f in access.CACHE.iterdir()}
+    assert "old" not in names and "fresh" in names and len(names) == 2
+
+
+def test_cap_stops_new_cache_files(access, monkeypatch):
+    monkeypatch.setattr(access, "MAX_ENTRIES", 2)
+    access.state["body"] = CERT
+    for blob in (KEY, KEY + "A", KEY + "B"):
+        assert access.answer("ca", "ssh-ed25519-cert-v01@openssh.com", blob) == CERT
+    assert len(list(access.CACHE.iterdir())) == 2
+    # an existing entry is still refreshed when the cache is full
+    first = access.cache_path("ca", "ssh-ed25519-cert-v01@openssh.com", KEY)
+    t = first.stat().st_mtime - 60
+    os.utime(first, (t, t))
+    access.answer("ca", "ssh-ed25519-cert-v01@openssh.com", KEY)
+    assert first.stat().st_mtime > t
+
+
+def test_cap_frees_room_once_old_entries_are_pruned(access, monkeypatch):
+    monkeypatch.setattr(access, "MAX_ENTRIES", 1)
+    access.answer("jump", "ssh-ed25519", KEY)
+    age(access, access.MAX_AGE + 1)
+    access.answer("jump", "ssh-ed25519", KEY + "A")
+    assert [f.name for f in access.CACHE.iterdir()] == [
+        access.cache_path("jump", "ssh-ed25519", KEY + "A").name
+    ]
+
+
 def test_outage_inside_the_cache_window_uses_the_last_good_answer(access):
     assert access.answer("jump", "ssh-ed25519", KEY) == GOOD
     stop(access)

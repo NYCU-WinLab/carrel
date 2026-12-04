@@ -13,7 +13,11 @@ status or a malformed answer) the last good answer for that key is used for up
 to MAX_AGE (30 minutes, the limit jump-cert.py has) and then nothing is
 printed, so the login is refused. A good answer replaces the cache entry and an
 empty one removes it, so a revoked key is gone at the next call and a key the
-control plane does not know leaves no file behind. Anything else prints nothing.
+control plane does not know leaves no file behind. Each store first removes
+entries older than MAX_AGE (never read again) and writes no new entry once
+MAX_ENTRIES are kept, so offered certificates the control plane answers (it
+does not check their signer; sshd does, later) cannot fill the disk; an outage
+then only loses the fallback for new keys. Anything else prints nothing.
 """
 
 import hashlib
@@ -33,6 +37,7 @@ TOKEN_FILE = Path("/etc/carrel-jump/access-token")
 CACHE = Path("/var/lib/carrel-jump/access")
 USERS = ("jump", "ca")
 MAX_AGE = 30 * 60
+MAX_ENTRIES = 4096
 TIMEOUT = 5
 MAX_BODY = 65536
 TYPE = re.compile(
@@ -107,9 +112,27 @@ def cache_path(user, key_type, blob):
     return CACHE / hashlib.sha256(f"{user} {key_type} {blob}".encode()).hexdigest()
 
 
+def prune():
+    """Remove entries older than MAX_AGE and return how many are left."""
+    left = 0
+    now = time.time()
+    with os.scandir(CACHE) as it:
+        for entry in it:
+            try:
+                if now - entry.stat(follow_symlinks=False).st_mtime > MAX_AGE:
+                    os.unlink(entry.path)
+                    continue
+            except OSError:
+                pass
+            left += 1
+    return left
+
+
 def store(path, text):
     try:
         CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if prune() >= MAX_ENTRIES and not path.exists():
+            return  # full: a new key only goes without the outage fallback
         pending = path.with_name(path.name + ".next")
         fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
