@@ -273,7 +273,7 @@ def owner_site_prefixes(state, n):
     lab = f"10.200.{n}.0/24"
     out = []
     for p in state.get("site_peers") or []:
-        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access", "tenant") != "tenant":
+        if not isinstance(p, dict) or p.get("owner_lab_prefix") != lab or p.get("network_access") != "tenant":
             continue
         try:
             net = ipaddress.IPv4Network(p.get("prefix"))
@@ -1187,14 +1187,19 @@ def site_nft(sites):
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} tcp sport 22 ip daddr {own} ct direction reply accept')
         egress.append(f'oifname "{dev}" ip saddr {SITE_JUMP} ip daddr {own} tcp dport 22 accept')
         ingress.append(f'iifname "{dev}" ip saddr {own} tcp sport 22 ip daddr {SITE_JUMP} ct direction reply accept')
-        if site.get("network_access", "tenant") == "tenant":
+        # No default (#1146): a site missing the key would get its owner's lab.
+        access = site.get("network_access")
+        if access not in ("tenant", "restricted"):
+            raise ValueError("a private site needs network_access tenant or restricted")
+        if access == "tenant":
             ingress.append(f'iifname "{dev}" ip saddr {own} ip daddr {lab} accept')
             egress.append(f'oifname "{dev}" ip saddr {lab} ip daddr {own} accept')
         for t in site.get("dnat", []):
             ip = ipaddress.IPv4Address(t["ip"])
-            # A tenant's lab /24 only: serials 1 to 254, never infra (0) or fetch (255).
-            if ip not in lab_range or not 1 <= ip.packed[2] <= 254 or ip.packed[3] in (0, 1, 255):
-                raise ValueError("a site's DNAT target is a tenant lab address only")
+            # The owner's own lab /24 only (#1146), never another tenant's,
+            # infra (0) or fetch (255), its network, gateway or broadcast.
+            if ip not in lab_range or ip.packed[2] != n or ip.packed[3] in (0, 1, 255):
+                raise ValueError("a site's DNAT target is an address in its owner's lab /24 only")
             if t["proto"] not in ("tcp", "udp"):
                 raise ValueError("invalid DNAT protocol")
             port = integer(t["port"], 1, 65535)
@@ -1283,10 +1288,10 @@ def sites(state):
 
 def site_apply(state):
     peers = site_peers(state)
-    access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
+    access = {integer(p["site"], 1, 99): p.get("network_access") for p in state.get("site_peers", [])}
     entries = site_entries(state, peers)
     star = [
-        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
+        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o), "entries": entries.get(prefix, [])}
         for o, _, prefix in peers
     ]
     # The filter goes first, so the interface is never up without it; with no

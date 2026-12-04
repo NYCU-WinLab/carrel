@@ -98,17 +98,19 @@ def test_a_lab_machine_reaches_its_owners_private_sites(monkeypatch, tmp_path):
         "domains": [],
         "vips": [],
         "site_peers": [
-            {"site": 1, "prefix": "10.1.17.0/24", "owner_lab_prefix": "10.200.17.0/24"},
-            {"site": 2, "prefix": "10.2.18.0/24", "owner_lab_prefix": "10.200.18.0/24"},
+            {"site": 1, "prefix": "10.1.17.0/24", "owner_lab_prefix": "10.200.17.0/24", "network_access": "tenant"},
+            {"site": 2, "prefix": "10.2.18.0/24", "owner_lab_prefix": "10.200.18.0/24", "network_access": "tenant"},
             {
                 "site": 3,
                 "prefix": "10.3.17.0/24",
                 "owner_lab_prefix": "10.200.17.0/24",
                 "network_access": "restricted",
             },
-            {"site": 4, "prefix": "10.200.5.0/24", "owner_lab_prefix": "10.200.17.0/24"},
-            {"site": 5, "prefix": "10.4.0.0/16", "owner_lab_prefix": "10.200.17.0/24"},
-            {"site": 6, "prefix": "nope", "owner_lab_prefix": "10.200.17.0/24"},
+            {"site": 4, "prefix": "10.200.5.0/24", "owner_lab_prefix": "10.200.17.0/24", "network_access": "tenant"},
+            {"site": 5, "prefix": "10.4.0.0/16", "owner_lab_prefix": "10.200.17.0/24", "network_access": "tenant"},
+            {"site": 6, "prefix": "nope", "owner_lab_prefix": "10.200.17.0/24", "network_access": "tenant"},
+            # No network_access: never read as tenant (#1146).
+            {"site": 7, "prefix": "10.7.17.0/24", "owner_lab_prefix": "10.200.17.0/24"},
         ],
     }
     from test_ipv6_off_golden import machine

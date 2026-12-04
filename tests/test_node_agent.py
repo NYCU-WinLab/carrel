@@ -3173,6 +3173,10 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
         {"dnat": [{"ip": "10.200.3.1", "proto": "tcp", "port": 80}]},
         {"dnat": [{"ip": "10.200.255.10", "proto": "tcp", "port": 443}]},
         {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
+        # Another tenant's lab /24 (#1146).
+        {"dnat": [{"ip": "10.200.4.20", "proto": "tcp", "port": 80}]},
+        {"network_access": "open"},
+        {"network_access": None},
         {"octet": 10},
         {"octet": 100},
         {"tenant_n": 0},
