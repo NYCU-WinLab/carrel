@@ -3,6 +3,7 @@ package carrel
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -155,5 +156,43 @@ func TestAScheduleHoldsAGrowingDisk(t *testing.T) {
 	r := member(p, "machine_resize", D{"machine": "web", "disk_gb": 100, "dry_run": true})
 	if r["ok"] == true || !strings.Contains(string(encoded(r)), "growing its disk") {
 		t.Fatalf("resize: %s", encoded(r))
+	}
+}
+
+// putSchedule is a ready daily schedule record of machine vmid.
+func putSchedule(p *Platform, vmid int) {
+	p.Store.Put(pluginObjectRows, pluginObjectID("backup", "schedule", vmid, "daily"), 1,
+		D{"id": pluginObjectID("backup", "schedule", vmid, "daily"), "plugin": "backup", "kind": "schedule", "name": "daily", "vmid": vmid, "state": "ready"})
+}
+
+// A schedule waits while its machine is changing or its node does not report
+// the plugin, and takes at most half of the tenant's queue in a pass (#1249).
+func TestTheScheduleWaitsForAReadyMachineAndLeavesRoom(t *testing.T) {
+	p, b := fixture(t)
+	e := p.execution(context.Background())
+	seedMachine(p, "web", 10100)
+	putSchedule(p, 10100)
+	if q := e.ScheduleBackups(time.Now()); len(q) != 0 {
+		t.Fatalf("queued while no node reports the plugin: %v", q)
+	}
+	withPlugin(t, p, b)
+	reportPlugins(p, []PluginInfo{backupPluginInfo()})
+	m := p.Store.Get("machines", "10100")
+	m["state"] = "provisioning"
+	p.Store.Put("machines", 10100, 1, m)
+	if q := e.ScheduleBackups(time.Now()); len(q) != 0 {
+		t.Fatalf("queued on a provisioning machine: %v", q)
+	}
+	m["state"] = "ready"
+	p.Store.Put("machines", 10100, 1, m)
+	for i := 1; i < 6; i++ {
+		other := seedMachine(p, "m"+strconv.Itoa(i), 10100+i)
+		other["ip"] = "10.200.1." + strconv.Itoa(10+i)
+		p.Store.Put("machines", 10100+i, 1, other)
+		putSchedule(p, 10100+i)
+	}
+	p.Config.MaxTenantPendingOperations = 4
+	if q := e.ScheduleBackups(time.Now()); len(q) != 2 {
+		t.Fatalf("a pass queued %d runs, want 2 of a queue of 4: %v", len(q), q)
 	}
 }

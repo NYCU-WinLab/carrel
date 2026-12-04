@@ -28,7 +28,13 @@ func isBackupSchedule(o pluginObject) bool {
 func (e *Execution) ScheduleBackups(now time.Time) []string {
 	queued := []string{}
 	busy := map[string]bool{}
+	// Scheduled runs take at most half of a tenant's queue, so a tenant with
+	// many schedules still has room for its own calls (#1249.5); the rest
+	// wait for a later pass.
+	active := map[int]int{}
+	room := max(e.P.Config.MaxTenantPendingOperations/2, 1)
 	for _, op := range e.S.ActiveOperations() {
+		active[integer(op["tenant_n"])]++
 		if op["tool"] == "backup_run" {
 			// A retry names the machine by VMID, a first run by name.
 			busy[str(op["tenant_n"])+"/"+str(obj(op["args"])["machine"])] = true
@@ -50,6 +56,18 @@ func (e *Execution) ScheduleBackups(now time.Time) []string {
 			if m == nil || integer(m["tenant_n"]) != n {
 				continue
 			}
+			// A run on a machine that is changing, or on a node that does not
+			// report the plugin (as right after a restart), is bound to fail:
+			// leave it for a later pass (#1249.4).
+			if contains([]string{"provisioning", "initializing", "importing", "deleting"}, m["state"]) || e.machineBusy(n, m) {
+				continue
+			}
+			if _, ok := e.P.pluginInfo(e.P.nodeOf(m).Name, "backup"); !ok {
+				continue
+			}
+			if active[n] >= room {
+				break
+			}
 			name := str(m["name"])
 			key := strconv.Itoa(n) + "/" + strconv.Itoa(o.VMID)
 			if busy[str(n)+"/"+name] || busy[key] {
@@ -67,6 +85,7 @@ func (e *Execution) ScheduleBackups(now time.Time) []string {
 				slog.Warn("backup_schedule_not_queued", "type", "maintenance", "tenant", n, "machine", name, "error", describe(problem))
 				continue
 			}
+			active[n]++
 			e.S.SitePut(backupLastKind, key, D{"queued_at": now.Unix(), "operation": op["id"]})
 			e.S.Log("backup-schedule", n, "backup_run", D{"machine": name, "schedule": "daily", "operation": op["id"]}, "queued")
 			queued = append(queued, key)
