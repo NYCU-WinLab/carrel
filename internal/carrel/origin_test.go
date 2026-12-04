@@ -435,11 +435,12 @@ func TestASiteWithoutTenantsReconcilesOnlyForItsOrigin(t *testing.T) {
 		t.Fatal("tenants left")
 	}
 	held := any(nil)
+	guests := []D{}
 	// What the fake gateway serves: the fingerprints of the last pairs it took.
 	served := D{}
 	b.call = func(r D, target string) (any, error) {
 		if r["op"] == "inventory" {
-			return D{"desired": D{"revision": held}}, nil
+			return D{"desired": D{"revision": held}, "resources": guests}, nil
 		}
 		if r["op"] == "sync" && target == "carrel-gateway" {
 			served = D{}
@@ -452,6 +453,13 @@ func TestASiteWithoutTenantsReconcilesOnlyForItsOrigin(t *testing.T) {
 		}
 		return D{}, nil
 	}
+	// A live node with no revision file still runs tenant guests (#806).
+	guests = []D{{"type": "qemu", "vmid": 10100, "tags": "carrel;tenant-1"}}
+	if e.maintenanceReconciles() {
+		t.Fatal("reconciled over a cluster that runs tenant guests")
+	}
+	// Other guests, or carrel's own without a tenant tag, are not tenants.
+	guests = []D{{"type": "qemu", "vmid": 100, "tags": "carrel"}, {"type": "lxc", "vmid": 200, "tags": "tenant-1"}, {"type": "storage", "tags": "carrel;tenant-1"}}
 	// A new site: the node holds nothing yet.
 	if !e.maintenanceReconciles() {
 		t.Fatal("a new site must reconcile to send the gateway its origin pair")
