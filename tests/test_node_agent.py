@@ -3396,3 +3396,17 @@ def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
         with pytest.raises(ValueError, match="busy"):
             module.action({"machine": MACHINE, "action": "delete", "confirm": MACHINE["name"]})
     assert not calls
+
+
+def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    _stub_reconcile(module, monkeypatch, tmp_path)
+    (tmp_path / "desired.json").write_text('{"old": true}')
+    (tmp_path / "desired-revision.json").write_text('{"revision": "old"}')
+    monkeypatch.setattr(module, "sites", lambda state: {"error": "ValueError: bad DNAT target"})
+    out = module.reconcile(EMPTY_STATE, revision=REVISION)
+    assert out["sites"] == {"error": "ValueError: bad DNAT target"}
+    assert json.loads((tmp_path / "desired.json").read_text()) == {"old": True}
+    assert json.loads((tmp_path / "desired-revision.json").read_text()) == {"revision": "old"}
+    # The pending marker stays, so a boot replay does not bring the old star back.
+    assert (tmp_path / "reconcile.pending").exists()
