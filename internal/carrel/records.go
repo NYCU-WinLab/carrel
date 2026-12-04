@@ -109,11 +109,14 @@ type portGrant struct {
 	Port        int    `json:"port"`
 	Proto       string `json:"proto"`
 	PublicPort  int    `json:"public_port"`
-	Special     bool   `json:"special,omitempty"`
-	State       string `json:"state,omitempty"`
-	TenantN     int    `json:"tenant_n"`
-	VIP         string `json:"vip,omitempty"`
-	VMID        int    `json:"vmid"`
+	// Site is the site of the machine the port points at; a row without one
+	// is the home site's, as every row from before sites had names (#1411).
+	Site    string `json:"site,omitempty"`
+	Special bool   `json:"special,omitempty"`
+	State   string `json:"state,omitempty"`
+	TenantN int    `json:"tenant_n"`
+	VIP     string `json:"vip,omitempty"`
+	VMID    int    `json:"vmid"`
 }
 
 // D gives the grant as the map the presentation code takes.
@@ -155,13 +158,16 @@ type domainRecord struct {
 	OperationID string  `json:"operation_id,omitempty"`
 	ReadyAt     float64 `json:"ready_at"`
 	Service     string  `json:"service,omitempty"`
-	Slug        string  `json:"slug"`
-	State       string  `json:"state"`
-	Sub         string  `json:"sub"`
-	TargetPort  int     `json:"target_port"`
-	TenantN     int     `json:"tenant_n"`
-	VIP         string  `json:"vip,omitempty"`
-	VMID        int     `json:"vmid"`
+	// Site is the site of the machine the domain points at; empty reads as
+	// the home site (#1411).
+	Site       string `json:"site,omitempty"`
+	Slug       string `json:"slug"`
+	State      string `json:"state"`
+	Sub        string `json:"sub"`
+	TargetPort int    `json:"target_port"`
+	TenantN    int    `json:"tenant_n"`
+	VIP        string `json:"vip,omitempty"`
+	VMID       int    `json:"vmid"`
 }
 
 func (d domainRecord) D() D { return decode(string(encoded(d))) }
@@ -338,4 +344,32 @@ func rowsOf[T any](s *Store, kind string, tenant ...int) []T {
 		out = append(out, v)
 	}
 	return out
+}
+
+// recordedSite is the site name a port, domain or public address row keeps:
+// empty for the home site, so a lab with one site writes the rows it wrote
+// before and an old row reads as the home site (#1411). recordSite gives the
+// name back.
+func (p *Platform) recordedSite(s site) string {
+	if s.Name == p.home().Name {
+		return ""
+	}
+	return s.Name
+}
+
+// targetSite is the recorded site of the machine a publication points at: the
+// machine itself, or the first holder of a virtual address. A target with no
+// machine (a service) is the home site's.
+func (e *Execution) targetSite(t D, vmid int, vip vipRecord) string {
+	if vip.ID != "" && len(vip.VMIDs) > 0 {
+		vmid = vip.VMIDs[0]
+	}
+	if vmid != 0 {
+		for _, m := range e.S.Objects("machines", integer(t["n"])) {
+			if integer(m["vmid"]) == vmid {
+				return e.P.recordedSite(e.P.siteOf(m))
+			}
+		}
+	}
+	return ""
 }
