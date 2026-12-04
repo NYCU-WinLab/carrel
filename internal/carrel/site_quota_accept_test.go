@@ -8,20 +8,28 @@ import (
 // The acceptance of #1039 on a fixture with 2 sites, b09 (carrel01, carrel02)
 // and gpu (carrel03).
 
-// A full compute quota on one site still allows a machine on the other.
+// A full compute quota counts every lab site: the lab sites share one limit (#1406).
 func TestSiteQuotaAcceptCompute(t *testing.T) {
 	p, _, _ := nodeFixture(t)
 	twoSites(p)
 	keys := []any{"ssh-ed25519 AAAA test"}
 	seedMachine(p, "big", 10100)
-	p.Store.Put(SiteQuotaKind, siteQuotaID(1, "b09"), 1, D{"vcpu": 2})
+	tenantVCPU(p, 2)
 	create := func(site, name string) D {
 		return member(p, "machine_create", D{"name": name, "site": site, "ssh_keys": keys, "dry_run": true})
 	}
 	if f := failure(create("b09", "more")); f["code"] != "quota_exceeded" || f["dimension"] != "vcpu" {
 		t.Fatalf("b09 is full: %s", encoded(f))
 	}
-	assertOK(t, create("gpu", "more"))
+	if f := failure(create("gpu", "more")); f["code"] != "quota_exceeded" || f["dimension"] != "vcpu" {
+		t.Fatalf("gpu counts what b09 holds: %s", encoded(f))
+	}
+}
+
+// tenantVCPU sets tenant 1's vcpu limit.
+func tenantVCPU(p *Platform, limit int) {
+	q := merge(obj(p.Store.TenantN(1)["quota"]), D{"vcpu": limit})
+	p.Store.Exec("UPDATE tenants SET quota=? WHERE n=?", string(encoded(q)), 1)
 }
 
 // Names and public ports stay shared: what site A uses is taken on site B.

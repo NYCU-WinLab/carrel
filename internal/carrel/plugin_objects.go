@@ -644,7 +644,12 @@ func (e *Execution) pluginUsage(n int, site string, used D) {
 	measured, held := e.measuredNow(n)
 	if site != "" {
 		measured, held = map[string]bool{}, 0
-		if h, ok := e.heldSample(n, site); ok {
+		sample := e.heldSample
+		if !e.P.privateNamed(site) {
+			// The lab sites share one quota: their samples add up.
+			sample = func(n int, _ string) (float64, bool) { return e.heldTotal(n) }
+		}
+		if h, ok := sample(n, site); ok {
 			held = h
 			for name, q := range e.pluginDims() {
 				if q.Measured {
@@ -656,7 +661,7 @@ func (e *Execution) pluginUsage(n int, site string, used D) {
 	holders := map[string]bool{}
 	for _, o := range rowsOf[pluginObject](e.S, pluginObjectRows, n) {
 		for d, v := range o.Charge {
-			if site != "" && SiteQuotaDimensions[d] && recordSite(o, e.P.home().Name) != site {
+			if site != "" && SiteQuotaDimensions[d] && !sameQuotaSite(e.P.privateNamed, recordSite(o, e.P.home().Name), site) {
 				continue
 			}
 			if measured[d] {

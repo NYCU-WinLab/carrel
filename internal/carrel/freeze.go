@@ -140,7 +140,7 @@ func (e *Execution) reservedDisksAt(excludeOp, site string, tenant ...int) float
 		if e.S.Get("operations", str(r["op"])) == nil || m == nil {
 			continue
 		}
-		if site != "" && or(str(r["site"]), e.P.siteOf(m).Name) != site {
+		if site != "" && !sameQuotaSite(e.P.privateNamed, or(str(r["site"]), e.P.siteOf(m).Name), site) {
 			continue
 		}
 		sum += num(r["disk_gb"])

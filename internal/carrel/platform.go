@@ -418,7 +418,19 @@ func (e *Execution) Usage(t D, site string) D {
 	for k := range DefaultQuota {
 		used[k] = 0
 	}
-	here := func(name string) bool { return site == "" || name == site }
+	private := e.P.privateNamed
+	if site != "" {
+		isPrivate := map[string]bool{}
+		private = func(name string) bool {
+			v, ok := isPrivate[name]
+			if !ok {
+				v = e.P.privateNamed(name)
+				isPrivate[name] = v
+			}
+			return v
+		}
+	}
+	here := func(name string) bool { return site == "" || sameQuotaSite(private, name, site) }
 	for _, m := range e.S.Objects("machines", n) {
 		on := here(e.P.siteOf(m).Name)
 		for k, v := range (D{"vcpu": m["cpu"], "memory_mb": m["memory_mb"], "disk_gb": diskGB(m), "machines": 1, "ips": 1}) {
@@ -435,7 +447,7 @@ func (e *Execution) Usage(t D, site string) D {
 	for _, f := range frozenRows(e.S, n) {
 		// The tenant totals never resolve the site: a frozen row may name a
 		// site the configuration no longer lists, and frozenSite refuses it.
-		on := site == "" || e.P.frozenSite(f).Name == site
+		on := site == "" || here(e.P.frozenSite(f).Name)
 		used["ips"] = num(used["ips"]) + 1
 		if on {
 			used["frozen_gb"] = num(used["frozen_gb"]) + diskGB(f)
