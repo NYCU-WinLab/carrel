@@ -153,3 +153,23 @@ func TestAFailedOperationNamesItsMachinesSite(t *testing.T) {
 		t.Fatalf("site %v, want the home site", got)
 	}
 }
+
+// A binding keeps the site it was made on, and a reused VMID does not lend
+// its replacement's site to a retried operation (#1302).
+func TestAFailureSiteSurvivesVMIDReuse(t *testing.T) {
+	e, st, _, _ := privateStateFixture(t)
+	o := &Operations{p: e.P}
+	e.Op = D{"id": "op-1302", "machine_target": D{"vmid": 10110}, "machine_site": "lab-old"}
+	if got := o.operationSite(e); got != "lab-old" {
+		t.Fatalf("site %v, want the saved site", got)
+	}
+	live := e.S.Get("machines", "10110")
+	e.Op = D{"id": "op-1302b", "machine_target": D{"vmid": 10110, "identity": []any{"other", "other", "other"}}}
+	if got := o.operationSite(e); got == st.Name {
+		t.Fatalf("site %v came from a different allocation", got)
+	}
+	e.Op = D{"id": "op-1302c", "machine_target": D{"vmid": 10110, "identity": machineIdentity(live)}}
+	if got := o.operationSite(e); got != st.Name {
+		t.Fatalf("site %v, want %s", got, st.Name)
+	}
+}

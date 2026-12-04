@@ -227,6 +227,14 @@ func (e *Execution) siteFor(t, a D) site {
 	return chosen
 }
 
+// recordSite saves the site an operation acts on, before its backend call, so
+// a failure names it (#1302). Placement that chose a site keeps its choice.
+func (e *Execution) recordSite(at site) {
+	if e.Op != nil && e.Op["site"] == nil {
+		e.Op["site"] = at.Name
+	}
+}
+
 func slicesIndex(list []string, v string) int {
 	for i, x := range list {
 		if x == v {

@@ -305,6 +305,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 				}
 			}
 		}
+		e.recordSite(at)
 		after := e.Quota(t, at.Name, machineDelta(m))
 		node, admission := e.Place(at, num(m["cpu"]), num(m["memory_mb"]), num(m["disk_gb"]), others...)
 		m = node.record(m)

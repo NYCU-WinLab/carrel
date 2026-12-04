@@ -460,12 +460,21 @@ func (o *Operations) operationSite(e *Execution) (name string) {
 	if s := str(e.Op["site"]); s != "" {
 		return s
 	}
-	id := obj(e.Op["machine_target"])["vmid"]
+	bound := obj(e.Op["machine_target"])
+	if s := str(e.Op["machine_site"]); s != "" {
+		return s
+	}
+	id := bound["vmid"]
 	if id == nil {
 		return ""
 	}
 	_ = attempt(func() {
+		// A VMID can be reused after the machine was deleted: a current row
+		// counts only when it is the allocation the operation bound (#1302).
 		if m := e.S.Get("machines", str(id)); m != nil {
+			if bound["identity"] != nil && !equal(machineIdentity(m), bound["identity"]) {
+				return
+			}
 			name = o.p.siteOf(m).Name
 		} else if f := frozenRow(e.S, id); f != nil {
 			name = o.p.frozenSite(f).Name
@@ -598,6 +607,7 @@ func (e *Execution) BindMachine(t D) bool {
 	} else {
 		m = e.Machine(t, a["machine"])
 		op["machine_target"] = D{"vmid": m["vmid"], "identity": machineIdentity(m)}
+		op["machine_site"] = e.P.siteOf(m).Name
 		e.P.Operations.Save(op)
 	}
 	if op["tool"] == "machine_nic_detach" {
