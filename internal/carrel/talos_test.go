@@ -149,6 +149,12 @@ func TestAnImageWithPortsStaysOffAPrivateSite(t *testing.T) {
 	if f == nil || !strings.Contains(string(encoded(f)), "SSH machines only") {
 		t.Fatal("a ported image was planned on a private site:", f)
 	}
+	f = attempt(func() {
+		e.Member("machine_create", D{"site": st.Name, "name": "cp2", "image": "tenant:talos", "user_data": "x", "dry_run": true}, D{}, tenant)
+	})
+	if f == nil || !strings.Contains(string(encoded(f)), "SSH machines only") {
+		t.Fatal("machine_create put a ported image on a private site:", f)
+	}
 	if f := plan(e.P.home().Name); f != nil && strings.Contains(string(encoded(f)), "SSH machines only") {
 		t.Fatal("the lab refused a ported image:", f)
 	}
