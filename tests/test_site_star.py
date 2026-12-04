@@ -209,4 +209,17 @@ def test_an_approved_lab_name_enters_the_site_from_the_gateway(star):
 def test_a_bad_lab_name_entry_is_refused(star, change):
     module, _, files, _, _ = star
     assert "error" in module.sites({**STATE, "domains": [{**NAME, **change}]})
-    assert "/etc/carrel/sites.nft" not in files
+    # Refused: nothing is allowed through, and the bad entry is not in the rules.
+    assert "ip saddr" not in files["/etc/carrel/sites.nft"]
+
+
+def test_a_refused_star_loads_a_deny_all_table_and_reports_the_error(star):
+    module, calls, files, _, _ = star
+    module.sites(STATE)
+    calls.clear()
+    bad = {"site_peers": [{"site": 1, "public_key": "nope", "prefix": "10.1.3.0/24"}]}
+    assert module.sites(bad)["error"].startswith("ValueError")
+    order = [" ".join(map(str, c)) for c in calls]
+    assert order == ["nft -f /etc/carrel/sites.nft"]
+    rules = files["/etc/carrel/sites.nft"]
+    assert 'iifname "wg-sites" counter drop' in rules and "ip saddr" not in rules

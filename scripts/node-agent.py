@@ -1282,16 +1282,25 @@ def sites(state):
 
 
 def site_apply(state):
-    peers = site_peers(state)
-    access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
-    entries = site_entries(state, peers)
-    star = [
-        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
-        for o, _, prefix in peers
-    ]
+    try:
+        peers = site_peers(state)
+        access = {integer(p["site"], 1, 99): p.get("network_access", "tenant") for p in state.get("site_peers", [])}
+        entries = site_entries(state, peers)
+        star = [
+            {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o, "tenant"), "entries": entries.get(prefix, [])}
+            for o, _, prefix in peers
+        ]
+        rules = site_nft(star)
+    except ValueError:
+        # A refused star must not leave the running one in force: a site the
+        # update removed would keep its peer and lab rules. Drop everything on
+        # SITE_DEV until a good state arrives, then report the refusal.
+        write(SITE_NFT, site_nft([]))
+        run("nft", "-f", SITE_NFT)
+        raise
     # The filter goes first, so the interface is never up without it; with no
     # site it still drops everything on SITE_DEV.
-    write(SITE_NFT, site_nft(star))
+    write(SITE_NFT, rules)
     run("nft", "-c", "-f", SITE_NFT)
     run("nft", "-f", SITE_NFT)
     dev = SITE_DEV
@@ -2404,8 +2413,13 @@ WantedBy=multi-user.target
         run("systemctl", "daemon-reload")
     # Every time, so an enable that failed once is retried.
     run("systemctl", "enable", "--now", "carrel-vip-probe")
-    write(STATE / "desired.json", json.dumps(state, sort_keys=True))
-    PENDING.unlink(missing_ok=True)
+    refused = bool(star) and "error" in star
+    if not refused:
+        write(STATE / "desired.json", json.dumps(state, sort_keys=True))
+        PENDING.unlink(missing_ok=True)
+    # Refused: the node holds a deny-all site table, so the saved state stays
+    # the old one and the pending marker keeps a boot replay from bringing the
+    # old star back.
     if write("/etc/systemd/system/carrel-replay.service", REPLAY_UNIT):
         run("systemctl", "daemon-reload")
     # Enabled, not started: it runs at the next boot.
@@ -2427,7 +2441,9 @@ WantedBy=multi-user.target
     # Last, so a failure above never leaves the node reporting a revision it
     # did not finish. Without a revision the old one would be stale.
     revision_file = STATE / "desired-revision.json"
-    if revision is not None:
+    if refused:
+        pass
+    elif revision is not None:
         write(revision_file, json.dumps({"revision": revision, "applied_at": int(time.time())}))
     else:
         revision_file.unlink(missing_ok=True)
