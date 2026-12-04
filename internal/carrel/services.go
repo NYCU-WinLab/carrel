@@ -204,10 +204,29 @@ func buildReserve(memoryMB int) float64 { return 2*GiB + float64(memoryMB)*MiB }
 func (e *Execution) serviceBytes(n int) float64 {
 	total := 0.0
 	for _, v := range e.S.Objects("service_versions", n) {
-		if v["state"] == "building" {
-			total += buildReserve(integer(v["memory_mb"]))
-		} else {
-			total += num(v["bytes"])
+		total += versionBytes(v)
+	}
+	return total
+}
+
+// versionBytes is what 1 version holds against service_gb.
+func versionBytes(v D) float64 {
+	if v["state"] == "building" {
+		return buildReserve(integer(v["memory_mb"]))
+	}
+	return num(v["bytes"])
+}
+
+// prunedBytes is what the versions a new deploy of f prunes hold: the rule
+// of pruneServiceVersions, with the new version first and pending. The
+// host deletes them before it builds (#249), so the quota check counts
+// them as freed and a tenant at its limit can still deploy.
+func (e *Execution) prunedBytes(f D) float64 {
+	keep := map[string]bool{str(f["current"]): true, str(f["previous"]): true}
+	total := 0.0
+	for i, v := range e.ServiceVersions(f) {
+		if i+1 >= keptServiceVersions && !keep[str(v["version"])] {
+			total += versionBytes(v)
 		}
 	}
 	return total
@@ -330,7 +349,7 @@ func (e *Execution) startServiceVersion(t, f, spec, delta, env D, dry bool, also
 	n := integer(t["n"])
 	quota := e.Quota(t, "", delta)
 	reserve := buildReserve(integer(spec["memory_mb"]))
-	if limit := num(obj(t["quota"])["service_gb"]) * GiB; e.serviceBytes(n)+reserve > limit {
+	if limit := num(obj(t["quota"])["service_gb"]) * GiB; e.serviceBytes(n)-e.prunedBytes(f)+reserve > limit {
 		fail("quota_exceeded", "Kept and building service versions would exceed service_gb; a build holds 2 GiB plus its memory until its size is known. Remove a service or wait for builds", D{"dimension": "service_gb"})
 	}
 	keys := env["env_keys"]

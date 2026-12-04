@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -670,5 +671,32 @@ func TestResealServiceValuesMovesStoredValuesToTheCurrentKey(t *testing.T) {
 	again, _ := p.ResealServiceValues(true)
 	if integer(obj(again["counts"])["current"]) != 2 {
 		t.Fatalf("counts after reseal %v", again)
+	}
+}
+
+// A deploy counts the version it prunes as freed: the host deletes it
+// before it builds (#249), so a tenant at its limit can still redeploy.
+func TestARedeployCountsTheVersionItPrunes(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',5) WHERE n=1`)
+	deploy := func() D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "a", "image": "x/y:1"}, alice)
+	}
+	held := `{"services":[{"id":"t1-a","current":"%s","versions":[%s]}]}`
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy())
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(held, fmt.Sprintf("v%d", i), versions))
+	}
+	// 3 GiB kept, plus a 2.5 GiB build, is over 5 GiB; v1 is pruned.
+	assertOK(t, deploy())
+	e := p.execution(context.Background())
+	if used := e.serviceBytes(1); used > 5*GiB {
+		t.Fatalf("kept %v bytes, over the limit", used)
 	}
 }

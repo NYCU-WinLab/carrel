@@ -455,6 +455,7 @@ func clip(message string) string {
 
 // applyService runs with the service's lock held.
 func (a *Agent) applyService(ctx context.Context, f DesiredService, keep map[string]bool) {
+	a.prune(f.ID, keep)
 	for _, v := range f.Versions {
 		key := f.ID + "/" + v.Version
 		// The live version stays, even one built before versions kept
@@ -535,15 +536,22 @@ func (a *Agent) applyService(ctx context.Context, f DesiredService, keep map[str
 		a.Forget(f.ID)
 		slog.Info("service has no live version", "service", f.ID)
 	}
-	// Versions the state no longer names go, except the live one.
-	live := liveVersion(a.Root, f.ID)
-	versions, err := os.ReadDir(filepath.Join(a.Root, f.ID, "v"))
+	// Again after a new version went live: the one it replaced may go now.
+	a.prune(f.ID, keep)
+}
+
+// prune deletes the versions the state no longer names, except the live
+// one. It runs before the builds too, so the space a deploy's quota check
+// counted as freed is free before the new version takes it (#249).
+func (a *Agent) prune(id string, keep map[string]bool) {
+	live := liveVersion(a.Root, id)
+	versions, err := os.ReadDir(filepath.Join(a.Root, id, "v"))
 	if err != nil {
 		return
 	}
 	for _, v := range versions {
 		if v.IsDir() && !keep[v.Name()] && v.Name() != live {
-			_ = os.RemoveAll(filepath.Join(a.Root, f.ID, "v", v.Name()))
+			_ = os.RemoveAll(filepath.Join(a.Root, id, "v", v.Name()))
 		}
 	}
 }
