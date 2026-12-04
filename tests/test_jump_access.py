@@ -1,7 +1,10 @@
 """scripts/jump-access.py: the jump host's login-time check against a fake control plane (issue #1393)."""
 
 import importlib.util
+import json
 import os
+import shutil
+import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -238,4 +241,62 @@ def test_group_writable_cache_entry_is_ignored(access):
     stop(access)
     for f in access.CACHE.iterdir():
         f.chmod(0o666)
+    assert access.answer("jump", "ssh-ed25519", KEY) == ""
+
+
+def pushed_certs(access, tmp_path, monkeypatch):
+    """A real lab certificate and a fresh pushed certs.json that jump-cert.py reads."""
+    for name in ("ca", "id"):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp_path / name], check=True)
+    subprocess.run(
+        ["ssh-keygen", "-q", "-s", tmp_path / "ca", "-I", "t", "-n", "alice", tmp_path / "id.pub"], check=True
+    )
+    ca = " ".join((tmp_path / "ca.pub").read_text().split()[:2])
+    certs = tmp_path / "certs.json"
+    certs.write_text(json.dumps({"ca": ca, "principals": {"alice": ["10.200.1.10:22"]}}))
+    load = access._load
+
+    def fake(name):
+        mod = load(name)
+        if name == "jump-cert":
+            mod.CERTS = str(certs)
+        return mod
+
+    monkeypatch.setattr(access, "_load", fake)
+    key_type, blob = (tmp_path / "id-cert.pub").read_text().split()[:2]
+    line = (
+        'cert-authority,principals="alice",restrict,port-forwarding,command="/usr/sbin/nologin",'
+        f'permitopen="10.200.1.10:22" {ca}\n'
+    )
+    return key_type, blob, line, certs
+
+
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+def test_ca_outage_without_cache_uses_the_pushed_certs(access, tmp_path, monkeypatch):
+    key_type, blob, line, certs = pushed_certs(access, tmp_path, monkeypatch)
+    stop(access)  # CT 102 cannot reach the control plane yet, or it rolled back
+    assert access.answer("ca", key_type, blob) == line
+    # jump-cert.py's own age limit still holds: an old map admits nothing
+    t = certs.stat().st_mtime - access.MAX_AGE - 60
+    os.utime(certs, (t, t))
+    assert access.answer("ca", key_type, blob) == ""
+
+
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+def test_ca_error_status_without_cache_uses_the_pushed_certs(access, tmp_path, monkeypatch):
+    key_type, blob, line, _ = pushed_certs(access, tmp_path, monkeypatch)
+    access.state["status"] = 404  # a control plane without /internal/jump-access
+    assert access.answer("ca", key_type, blob) == line
+
+
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+def test_ca_empty_answer_does_not_fall_back_to_the_pushed_certs(access, tmp_path, monkeypatch):
+    key_type, blob, _, _ = pushed_certs(access, tmp_path, monkeypatch)
+    access.state["body"] = ""  # the control plane revoked it: no fallback
+    assert access.answer("ca", key_type, blob) == ""
+
+
+def test_jump_outage_never_uses_the_pushed_certs(access, monkeypatch):
+    monkeypatch.setattr(access, "_load", lambda name: pytest.fail("jump-cert.py loaded for jump"))
+    stop(access)
     assert access.answer("jump", "ssh-ed25519", KEY) == ""
