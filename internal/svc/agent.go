@@ -388,17 +388,27 @@ func (a *Agent) call(ctx context.Context, method, path string, in, out any) erro
 // under the service's lock; a service whose lock is held waits for the
 // next pass.
 func (a *Agent) apply(ctx context.Context, desired Desired) {
+	// Every service sheds the versions it no longer keeps before any
+	// builds: the quota check counted that space as freed, and a service
+	// earlier in the list must not build into it first (#249).
+	for _, f := range desired.Services {
+		if !nameRE.MatchString(f.ID) || !realDirs(a.Root, f.ID) {
+			continue
+		}
+		if unlock, err := a.Lock(f.ID); err == nil {
+			a.prune(f.ID, namedVersions(f))
+			unlock()
+		}
+	}
 	wanted := map[string]map[string]bool{}
 	for _, f := range desired.Services {
 		if !nameRE.MatchString(f.ID) {
 			slog.Warn("desired service has an invalid id", "id", f.ID)
 			continue
 		}
-		keep := map[string]bool{}
+		keep := namedVersions(f)
 		for _, v := range f.Versions {
-			if versionRE.MatchString(v.Version) {
-				keep[v.Version] = true
-			} else {
+			if !versionRE.MatchString(v.Version) {
 				slog.Warn("desired version is invalid", "service", f.ID, "version", v.Version)
 			}
 		}
@@ -538,6 +548,17 @@ func (a *Agent) applyService(ctx context.Context, f DesiredService, keep map[str
 	}
 	// Again after a new version went live: the one it replaced may go now.
 	a.prune(f.ID, keep)
+}
+
+// namedVersions is the set of valid versions the state names for f.
+func namedVersions(f DesiredService) map[string]bool {
+	keep := map[string]bool{}
+	for _, v := range f.Versions {
+		if versionRE.MatchString(v.Version) {
+			keep[v.Version] = true
+		}
+	}
+	return keep
 }
 
 // prune deletes the versions the state no longer names, except the live

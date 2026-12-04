@@ -573,3 +573,27 @@ func TestAgentPrunesBeforeItBuilds(t *testing.T) {
 		t.Fatalf("builds %v", builds)
 	}
 }
+
+func TestAgentPrunesEveryServiceBeforeAnyBuild(t *testing.T) {
+	root := t.TempDir()
+	old := filepath.Join(root, "t1-z", "v", "v1")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var builds []string
+	build := fakeBuild(root, &builds, nil)
+	a := &Agent{Root: root, Lock: noLock, Forget: func(string) {}, failed: map[string]string{},
+		Build: func(ctx context.Context, f Service, image string, env []string, auth *RegistryAuth) error {
+			if _, err := os.Stat(old); err == nil {
+				t.Errorf("t1-z v1 still on disk while %s builds", f.Name)
+			}
+			return build(ctx, f, image, env, auth)
+		}}
+	a.apply(context.Background(), Desired{Revision: 1, Services: []DesiredService{
+		{ID: "t1-a", Current: "v3", Versions: []DesiredVersion{version("v3")}},
+		{ID: "t1-z", Current: "v2", Versions: []DesiredVersion{version("v2")}},
+	}})
+	if len(builds) != 2 {
+		t.Fatalf("builds %v", builds)
+	}
+}

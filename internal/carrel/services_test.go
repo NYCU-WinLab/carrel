@@ -676,6 +676,29 @@ func TestResealServiceValuesMovesStoredValuesToTheCurrentKey(t *testing.T) {
 
 // A deploy counts the version it prunes as freed: the host deletes it
 // before it builds (#249), so a tenant at its limit can still redeploy.
+func TestARedeployDoesNotCountTheLiveVersionAsFreed(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',5) WHERE n=1`)
+	deploy := func() D {
+		return a.Call(context.Background(), "service_deploy", D{"name": "a", "image": "x/y:1"}, alice)
+	}
+	versions := ""
+	for i := 1; i <= 3; i++ {
+		assertOK(t, deploy())
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		// The host still serves v1: it reads a stale current.
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-a","current":"v1","versions":[%s]}]}`, versions))
+	}
+	// v1 is live on the host, so the next deploy frees nothing.
+	if out := deploy(); out["ok"] != false || obj(out["error"])["code"] != "quota_exceeded" {
+		t.Fatalf("deploy over the limit: %v", out)
+	}
+}
+
 func TestARedeployCountsTheVersionItPrunes(t *testing.T) {
 	p, a := serviceFixture(t)
 	alice := person("alice", false)

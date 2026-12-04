@@ -222,7 +222,9 @@ func versionBytes(v D) float64 {
 // host deletes them before it builds (#249), so the quota check counts
 // them as freed and a tenant at its limit can still deploy.
 func (e *Execution) prunedBytes(f D) float64 {
-	keep := map[string]bool{str(f["current"]): true, str(f["previous"]): true}
+	// The live version the host last reported stays on its disk whatever
+	// the state says, so it is never counted as freed.
+	keep := map[string]bool{str(f["current"]): true, str(f["previous"]): true, str(f["live"]): true}
 	total := 0.0
 	for i, v := range e.ServiceVersions(f) {
 		if i+1 >= keptServiceVersions && !keep[str(v["version"])] {
