@@ -67,7 +67,7 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
         "hashes.json",
     } == names
     assert copied[-1].startswith("root@192.168.19.101:/var/lib/carrel/go-upgrade-")
-    command = next(c for c in calls if c[0] == "ssh" and "install-control.py" in c[2])
+    command = next(c for c in calls if c[0] == "ssh" and "install-control.py host" in c[2])
     assert command[:2] == ["ssh", "root@192.168.19.101"] and "install-control.py host --stage" in command[2]
     report = json.loads((tmp_path / "deploy-go.json").read_text())
     assert f"--version {report['version']}" in command[2]
@@ -1309,7 +1309,8 @@ def test_a_healthy_release_whose_last_deploy_failed_is_installed_again(tmp_path,
     remove = next(i for i, c in enumerate(shells) if c.startswith("rm -f ") and "installed.json" in c)
     install = next(i for i, c in enumerate(shells) if "install-control.py host" in c)
     record = next(i for i, c in enumerate(shells) if "> " in c and "installed.json" in c)
-    assert remove < install < record
+    check = next(i for i, c in enumerate(shells) if "install-control.py templates" in c)
+    assert check < remove < install < record
 
 
 MINIMAL = {"debian-13-minimal": {"vmid": 9013, "prepared": True, "sha256": "ccc"}}
@@ -1458,3 +1459,25 @@ def test_a_malformed_tag_is_refused_before_anything_is_read(tmp_path, monkeypatc
     monkeypatch.setattr(sys, "argv", ["deploy-go.py", "--local", "--release", "0.11.0"])
     with pytest.raises(SystemExit):
         deploy.main()
+
+
+def test_every_template_off_the_node_storage_is_named_in_one_refusal(tmp_path, monkeypatch):
+    control = load("install-control.py")
+    monkeypatch.setattr(control, "TEMPLATES", tmp_path / "templates.json")
+    (tmp_path / "templates.json").write_text(
+        json.dumps(
+            {
+                "debian-13-minimal": {"vmid": 9013, "prepared": True, "environment": "minimal"},
+                "a": {"vmid": 9020},
+                "b": {"vmid": 9021},
+            }
+        )
+    )
+    configs = {
+        9013: {"template": 1, "scsi0": "new:base-1-disk"},
+        9020: {"scsi0": "old:base-2"},
+        9021: {"scsi0": "old:base-3"},
+    }
+    monkeypatch.setattr(control, "capture", lambda *a: json.dumps(configs[int(a[2].split("/")[-2])]))
+    with pytest.raises(SystemExit, match=r"a \(VMID 9020\), b \(VMID 9021\)"):
+        control.templates_for(tmp_path, "pve", "new")

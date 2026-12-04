@@ -288,6 +288,8 @@ def main():
     manifest.write_text(json.dumps(hashes) + "\n")
     node.shell("install -d -m 700 " + stage)
     node.copy([*sources, manifest], stage)
+    # Refuse a bad template map before the marker goes: a rejected deploy changed nothing (#1306).
+    node.shell(f"python3 {stage}/install-control.py templates --stage {stage}")
     node.shell("rm -f " + INSTALLED)
     node.shell(f"python3 {stage}/install-control.py host --stage {stage} --version {version}")
     report = {"version": version, "revision": revision, "release": bool(args.release), "stamp": stamp, "sha256": hashes, "node_backup": stage,
