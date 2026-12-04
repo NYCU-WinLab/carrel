@@ -210,6 +210,7 @@ func (e *Execution) DeploymentPlan(t, a D) D {
 		}
 		for _, m := range machines {
 			refusePortsOnPrivate(s, m)
+			e.refuseForeignImage(t, m, s)
 		}
 	}
 	if len(dicts(a["publications"])) > 0 && s.Kind != siteKindPrivate {

@@ -27,8 +27,11 @@ type imageRecord struct {
 	// Ports marks an image that runs no SSH and no cloud-config, such as
 	// Talos (issue #94): its VMs are ready when the first port answers,
 	// and the jump host forwards these ports instead of SSH.
-	Ports       []int  `json:"ports,omitempty"`
-	SHA256      string `json:"sha256"`
+	Ports  []int  `json:"ports,omitempty"`
+	SHA256 string `json:"sha256"`
+	// Site is the lab site the file was imported into. A record from before
+	// sites reads as the home site (#1407).
+	Site        string `json:"site,omitempty"`
 	Size        int64  `json:"size"`
 	State       string `json:"state"`
 	TenantN     int    `json:"tenant_n"`
@@ -45,7 +48,32 @@ func (r imageRecord) public() D {
 	if len(r.Ports) > 0 {
 		out["ports"] = r.Ports
 	}
+	if r.Site != "" {
+		out["site"] = r.Site
+	}
 	return out
+}
+
+// imageSite is the site a tenant image is stored on; an old record reads as home.
+func (e *Execution) imageSite(r imageRecord) site {
+	return e.P.savedSite(e.P.recordSite(r.Site))
+}
+
+// refuseForeignImage fails a machine that boots or installs from a tenant
+// image stored on another site than the one it is placed on. A catalog image
+// is on every site (#1407).
+func (e *Execution) refuseForeignImage(t, m D, at site) {
+	ref := parseImage(str(m["image"]))
+	if ref.scope != "tenant" {
+		return
+	}
+	r, ok := e.imageNamed(integer(t["n"]), ref.name)
+	if !ok {
+		return
+	}
+	if home := e.P.recordSite(r.Site); home != at.Name {
+		fail("invalid", fmt.Sprintf("The image %s is stored on site %s; create the machine there or import the image on site %s", r.Name, home, at.Name), D{"image": r.Name, "site": home, "recovery": "revise_request"})
+	}
 }
 
 func (r imageRecord) file() string {
@@ -116,7 +144,7 @@ func (e *Execution) ImageAction(tool string, a, t D) D {
 		if boolean(a["dry_run"]) {
 			return D{"image": r.public(), "dry_run": true, "images_gb": e.imageUsage(t)}
 		}
-		e.Call(D{"op": "image_delete", "tenant_n": n, "volume": r.file(), "kind": imageStorageKind(r.Kind)}, e.P.home().first().Target)
+		e.Call(D{"op": "image_delete", "tenant_n": n, "volume": r.file(), "kind": imageStorageKind(r.Kind)}, e.imageSite(r).first().Target)
 		e.S.Remove("images", r.ID)
 		r.State = "deleted"
 		return D{"image": r.public(), "dry_run": false, "images_gb": e.imageUsage(t)}
@@ -177,8 +205,9 @@ func (e *Execution) PlanImport(tool string, a, t D) D {
 			return D{"image": r.public()}
 		}
 	}
-	if !e.P.home().Fetch {
-		fail("invalid", "This site has no image fetcher", D{"recovery": "revise_request"})
+	at := e.siteFor(t, a)
+	if !at.Fetch || at.Kind == siteKindPrivate {
+		fail("invalid", "This site has no image fetcher", D{"site": at.Name, "recovery": "revise_request"})
 	}
 	kind := "iso"
 	if tool == "image_import" {
@@ -223,21 +252,21 @@ func (e *Execution) PlanImport(tool string, a, t D) D {
 	if reserve < 1<<20 {
 		fail("quota_exceeded", "images_gb is full", D{"dimension": "images_gb", "images_gb": e.imageUsage(t), "recovery": "remove_unused"})
 	}
-	r := imageRecord{ID: randomID()[:16], TenantN: n, Name: name, Kind: kind, URL: url, SHA256: sum, Size: reserve, State: "fetching", Job: randomID(), CreatedAt: time.Now().Unix(), Ports: ports}
+	r := imageRecord{ID: randomID()[:16], TenantN: n, Name: name, Kind: kind, URL: url, SHA256: sum, Size: reserve, State: "fetching", Job: randomID(), CreatedAt: time.Now().Unix(), Ports: ports, Site: at.Name}
 	if boolean(a["dry_run"]) {
 		return D{"image": merge(r.public(), D{"state": "planned"}), "dry_run": true, "images_gb": e.imageUsage(t)}
 	}
 	refused := []any{}
-	if ip, err := netip.ParseAddr(e.P.home().PublicAddress); err == nil {
+	if ip, err := netip.ParseAddr(at.PublicAddress); err == nil {
 		refused = append(refused, ip.String()+"/32")
 	}
 	e.Put("images", r.ID, n, r)
 	if f := attempt(func() {
-		e.Call(D{"op": "fetch_start", "job": r.Job, "url": url, "sha256": sum, "max_bytes": reserve, "format": kind, "refused": refused}, e.P.home().first().Target)
+		e.Call(D{"op": "fetch_start", "job": r.Job, "url": url, "sha256": sum, "max_bytes": reserve, "format": kind, "refused": refused}, at.first().Target)
 	}); f != nil {
 		// Nothing started, or nothing anyone tracks: the reservation goes,
 		// and so does whatever the container may have begun.
-		_ = attempt(func() { e.Call(D{"op": "fetch_clean", "job": r.Job}, e.P.home().first().Target) })
+		_ = attempt(func() { e.Call(D{"op": "fetch_clean", "job": r.Job}, at.first().Target) })
 		e.S.Remove("images", r.ID)
 		panic(f)
 	}
@@ -259,7 +288,7 @@ func (e *Execution) PerformImport() {
 	if !ok || r.State == "ready" {
 		return
 	}
-	target := e.P.home().first().Target
+	target := e.imageSite(r).first().Target
 	abandon := func(code, message string) {
 		// A shutdown is not a failure: the job resumes after the restart.
 		if err := e.Ctx.Err(); err != nil {
@@ -405,6 +434,7 @@ func (e *Execution) Media(m, a, t D) D {
 		if !ok || r.Kind != "iso" || r.State != "ready" {
 			fail("not_found", "No ready ISO with that name in this tenant")
 		}
+		e.refuseForeignImage(t, D{"image": "tenant:iso:" + r.Name}, e.P.siteOf(m))
 		m["iso"], m["iso_volume"] = r.Name, r.Volume
 		request["iso_volume"] = r.Volume
 	default:
