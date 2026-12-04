@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -106,10 +107,7 @@ func pinnedTransport(pin, host string, ca *[]byte) *http.Transport {
 // pairKey reads the key -pair made before, so a redeem sent again uses the
 // same key, or makes and writes a new one.
 func pairKey(path string) (*ecdsa.PrivateKey, error) {
-	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0) {
-		return nil, fmt.Errorf("%s must be a regular file only its owner can read (0600)", path)
-	}
-	if raw, err := os.ReadFile(path); err == nil {
+	if raw, err := readOwnSecret(path); err == nil {
 		block, _ := pem.Decode(raw)
 		if block == nil {
 			return nil, fmt.Errorf("%s holds no key", path)
@@ -130,6 +128,68 @@ func pairKey(path string) (*ecdsa.PrivateKey, error) {
 		return nil, err
 	}
 	return key, nil
+}
+
+// trustedDir makes the configuration directory if it is missing and
+// returns its real path. That directory must be the running user's and no
+// group or other user may write it, and each directory above it must belong
+// to root or the running user and be writable by no one else unless it is
+// sticky (#1164): another user who could rename a directory on the path
+// could swap it between a check and its use.
+func trustedDir(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	for d, leaf := real, true; ; d, leaf = filepath.Dir(d), false {
+		info, err := os.Lstat(d)
+		if err != nil {
+			return "", err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		owner := ok && int(st.Uid) == os.Geteuid()
+		switch {
+		case !info.IsDir() || !ok:
+			return "", fmt.Errorf("%s must be a directory", d)
+		case leaf && (!owner || info.Mode().Perm()&0o022 != 0):
+			return "", fmt.Errorf("%s must be a directory of this user that no group or other user can write", d)
+		case !leaf && (!owner && st.Uid != 0 || info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0):
+			return "", fmt.Errorf("%s, above the configuration directory, must belong to root or this user and be writable by no one else (or sticky)", d)
+		}
+		if d == filepath.Dir(d) {
+			return real, nil
+		}
+	}
+}
+
+// readOwnSecret reads a secret through one open file and checks that file,
+// not the path: a regular file, not a link, of the running user, that no
+// group or other user can read (#1164).
+func readOwnSecret(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("%s must be a regular file only its owner can read (0600), not a link", path)
+		}
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.Mode().IsRegular() || !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s must be a regular file of this user only its owner can read (0600)", path)
+	}
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 func replaceFile(path string, content []byte, mode os.FileMode) error {
@@ -191,6 +251,14 @@ func pair(ctx context.Context, p pairing) error {
 	if !strings.HasPrefix(p.Token, "cpt_") {
 		return errors.New("the token on stdin must be the cpt_ token site_pair showed")
 	}
+	// Every file, agent.json too, goes in the checked directory, named by
+	// its real path: a link or a .. in -config cannot point a write
+	// elsewhere.
+	dir, err := trustedDir(filepath.Dir(p.Config))
+	if err != nil {
+		return err
+	}
+	p.Config = filepath.Join(dir, filepath.Base(p.Config))
 	if err := p.mayWrite(); err != nil {
 		return err
 	}
@@ -251,7 +319,13 @@ func (p pairing) mayWrite() error {
 
 // finish writes what the approved site needs to sign in.
 func (p pairing) finish(out pairAnswer, ca []byte) error {
-	// Approval can take days: check again that nothing else took the file.
+	// Approval can take days: check again that nothing else took the
+	// directory or the file.
+	if dir, err := trustedDir(filepath.Dir(p.Config)); err != nil {
+		return err
+	} else if dir != filepath.Dir(p.Config) {
+		return fmt.Errorf("%s moved while pairing waited", filepath.Dir(p.Config))
+	}
 	if err := p.mayWrite(); err != nil {
 		return err
 	}

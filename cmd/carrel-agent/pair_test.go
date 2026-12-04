@@ -50,7 +50,7 @@ func testCAFiles(t *testing.T, dir, name string) (string, string, *x509.Certific
 // serving its pairing listener over TLS.
 func pairingControl(t *testing.T) (*carrel.Platform, *httptest.Server) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := ownDir(t)
 	store, err := carrel.OpenStore(filepath.Join(dir, "carrel.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestPairWaitsForApprovalAndSignsIn(t *testing.T) {
 	if token == "" || pin == "" {
 		t.Fatalf("site_pair: %v", minted)
 	}
-	dir := t.TempDir()
+	dir := ownDir(t)
 	conf := filepath.Join(dir, "agent.json")
 	done := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -170,7 +170,7 @@ func TestPairWaitsForApprovalAndSignsIn(t *testing.T) {
 // written but the key.
 func TestPairRefusesAnotherListener(t *testing.T) {
 	_, server := pairingControl(t)
-	dir := t.TempDir()
+	dir := ownDir(t)
 	conf := filepath.Join(dir, "agent.json")
 	err := pair(context.Background(), pairing{Config: conf, URL: server.URL, Pin: strings.Repeat("ab", 32), Node: "pve", Token: "cpt_x"})
 	if !errors.Is(err, errPin) {
@@ -183,7 +183,7 @@ func TestPairRefusesAnotherListener(t *testing.T) {
 
 // -pair never replaces a lab node's configuration.
 func TestPairKeepsALabConfiguration(t *testing.T) {
-	dir := t.TempDir()
+	dir := ownDir(t)
 	conf := writeFile(t, dir, "agent.json", `{"control":"https://10.200.0.3:8443","node":"pve1"}`)
 	err := pair(context.Background(), pairing{Config: conf, URL: "https://127.0.0.1:1", Pin: strings.Repeat("ab", 32), Node: "pve", Token: "cpt_x"})
 	if err == nil || !strings.Contains(err.Error(), "not a private site") {
@@ -195,7 +195,7 @@ func TestPairKeepsALabConfiguration(t *testing.T) {
 func TestPairStopsOnARefusedToken(t *testing.T) {
 	p, server := pairingControl(t)
 	pin := p.Execute(context.Background(), "site_pair", carrel.D{}, member("alice", false))["ca_sha256"].(string)
-	err := pair(context.Background(), pairing{Config: filepath.Join(t.TempDir(), "agent.json"), URL: server.URL, Pin: pin, Node: "pve", Token: "cpt_unknown"})
+	err := pair(context.Background(), pairing{Config: filepath.Join(ownDir(t), "agent.json"), URL: server.URL, Pin: pin, Node: "pve", Token: "cpt_unknown"})
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("refused token: %v", err)
 	}
@@ -203,7 +203,7 @@ func TestPairStopsOnARefusedToken(t *testing.T) {
 
 // A key other users can read is refused, not bound to the site.
 func TestPairRefusesAnExposedKey(t *testing.T) {
-	dir := t.TempDir()
+	dir := ownDir(t)
 	key := filepath.Join(dir, "private-site.key")
 	if _, err := pairKey(key); err != nil {
 		t.Fatal(err)
@@ -214,4 +214,85 @@ func TestPairRefusesAnExposedKey(t *testing.T) {
 	if _, err := pairKey(key); err == nil {
 		t.Fatal("a 0644 key was used")
 	}
+}
+
+// A key that is a link is refused, and the directory must be the user's own
+// and closed to writes by others (#1164).
+func TestPairTrustsOnlyItsOwnDirectoryAndKey(t *testing.T) {
+	dir := ownDir(t)
+	if _, err := trustedDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedDir(filepath.Join(dir, "made")); err != nil {
+		t.Fatalf("a missing directory is made: %v", err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedDir(dir); err == nil {
+		t.Fatal("a directory others can write was trusted")
+	}
+	// A directory above that others can write, and that is not sticky,
+	// could be renamed away under the configuration directory.
+	if _, err := trustedDir(filepath.Join(dir, "made")); err == nil {
+		t.Fatal("a directory under one others can write was trusted")
+	}
+	if err := os.Chmod(dir, os.ModeSticky|0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedDir(filepath.Join(dir, "made")); err != nil {
+		t.Fatalf("a sticky directory above was refused: %v", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A link is followed once, and the real directory is checked and used.
+	other := ownDir(t)
+	link := filepath.Join(dir, "linked")
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := trustedDir(link); err != nil || got != mustReal(t, other) {
+		t.Fatalf("a link to a trusted directory: %q %v", got, err)
+	}
+	if err := os.Chmod(other, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := trustedDir(link); err == nil {
+		t.Fatal("a link to a directory others can write was trusted")
+	}
+	key := filepath.Join(dir, "private-site.key")
+	if _, err := pairKey(key); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(dir, "elsewhere.key")
+	if err := os.Rename(key, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pairKey(key); err == nil {
+		t.Fatal("a key behind a link was used")
+	}
+}
+
+func mustReal(t *testing.T, path string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
+
+// ownDir is a test directory that pair trusts: a umask of 002 leaves a new
+// one group-writable.
+func ownDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

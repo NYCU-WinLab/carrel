@@ -632,7 +632,8 @@ func TestReconcileTracksEachSiteApart(t *testing.T) {
 
 // A site whose first node fails does not hold up the others: the home
 // site's followers, gateway and jump host still get the new state, the
-// failed site's followers get nothing, and the failure is raised (#1118).
+// failed site's followers get nothing (#1118). Only a home failure is
+// raised: this one is reported with its nodes (#1140).
 func TestAFailedSiteDoesNotHoldUpTheOthers(t *testing.T) {
 	p, b, _ := nodeFixture(t)
 	twoSites(p)
@@ -652,8 +653,24 @@ func TestAFailedSiteDoesNotHoldUpTheOthers(t *testing.T) {
 		}
 		return D{}, nil
 	}
-	if attempt(func() { e.Reconcile() }) == nil {
-		t.Fatal("the failed site's send must be raised")
+	var r D
+	if f := attempt(func() { r = e.Reconcile() }); f != nil {
+		t.Fatalf("another site's first node down failed the reconcile: %v", f)
+	}
+	if !equal(r["unreachable_sites"], []any{sites[1].Name}) {
+		t.Fatalf("unreachable_sites: %v", r["unreachable_sites"])
+	}
+	down := map[string]bool{}
+	for _, n := range arr(r["unreachable_nodes"]) {
+		down[str(n)] = true
+	}
+	for _, n := range sites[1].Nodes {
+		if !down[n.Name] {
+			t.Fatalf("unreachable_nodes misses %s: %v", n.Name, r["unreachable_nodes"])
+		}
+	}
+	if down[sites[0].Nodes[0].Name] || down[sites[0].Nodes[1].Name] {
+		t.Fatalf("a home node is listed as unreachable: %v", r["unreachable_nodes"])
 	}
 	if got[homeFirst] == nil || got[homeFirst]["first"] == false {
 		t.Fatalf("the home site's first node must get the state as first: %v", got)

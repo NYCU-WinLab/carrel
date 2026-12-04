@@ -214,10 +214,15 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 		return nil, 0
 	}
 	id := integer(r["site_id"])
+	// The hold first, then the rows: a row read before a hold check could
+	// be the archive's, from before a revocation (#1246).
+	if p.restoreHeld() {
+		return pairingRefused, 403
+	}
 	// The rows, not the cache: approval reloads the cache only after it
 	// commits, and a fetch in between must not read the site as missing.
 	v, ok := privateSiteOf(p.Store.queryPairedSites(), id)
-	if !ok || v.State != siteActive || p.privateSitesHeld.Load() || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
+	if !ok || v.State != siteActive || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
 		return pairingRefused, 403
 	}
 	ca := p.privateSiteCA()
@@ -227,6 +232,15 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 	cert, expires, err := ca.issue(str(r["csr"]), id, v.Nodes[0].Name, now)
 	if err != nil {
 		return D{"ok": false, "error": D{"code": "backend_unavailable", "message": "The certificate could not be signed; retry later"}}, 503
+	}
+	// Again after signing, hold first (#1246): a revocation or a hold put
+	// back while this redeem signed must not hand out a certificate.
+	if p.restoreHeld() {
+		return pairingRefused, 403
+	}
+	if again, ok := privateSiteOf(p.Store.queryPairedSites(), id); !ok || again.State != siteActive ||
+		len(again.Nodes) != 1 || again.Nodes[0].Name != v.Nodes[0].Name {
+		return pairingRefused, 403
 	}
 	return D{"ok": true, "state": "active", "site": v.Name, "site_id": id, "node": pairedNodeName(id, v.Nodes[0].Name),
 		"certificate": cert, "ca": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.cert.Raw})),
@@ -276,7 +290,7 @@ func (p *Platform) privateCertificate(state *tls.ConnectionState, node string, n
 // lab nodes' entries, and a lab certificate or token is never accepted.
 func (p *Platform) privateAgentAllowed(r *http.Request, node string) bool {
 	expires, ok := p.privateCertificate(r.TLS, node, time.Now())
-	if ok {
+	if ok && !rechecking(r) {
 		p.Hub.Certificate(node, expires)
 	}
 	return ok

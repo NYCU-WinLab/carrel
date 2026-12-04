@@ -747,6 +747,14 @@ def site():
     return json.loads(SITE.read_text())
 
 
+def entry_interfaces(s):
+    """Where a private entry's traffic arrives: the underlay, and the uplink
+    when the site file names another one (#1289)."""
+    # Only a missing or null uplink is absent; any other value is checked.
+    uplink = s.get("uplink_interface")
+    return [s["underlay_interface"]] + ([] if uplink is None else [uplink])
+
+
 def mirror_url(distro):
     mirrors = site().get("apt_mirrors", {}) if SITE.exists() else {}
     url = mirrors.get(distro) if distro in ("debian", "ubuntu") else None
@@ -959,7 +967,8 @@ def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
     """DNAT the public address: HTTP(S) to the infra gateway, granted ports to
     machines; and each bound public address to its machine, 1:1 (issue #91).
     A private entry (#1252) puts the jump host on jump_port, and takes only
-    what arrives on entry_iface, the underlay (#1284)."""
+    what arrives on entry_iface: the underlay (#1284), and the uplink when
+    the site names another one (#1289). entry_iface is 1 name or a list."""
     iface = public_interface() if bindings else ""
     bound = [f'iifname "{iface}" ip daddr {public} dnat to {m["ip"]}' for public, m, _ in bindings]
     rules = [f"ip daddr {address} tcp dport {{ 80, 443 }} dnat to 10.200.0.2"]
@@ -1002,9 +1011,12 @@ def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
             raise ValueError("port grant outside tenant network")
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
-    if entry_iface is not None and not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", entry_iface):
+    ifaces = [entry_iface] if isinstance(entry_iface, str) else list(entry_iface or [])
+    if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", i) for i in ifaces):
         raise ValueError("invalid entry interface")
-    arriving = [f'iifname "{entry_iface}" {r}' for r in rules] if entry_iface else rules
+    ifaces = sorted(set(ifaces))
+    match = f'"{ifaces[0]}"' if len(ifaces) == 1 else "{ " + ", ".join(f'"{i}"' for i in ifaces) + " }"
+    arriving = [f"iifname {match} {r}" for r in rules] if ifaces else rules
     body = "\n".join("  " + r for r in bound + arriving)
     egress = "".join(f'\n  oifname "{iface}" ip saddr {m["ip"]} snat to {public}' for public, m, _ in bindings)
     if entry_nets:
@@ -1289,16 +1301,25 @@ def sites(state):
 
 
 def site_apply(state):
-    peers = site_peers(state)
-    access = {integer(p["site"], 1, 99): p.get("network_access") for p in state.get("site_peers", [])}
-    entries = site_entries(state, peers)
-    star = [
-        {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o), "entries": entries.get(prefix, [])}
-        for o, _, prefix in peers
-    ]
+    try:
+        peers = site_peers(state)
+        access = {integer(p["site"], 1, 99): p.get("network_access") for p in state.get("site_peers", [])}
+        entries = site_entries(state, peers)
+        star = [
+            {"octet": o, "tenant_n": int(prefix.split(".")[2]), "network_access": access.get(o), "entries": entries.get(prefix, [])}
+            for o, _, prefix in peers
+        ]
+        rules = site_nft(star)
+    except ValueError:
+        # A refused star must not leave the running one in force: a site the
+        # update removed would keep its peer and lab rules. Drop everything on
+        # SITE_DEV until a good state arrives, then report the refusal.
+        write(SITE_NFT, site_nft([]))
+        run("nft", "-f", SITE_NFT)
+        raise
     # The filter goes first, so the interface is never up without it; with no
     # site it still drops everything on SITE_DEV.
-    write(SITE_NFT, site_nft(star))
+    write(SITE_NFT, rules)
     run("nft", "-c", "-f", SITE_NFT)
     run("nft", "-f", SITE_NFT)
     dev = SITE_DEV
@@ -2388,7 +2409,7 @@ table inet carrel_conntrack {{
         bindings = public_bindings(state, config.get("protected_addresses", [])) if address else []
         rules = (ports_nft(state, address, bindings) if address
                  else ports_nft(dict(state, ports=[]), entry, jump_port=PRIVATE_JUMP_PORT,
-                                entry_iface=site()["underlay_interface"]))
+                                entry_iface=entry_interfaces(site())))
         write("/etc/carrel/ports.nft.next", rules)
         run("nft", "-c", "-f", "/etc/carrel/ports.nft.next")
         write("/etc/carrel/ports.nft", rules)
@@ -2421,8 +2442,13 @@ WantedBy=multi-user.target
         run("systemctl", "daemon-reload")
     # Every time, so an enable that failed once is retried.
     run("systemctl", "enable", "--now", "carrel-vip-probe")
-    write(STATE / "desired.json", json.dumps(state, sort_keys=True))
-    PENDING.unlink(missing_ok=True)
+    refused = bool(star) and "error" in star
+    if not refused:
+        write(STATE / "desired.json", json.dumps(state, sort_keys=True))
+        PENDING.unlink(missing_ok=True)
+    # Refused: the node holds a deny-all site table, so the saved state stays
+    # the old one and the pending marker keeps a boot replay from bringing the
+    # old star back.
     if write("/etc/systemd/system/carrel-replay.service", REPLAY_UNIT):
         run("systemctl", "daemon-reload")
     # Enabled, not started: it runs at the next boot.
@@ -2444,7 +2470,9 @@ WantedBy=multi-user.target
     # Last, so a failure above never leaves the node reporting a revision it
     # did not finish. Without a revision the old one would be stale.
     revision_file = STATE / "desired-revision.json"
-    if revision is not None:
+    if refused:
+        pass
+    elif revision is not None:
         write(revision_file, json.dumps({"revision": revision, "applied_at": int(time.time())}))
     else:
         revision_file.unlink(missing_ok=True)

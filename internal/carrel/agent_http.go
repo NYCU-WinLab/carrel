@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -219,8 +220,58 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 			to <- nil
 			return
 		}
-		to <- &bufferedConn{Conn: c, r: buffered.Reader}
+		conn := &bufferedConn{Conn: c, r: buffered.Reader, closed: make(chan struct{})}
+		// The recheck only reads: it never reports the stream's certificate,
+		// which a renewal since may have replaced.
+		again := r.WithContext(context.WithValue(context.Background(), streamRecheckKey{}, true))
+		go watchStream(conn, p.streamRecheckEvery(), func() bool { return allowed(again, node) })
+		to <- conn
 	})
+}
+
+// streamRecheck is how often an open console stream checks its agent
+// again: a revoked private site, or a node taken off the agent, loses its
+// consoles within this long, not when they end on their own (#1162).
+const streamRecheck = 30 * time.Second
+
+// streamRecheckEvery is streamRecheck, or a test's shorter interval.
+func (p *Platform) streamRecheckEvery() time.Duration {
+	if p.streamRecheck > 0 {
+		return p.streamRecheck
+	}
+	return streamRecheck
+}
+
+// streamRecheckKey marks a stream's recheck, which must not report the
+// certificate it holds.
+type streamRecheckKey struct{}
+
+// rechecking reports whether r is a stream's recheck.
+func rechecking(r *http.Request) bool { return r.Context().Value(streamRecheckKey{}) != nil }
+
+// watchStream closes c once still says no, or cannot tell (a store read that
+// fails), until c closes. It runs outside net/http, so a panic is caught
+// here: it would otherwise end the process.
+func watchStream(c *bufferedConn, every time.Duration, still func() bool) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.closed:
+			return
+		case <-tick.C:
+			ok := false
+			if failure := attempt(func() { ok = still() }); failure != nil {
+				slog.Warn("agent stream cut", "reason", "the recheck failed", "error", describe(failure))
+			} else if !ok {
+				slog.Info("agent stream cut", "reason", "the agent is no longer allowed")
+			}
+			if !ok {
+				c.Close()
+				return
+			}
+		}
+	}
 }
 
 // agentStreamUpgrade names the protocol of a console stream's connection:
@@ -248,10 +299,17 @@ func SetStreamKeepAlive(c net.Conn) error {
 // bufferedConn reads what the server buffered before the takeover first.
 type bufferedConn struct {
 	net.Conn
-	r *bufio.Reader
+	r      *bufio.Reader
+	once   sync.Once
+	closed chan struct{}
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (c *bufferedConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
 
 // agentAllowed checks a request against the node's entry: the source
 // address always, then the client certificate for a node on certificate
@@ -268,7 +326,7 @@ func (p *Platform) agentAllowed(r *http.Request, node string) bool {
 		}
 		if n.AgentCertificate != "" {
 			expires, ok := p.agentCertificate(n, r.TLS, time.Now())
-			if ok {
+			if ok && !rechecking(r) {
 				p.Hub.Certificate(node, expires)
 			}
 			return ok

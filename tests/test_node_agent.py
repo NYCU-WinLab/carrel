@@ -705,6 +705,24 @@ def test_a_site_without_public_has_a_private_entry(monkeypatch, tmp_path):
     assert "iifname" not in output.split("chain postrouting")[0]
     with pytest.raises(ValueError):
         module.ports_nft({"ports": []}, "10.9.0.1", jump_port=2222, entry_iface='vmbr0" accept')
+    with pytest.raises(ValueError):
+        module.ports_nft({"ports": []}, "10.9.0.1", jump_port=2222, entry_iface=["vmbr0", 'x" accept'])
+    # An uplink apart from the underlay takes the entry too (#1289).
+    both = module.ports_nft(
+        {"ports": []},
+        "10.9.0.1",
+        jump_port=module.PRIVATE_JUMP_PORT,
+        entry_iface=module.entry_interfaces({"underlay_interface": "vmbr0", "uplink_interface": "eno2"}),
+    )
+    assert 'iifname { "eno2", "vmbr0" } ip daddr 10.9.0.1 tcp dport 2222 dnat to 10.200.0.4:22' in both
+    assert module.entry_interfaces({"underlay_interface": "vmbr0"}) == ["vmbr0"]
+    for bad in ("", False):
+        with pytest.raises(ValueError):
+            module.ports_nft(
+                {"ports": []},
+                "10.9.0.1",
+                entry_iface=module.entry_interfaces({"underlay_interface": "vmbr0", "uplink_interface": bad}),
+            )
     assert "dport 22 " not in rules
     assert str(module.PAIRING_PORT) not in rules
     assert "10.200.0.4" not in output.split("chain postrouting")[0]
@@ -3415,3 +3433,17 @@ def test_site_access_is_required_live_and_migrated_at_replay():
     assert migrated["site_peers"] == [dict(peer, network_access="tenant"), restricted]
     assert migrated["ports"] == []
     assert module.legacy_site_access({}) == {}
+
+
+def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    _stub_reconcile(module, monkeypatch, tmp_path)
+    (tmp_path / "desired.json").write_text('{"old": true}')
+    (tmp_path / "desired-revision.json").write_text('{"revision": "old"}')
+    monkeypatch.setattr(module, "sites", lambda state: {"error": "ValueError: bad DNAT target"})
+    out = module.reconcile(EMPTY_STATE, revision=REVISION)
+    assert out["sites"] == {"error": "ValueError: bad DNAT target"}
+    assert json.loads((tmp_path / "desired.json").read_text()) == {"old": True}
+    assert json.loads((tmp_path / "desired-revision.json").read_text()) == {"revision": "old"}
+    # The pending marker stays, so a boot replay does not bring the old star back.
+    assert (tmp_path / "reconcile.pending").exists()

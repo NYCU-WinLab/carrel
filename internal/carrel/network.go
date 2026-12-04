@@ -3,6 +3,7 @@ package carrel
 import (
 	"fmt"
 	"log/slog"
+	"runtime"
 	"sort"
 	"sync"
 	"time"
@@ -542,9 +543,12 @@ func (e *Execution) Reconcile() D {
 	// there (#1118). A site whose first node fails gets nothing more this
 	// pass; the other sites still get their followers. The gateway, the jump
 	// host and IPv6 follow the home site's first node, so they wait for it.
-	// The first failure is raised at the end.
+	// Only the home site's failure is raised, at the end (#1140): another
+	// site's first node down is reported under unreachable_sites, with its
+	// nodes under unreachable_nodes, as a follower down is (PLAN 8.3).
 	var result D
-	var firstFailure any
+	var homeFailure any
+	var downSites []site
 	firsts, sentTo := D{}, map[string]bool{}
 	var private []site
 	for _, st := range sites {
@@ -570,9 +574,14 @@ func (e *Execution) Reconcile() D {
 		}
 		var reply any
 		if failure := attempt(func() { reply = e.Call(request, st.first().Target) }); failure != nil {
-			if firstFailure == nil {
-				firstFailure = failure
+			if st.Name == home || !siteDown(failure) {
+				if homeFailure == nil {
+					homeFailure = failure
+				}
+				continue
 			}
+			slog.Warn("site_reconcile_failed", "site", st.Name, "node", st.first().Name, "error", describe(failure))
+			downSites = append(downSites, st)
 			continue
 		}
 		if _, pending := obj(e.S.SiteGet("reconcile", key))["previous"]; pending {
@@ -604,7 +613,7 @@ func (e *Execution) Reconcile() D {
 	}()
 	homeOK := result != nil
 	if !homeOK {
-		if firstFailure == nil {
+		if homeFailure == nil {
 			fail("backend_unavailable", "The home site has no node to reconcile", D{"recovery": "retry_infrastructure"})
 		}
 		result = D{}
@@ -656,9 +665,19 @@ func (e *Execution) Reconcile() D {
 			result["unreachable_nodes"] = unreachable
 		}
 	}
+	if len(downSites) > 0 {
+		names, unreachable := []any{}, arr(result["unreachable_nodes"])
+		for _, st := range downSites {
+			names = append(names, st.Name)
+			for _, n := range st.refs() {
+				unreachable = append(unreachable, n.Name)
+			}
+		}
+		result["unreachable_sites"], result["unreachable_nodes"] = names, unreachable
+	}
 	gatewayDone.Wait()
-	if firstFailure != nil {
-		panic(firstFailure)
+	if homeFailure != nil {
+		panic(homeFailure)
 	}
 	if buildFailure != nil {
 		panic(buildFailure)
@@ -667,6 +686,21 @@ func (e *Execution) Reconcile() D {
 		result["jump"] = jump
 	}
 	return result
+}
+
+// siteDown reports whether a first node's failure is the node's own (a
+// refusal or an error from the call), not a fault in carrel, which is
+// raised as before.
+func siteDown(failure any) bool {
+	switch f := failure.(type) {
+	case Failure:
+		return true
+	case runtime.Error:
+		return false
+	case error:
+		return f != nil
+	}
+	return false
 }
 
 // homeFollowUps runs what follows the home site's first node: its IPv6

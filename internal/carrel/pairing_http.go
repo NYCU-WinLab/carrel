@@ -35,12 +35,13 @@ import (
 const (
 	// maxPairingBody bounds a redeem: a token, a node name and a CSR.
 	maxPairingBody = 16 << 10
-	// pairingBurst redeems from one address (an IPv6 /64) at once, then one
+	// pairingBurst redeems from one address (an IPv6 /56) at once, then one
 	// every pairingEvery.
 	pairingBurst = 5
 	pairingEvery = 12 * time.Second
-	// pairingAddresses bounds the limiter's memory; past it, a new address
-	// is refused until an old one has refilled.
+	// pairingAddresses bounds the limiter's memory, per address family;
+	// past it, a new address of that family is refused until an old one has
+	// refilled.
 	pairingAddresses = 4096
 	// pairingRedeems is how many redeems may wait for the writer at once.
 	pairingRedeems = 8
@@ -215,7 +216,7 @@ func (p *Platform) PairingTLS() (*tls.Config, error) {
 // PairingConnections caps the pairing listener's open connections, counted
 // before the TLS handshake, so a burst cannot take the file descriptors the
 // agent and MCP listeners need. PairingPerSource caps 1 address (an IPv6
-// /64), so 1 source cannot hold every slot.
+// /56), so 1 source cannot hold every slot.
 const (
 	PairingConnections = 64
 	PairingPerSource   = 4
@@ -290,7 +291,8 @@ func (c *limitConn) Close() error {
 }
 
 // ipLimiter is a token bucket per address, an IPv6 address counting as its
-// /64. Each PairingHandler has its own.
+// /56. IPv4 and IPv6 each hold up to max addresses, so a large IPv6 range
+// cannot crowd out IPv4 callers. Each PairingHandler has its own.
 type ipLimiter struct {
 	mu    sync.Mutex
 	now   func() time.Time
@@ -298,6 +300,11 @@ type ipLimiter struct {
 	every time.Duration
 	max   int
 	seen  map[netip.Prefix]*ipBucket
+	// count is the addresses held per family: [0] IPv4, [1] IPv6.
+	count [2]int
+	// pruned is when a full table was last swept; a sweep runs at most once
+	// per every, so refusals under a flood do not scan the table each time.
+	pruned time.Time
 }
 
 type ipBucket struct {
@@ -309,14 +316,23 @@ func newIPLimiter(now func() time.Time, burst int, every time.Duration, max int)
 	return &ipLimiter{now: now, burst: float64(burst), every: every, max: max, seen: map[netip.Prefix]*ipBucket{}}
 }
 
+// limiterKey is the address a caller counts as: an IPv4 address, or the
+// /56 of an IPv6 address (a common size for 1 customer's allocation).
 func limiterKey(a netip.Addr) netip.Prefix {
 	a = a.Unmap()
 	bits := 32
 	if a.Is6() {
-		bits = 64
+		bits = 56
 	}
 	p, _ := a.Prefix(bits)
 	return p
+}
+
+func family(p netip.Prefix) int {
+	if p.Addr().Is6() {
+		return 1
+	}
+	return 0
 }
 
 // refill tops b up to now and reports whether it is full.
@@ -337,19 +353,23 @@ func (l *ipLimiter) allow(a netip.Addr) bool {
 	now, key := l.now(), limiterKey(a)
 	b := l.seen[key]
 	if b == nil {
-		if len(l.seen) >= l.max {
+		f := family(key)
+		if l.count[f] >= l.max && now.Sub(l.pruned) >= l.every {
 			// A full bucket holds nothing worth keeping.
+			l.pruned = now
 			for k, v := range l.seen {
 				if l.refill(v, now) {
 					delete(l.seen, k)
+					l.count[family(k)]--
 				}
 			}
-			if len(l.seen) >= l.max {
-				return false
-			}
+		}
+		if l.count[f] >= l.max {
+			return false
 		}
 		b = &ipBucket{tokens: l.burst, at: now}
 		l.seen[key] = b
+		l.count[f]++
 	}
 	l.refill(b, now)
 	if b.tokens < 1 {

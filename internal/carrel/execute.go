@@ -292,6 +292,7 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		var others []string
 		if branch := obj(m["branch_of"]); len(branch) == 0 {
 			at = e.siteFor(t, a)
+			refusePortsOnPrivate(at, m)
 		} else {
 			// A branch is copied on its parent's node, in its parent's site.
 			at = e.P.siteOfNode(str(branch["node"]))
