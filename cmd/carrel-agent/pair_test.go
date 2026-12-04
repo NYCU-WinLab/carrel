@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -274,6 +275,78 @@ func TestPairTrustsOnlyItsOwnDirectoryAndKey(t *testing.T) {
 	}
 	if _, err := pairKey(key); err == nil {
 		t.Fatal("a key behind a link was used")
+	}
+}
+
+// A .. in the path is refused, since it would resolve lexically before the
+// links are followed.
+func TestTrustedDirRefusesDotDot(t *testing.T) {
+	dir := ownDir(t)
+	if _, err := trustedDir(dir + "/a/../b"); err == nil {
+		t.Fatal("a path with .. was trusted")
+	}
+	if _, err := trustedDir(dir + "/../" + filepath.Base(dir)); err == nil {
+		t.Fatal("a path with .. was trusted")
+	}
+}
+
+// An ancestor of another non-root user is refused; root's and the user's own
+// are kept. The check takes the running user, so the test needs no chown.
+func TestCheckDirAncestorOwners(t *testing.T) {
+	dir := ownDir(t)
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	own := int(st.Uid)
+	if err := checkDir(dir, info, false, own); err != nil {
+		t.Fatalf("own ancestor refused: %v", err)
+	}
+	if err := checkDir(dir, info, false, own+1); err == nil {
+		t.Fatal("an ancestor of another non-root user was trusted")
+	}
+	if own != 0 {
+		return
+	}
+	// Running as root: every owner but root is another user.
+	if err := checkDir(dir, info, false, 12345); err != nil {
+		t.Fatalf("a root-owned ancestor was refused: %v", err)
+	}
+}
+
+// If the directory resolves elsewhere while pairing waited, finish writes
+// nothing.
+func TestPairFinishRefusesAMovedDirectory(t *testing.T) {
+	base := ownDir(t)
+	real := filepath.Join(base, "real")
+	other := filepath.Join(base, "other")
+	for _, d := range []string{real, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	p := pairing{Config: filepath.Join(mustReal(t, link), "agent.json"), Token: "cpt_x"}
+	// Pairing started with link -> real; the link now points at other.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(real, real+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, real); err != nil {
+		t.Fatal(err)
+	}
+	err := p.finish(pairAnswer{Node: "n", Certificate: "c"}, []byte("ca"))
+	if err == nil || !strings.Contains(err.Error(), "moved while pairing waited") {
+		t.Fatalf("a moved directory was written to: %v", err)
+	}
+	if entries, _ := os.ReadDir(other); len(entries) != 0 {
+		t.Fatalf("files were written to the new target: %v", entries)
 	}
 }
 

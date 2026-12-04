@@ -66,8 +66,10 @@ func (e *Execution) sitePeers() []D {
 			continue
 		}
 		keys[key] = true
+		// network_access is sent, never left to the node's default (#1146):
+		// a site reaches its owner's lab /24, as PLAN 8.4 says.
 		out = append(out, D{"site": int(p.Addr().As4()[1]), "public_key": key, "prefix": prefix,
-			"owner_lab_prefix": fmt.Sprintf("10.200.%d.0/24", s.Owner)})
+			"owner_lab_prefix": fmt.Sprintf("10.200.%d.0/24", s.Owner), "network_access": "tenant"})
 	}
 	return out
 }

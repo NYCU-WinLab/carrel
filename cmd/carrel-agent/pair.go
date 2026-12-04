@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -136,7 +137,14 @@ func pairKey(path string) (*ecdsa.PrivateKey, error) {
 // to root or the running user and be writable by no one else unless it is
 // sticky (#1164): another user who could rename a directory on the path
 // could swap it between a check and its use.
+//
+// The mode check does not see POSIX ACLs: an ACL entry that grants write
+// passes it. A path with `..` is refused, because filepath.Abs would clean
+// `link/..` lexically while the kernel follows the link first.
 func trustedDir(dir string) (string, error) {
+	if slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+		return "", fmt.Errorf("%s must not contain ..; give the full path", dir)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -153,20 +161,28 @@ func trustedDir(dir string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		owner := ok && int(st.Uid) == os.Geteuid()
-		switch {
-		case !info.IsDir() || !ok:
-			return "", fmt.Errorf("%s must be a directory", d)
-		case leaf && (!owner || info.Mode().Perm()&0o022 != 0):
-			return "", fmt.Errorf("%s must be a directory of this user that no group or other user can write", d)
-		case !leaf && (!owner && st.Uid != 0 || info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0):
-			return "", fmt.Errorf("%s, above the configuration directory, must belong to root or this user and be writable by no one else (or sticky)", d)
+		if err := checkDir(d, info, leaf, os.Geteuid()); err != nil {
+			return "", err
 		}
 		if d == filepath.Dir(d) {
 			return real, nil
 		}
 	}
+}
+
+// checkDir applies the trust rules to 1 directory; euid is the running user.
+func checkDir(d string, info os.FileInfo, leaf bool, euid int) error {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	owner := ok && int(st.Uid) == euid
+	switch {
+	case !info.IsDir() || !ok:
+		return fmt.Errorf("%s must be a directory", d)
+	case leaf && (!owner || info.Mode().Perm()&0o022 != 0):
+		return fmt.Errorf("%s must be a directory of this user that no group or other user can write", d)
+	case !leaf && (!owner && st.Uid != 0 || info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0):
+		return fmt.Errorf("%s, above the configuration directory, must belong to root or this user and be writable by no one else (or sticky)", d)
+	}
+	return nil
 }
 
 // readOwnSecret reads a secret through one open file and checks that file,
@@ -252,8 +268,8 @@ func pair(ctx context.Context, p pairing) error {
 		return errors.New("the token on stdin must be the cpt_ token site_pair showed")
 	}
 	// Every file, agent.json too, goes in the checked directory, named by
-	// its real path: a link or a .. in -config cannot point a write
-	// elsewhere.
+	// its real path: a link in -config cannot point a write
+	// elsewhere, and a .. is refused.
 	dir, err := trustedDir(filepath.Dir(p.Config))
 	if err != nil {
 		return err
