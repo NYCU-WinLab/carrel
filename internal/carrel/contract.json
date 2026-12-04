@@ -3193,7 +3193,7 @@
     },
     {
       "name": "plugin_record_forget",
-      "description": "Admin: forget a plugin object record whose machine is gone. A record whose kind holds delete, such as a snapshot, outlives a VM that vanished outside carrel: it keeps charging the tenant and counting against node disk, and its plugin cannot delete it without the machine. Check the storage first: only the record goes, no plugin is asked to delete anything, so an object that still exists must be removed by hand. plugin, kind, vmid and record name exactly one record. Refused while a machine or frozen machine has the VMID, and while a delete of the record has not ended. confirm must equal the record name. dry_run shows the record.",
+      "description": "Admin: forget a plugin object record whose machine is gone. A record whose kind holds delete, such as a snapshot, outlives a VM that vanished outside carrel: it keeps charging the tenant and counting against node disk, and its plugin cannot delete it without the machine. Check the storage first: only the record goes, no plugin is asked to delete anything, so an object that still exists must be removed by hand. plugin, kind, vmid and record name exactly one record. Refused while a machine or frozen machine has the VMID, and for up to 2 hours after a delete of the record was sent and never heard to end. confirm must equal the record name. dry_run shows the record.",
       "inputSchema": {
         "type": "object",
         "properties": {

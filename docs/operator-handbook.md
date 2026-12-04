@@ -1043,8 +1043,8 @@ what a disk rewind must find unchanged (#663).
   node's disk, and the plugin cannot delete it without the machine. Check the storage, remove the
   object by hand if it still exists, then forget the record with `plugin_record_forget`
   (`tenant`, `vmid`, `plugin`, `kind`, `record`, `confirm`). It only drops the record and is
-  refused while a machine or frozen machine has the VMID, or while a delete of the record has not
-  ended (retry that delete first). Until then no new machine of the tenant gets that VMID.
+  refused while a machine or frozen machine has the VMID, or for up to 2 hours (the plugin run limit)
+  after a delete of the record was sent and never heard to end. Until then no new machine of the tenant gets that VMID.
 - The tool needs a record whose machine row is already gone. A VM deleted outside carrel while its
   row is `ready` keeps its row: the sweep drops only rows already `deleting`, and `machine_delete`
   refuses a machine whose plugin records hold `delete`. Disable the plugin object first (such as

@@ -38,8 +38,11 @@ func TestForgetPluginRecordRefuses(t *testing.T) {
 	row := p.Store.Get(pluginObjectRows, id)
 	row["deleting_by"] = "op-del"
 	p.Store.Put(pluginObjectRows, id, 1, row)
-	p.Store.Put("operations", "op-del", 1, D{"id": "op-del", "state": "failed", "plugin": D{"start_sent": true, "ended": false}})
+	p.Store.Put("operations", "op-del", 1, D{"id": "op-del", "state": "failed", "plugin": D{"start_sent": true, "ended": false, "started_at": now() - 60}})
 	assertCode(t, admin(p, app, "plugin_record_forget", args), "conflict")
+	// Past the plugin run limit nothing runs any more, ended or not.
+	p.Store.Put("operations", "op-del", 1, D{"id": "op-del", "state": "failed", "plugin": D{"start_sent": true, "ended": false, "started_at": now() - pluginMaxRun.Seconds() - 1}})
+	assertOK(t, admin(p, app, "plugin_record_forget", merge(args, D{"dry_run": true})))
 	p.Store.Put("operations", "op-del", 1, D{"id": "op-del", "state": "failed", "plugin": D{"start_sent": true, "ended": true}})
 	assertOK(t, admin(p, app, "plugin_record_forget", merge(args, D{"dry_run": true})))
 	seedMachine(p, "web", 10100)

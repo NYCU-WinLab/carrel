@@ -37,11 +37,17 @@ func (e *Execution) ForgetPluginRecord(a D) D {
 	}
 	if found.DeletingBy != "" {
 		// A delete that failed after its start was sent, with no end heard,
-		// may still be running on the node: retry it to learn how it ended.
+		// may still run on the node until the plugin run limit ends it. Past
+		// that limit, or once its row is pruned (30 days), nothing runs.
 		if op := e.S.Get("operations", found.DeletingBy); op != nil {
 			plug := obj(op["plugin"])
-			if !slices.Contains(terminal, str(op["state"])) || (boolean(plug["start_sent"]) && !boolean(plug["ended"])) {
-				fail("conflict", "A delete of this record has not ended; wait for it, or retry it with operation_retry", D{"recovery": "retry", "operation": found.DeletingBy})
+			unended := boolean(plug["start_sent"]) && !boolean(plug["ended"])
+			since := num(plug["started_at"])
+			if since == 0 {
+				since = num(op["updated_at"])
+			}
+			if !slices.Contains(terminal, str(op["state"])) || (unended && now()-since < pluginMaxRun.Seconds()) {
+				fail("conflict", "A delete of this record may still run on its node; wait for it to end, at most the plugin run limit of 2 hours", D{"recovery": "retry", "operation": found.DeletingBy, "retry_after_seconds": int(pluginMaxRun.Seconds())})
 			}
 		}
 	}
