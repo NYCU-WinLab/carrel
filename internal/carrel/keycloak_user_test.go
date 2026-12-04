@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -164,12 +165,6 @@ func keycloakMemberServer(t *testing.T, p *Platform, userStatus int, user string
 			answer(groupsStatus, groups)
 		case "/admin/realms/lab/users/count":
 			answer(200, "3")
-		case "/admin/realms/lab/group-by-path/lab-member/113":
-			answer(200, `{"id":"g113","path":"/lab-member/113"}`)
-		case "/admin/realms/lab/group-by-path/lab-member/114":
-			answer(403, `{"error":"HTTP 403 Forbidden"}`)
-		case "/admin/realms/lab/group-by-path/lab-member/112":
-			answer(404, `{"error":"Group path does not exist"}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -329,27 +324,25 @@ func TestKeycloakMemberProxy404IsUnknown(t *testing.T) {
 	}
 }
 
-// A group the client may not view stops the alumni pass; one that is gone
-// does not (#1229).
-func TestKeycloakGroupVisible(t *testing.T) {
-	p, _ := fixture(t)
-	keycloakMemberServer(t, p, 200, `{}`, 200, `[]`)
-	e := p.execution(context.Background())
-	admin, err := e.keycloakAdminClient(e.Ctx)
-	if err != nil {
-		t.Fatal(err)
+// The alumni pass needs a client that views every user and group: the
+// realm-management roles come from the token (#1229).
+func TestKeycloakFullView(t *testing.T) {
+	token := func(claims string) string {
+		return "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
 	}
-	if err := admin.groupVisible("lab-member/113"); err != nil {
-		t.Errorf("visible group: %v", err)
-	}
-	if err := admin.groupVisible("lab-member/114"); err == nil {
-		t.Error("a group answering 403 passed")
-	}
-	if err := admin.groupVisible("lab-member/112"); err != nil {
-		t.Errorf("a deleted group stopped the pass: %v", err)
-	}
-	// A 404 without Keycloak's JSON is a proxy, not a deleted group.
-	if err := admin.groupVisible("lab-member/111"); err == nil {
-		t.Error("a proxy 404 passed")
+	for _, c := range []struct {
+		token string
+		ok    bool
+	}{
+		{token(`{"resource_access":{"realm-management":{"roles":["view-users","query-groups"]}}}`), true},
+		{token(`{"resource_access":{"realm-management":{"roles":["realm-admin"]}}}`), true},
+		{token(`{"resource_access":{"realm-management":{"roles":["query-users"]}}}`), false},
+		{token(`{"resource_access":{"account":{"roles":["view-users"]}}}`), false},
+		{token(`{}`), false},
+		{"tok", false},
+	} {
+		if err := (keycloakAdmin{roles: tokenRoles(c.token)}).fullView(); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.token, err)
+		}
 	}
 }

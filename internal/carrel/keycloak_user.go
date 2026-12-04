@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,6 +157,43 @@ type KeycloakMember struct {
 // one URL under it into out. Its errors never carry the secret or token.
 type keycloakAdmin struct {
 	get func(path string, out any) error
+	// roles are the client's realm-management roles, read from its token.
+	roles []string
+}
+
+// fullView fails unless the client may view every user and group. With
+// fine-grained permissions instead, Keycloak leaves out of a user's group
+// list the groups the client may not view, and a partial list would look
+// like an alumnus (#1229). The roles come from the token Keycloak issued.
+func (admin keycloakAdmin) fullView() error {
+	for _, r := range admin.roles {
+		if r == "view-users" || r == "manage-users" || r == "realm-admin" {
+			return nil
+		}
+	}
+	return errors.New("the keycloak client has no view-users role in realm-management, so a user's group list may be partial")
+}
+
+// tokenRoles reads the realm-management client roles from an access token.
+// The token came from Keycloak over TLS, so its signature is not checked.
+func tokenRoles(token string) []string {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return nil
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var claims struct {
+		ResourceAccess map[string]struct {
+			Roles []string `json:"roles"`
+		} `json:"resource_access"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return nil
+	}
+	return claims.ResourceAccess["realm-management"].Roles
 }
 
 // keycloakAdminClient signs in with the client credentials. It fails when
@@ -187,7 +225,7 @@ func (e *Execution) keycloakAdminClient(ctx context.Context) (keycloakAdmin, err
 		return keycloakAdmin{}, errors.New("keycloak token: empty access token")
 	}
 	admin := root + "/admin/realms/" + url.PathEscape(c.KeycloakRealm)
-	return keycloakAdmin{get: func(path string, out any) error {
+	return keycloakAdmin{roles: tokenRoles(token.AccessToken), get: func(path string, out any) error {
 		req, err := http.NewRequestWithContext(ctx, "GET", admin+path, nil)
 		if err != nil {
 			return errors.New("request failed")
@@ -277,30 +315,6 @@ func (k keycloakAdmin) member(sub string) (KeycloakMember, error) {
 		m.Groups = append(m.Groups, *g.Path)
 	}
 	return m, nil
-}
-
-// groupVisible fails when the client may not read the group at path: with
-// fine-grained permissions Keycloak answers 403. A group that is gone (404)
-// passes: nobody is in it, and a deleted year group must not stop the pass.
-func (admin keycloakAdmin) groupVisible(path string) error {
-	var group struct {
-		ID   string `json:"id"`
-		Path string `json:"path"`
-	}
-	escaped := []string{}
-	for _, part := range strings.Split(strings.Trim(path, "/"), "/") {
-		escaped = append(escaped, url.PathEscape(part))
-	}
-	if err := admin.get("/group-by-path/"+strings.Join(escaped, "/"), &group); err != nil {
-		if notFound(err) {
-			return nil
-		}
-		return fmt.Errorf("keycloak group %s: %w", path, err)
-	}
-	if group.ID == "" || strings.Trim(group.Path, "/") != strings.Trim(path, "/") {
-		return fmt.Errorf("keycloak group %s: unexpected group", path)
-	}
-	return nil
 }
 
 // keycloakProjectMax bounds the members read for one project group.
