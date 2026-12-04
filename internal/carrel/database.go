@@ -41,7 +41,8 @@ const maxDatabaseClientGrants = 40
 const databaseCredentials = "/home/user/database.env"
 
 // databaseSetup is the first-boot step. $1 is the database name, already
-// checked against databaseName; it is also the role's name. Postgres listens
+// checked against databaseName; it is also the role's name. $2, on a
+// branch, is its parent's VMID (#1260). Postgres listens
 // on localhost and the primary address; carrel's firewall decides who
 // reaches 5432.
 const databaseSetup = `set -eu
@@ -68,6 +69,9 @@ case ",$was," in
 esac
 if [ -n "$seen" ] && [ "$seen" != "$vmid" ]; then other=1; fi
 if [ -n "$cred" ] && [ "$cred" != "$ip" ]; then other=1; fi
+# carrel says so itself: a parent made before carrel-vmid, whose member
+# edited both carrel.conf and the credentials, still reads as a branch.
+if [ -n "${2:-}" ]; then other=1; fi
 if [ -n "$other" ]; then
   touch /etc/postgresql/carrel-branch
 fi
@@ -216,7 +220,11 @@ func withDatabase(m, a D, parent D) D {
 	m["packages"] = append(arr(m["packages"]), "postgresql")
 	// First of the member's commands: they find the database set up, and on
 	// a branch they never reach the parent with its credentials.
-	m["runcmd"] = append([]any{[]any{"sh", "-c", databaseSetup, "carrel-database", name}}, arr(m["runcmd"])...)
+	setup := []any{"sh", "-c", databaseSetup, "carrel-database", name}
+	if parent != nil {
+		setup = append(setup, strconv.Itoa(integer(parent["vmid"])))
+	}
+	m["runcmd"] = append([]any{setup}, arr(m["runcmd"])...)
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
 	// certificates: first boot includes the certificate rules (#644); an
 	// older database does not, so database_access refuses it.
