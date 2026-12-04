@@ -272,6 +272,31 @@ def apply_database_server(ca, server):
         done = subprocess.run(["systemctl", "reload", "postgresql"], capture_output=True, check=False, timeout=60)
         if done.returncode == 0:
             pending.unlink()
+    if not pending.exists():
+        end_revoked_sessions(name, lines)
+
+
+def end_revoked_sessions(name, lines):
+    """End the sessions the rules no longer allow (#1258): Postgres checks
+    hba.conf only at login, so a revoked client keeps the connection it has.
+    Only TLS client sessions from another host, of a role that is not a
+    superuser, are ended; only the carrel rules let those in. It runs on
+    every report, after the reload is done, so a failed run is tried again."""
+    allowed = [line.split() for line in lines]
+    keep = ", ".join(f"('{name}', '{role}', '{ip.removesuffix('/32')}')" for _, _, role, ip, _ in allowed)
+    sql = (
+        "select count(pg_terminate_backend(a.pid)) from pg_stat_activity a"
+        " join pg_stat_ssl s using (pid) join pg_roles r on r.rolname = a.usename"
+        " where a.backend_type = 'client backend' and s.ssl and not r.rolsuper"
+        " and a.client_addr is not null and not (a.client_addr <<= inet '127.0.0.0/8')"
+        " and a.client_addr <> inet '::1'"
+    )
+    if keep:
+        sql += f" and (a.datname, a.usename, host(a.client_addr)) not in ({keep})"
+    subprocess.run(
+        ["runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-tAc", sql],
+        capture_output=True, check=False, timeout=30,
+    )
 
 
 def apply_database_clients(ca, clients):
