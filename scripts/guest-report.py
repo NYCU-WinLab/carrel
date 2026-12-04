@@ -246,6 +246,9 @@ def apply_database_server(ca, server):
         except (ipaddress.AddressValueError, TypeError):
             return
         lines.append(f"hostssl {name} {role} {ip}/32 cert\n")
+        # No fallback to the password line without TLS (#1347): the server's
+        # general "host all all ... scram-sha-256" rule would otherwise accept it.
+        lines.append(f"hostnossl {name} {role} {ip}/32 reject\n")
     PG_CARREL.mkdir(mode=0o755, exist_ok=True)
     changed = put(PG_CARREL / "ca.pem", ca)
     if is_certificate(server.get("cert")):
