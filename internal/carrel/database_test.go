@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -110,7 +111,7 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	// The parent's client files, listed in its index, go; a member's own stays.
 	clients := filepath.Join(home, ".postgresql", "carrel")
 	must(os.MkdirAll(clients, 0o755))
-	must(os.WriteFile(filepath.Join(clients, "index.json"), []byte(`["orders/app", "stock-db/read_only", "pending/app", "folder/app", "../x/app"]`), 0o644))
+	must(os.WriteFile(filepath.Join(clients, "index.json"), []byte(`["orders/app", "stock-db/read_only", "pending/app", "folder/app", "fifo/app", "../x/app"]`), 0o644))
 	written := func(m, r string) string {
 		base := filepath.Join(clients, m+"-"+r)
 		return "DATABASE_URL='postgresql://" + r + "@10.200.1.10:5432/" + r + "?sslmode=verify-full&sslrootcert=" + clients + "/root.crt&sslcert=" + base + ".crt&sslkey=" + base + ".key'\n"
@@ -118,9 +119,11 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	must(os.WriteFile(filepath.Join(home, "database-orders-app.env"), []byte(written("orders", "app")), 0o600))
 	must(os.WriteFile(filepath.Join(home, "database-stock-db-read_only.env"), []byte(written("stock-db", "read_only")), 0o600))
 	// A grant still waiting for its certificate: the member's own file stays.
-	must(os.WriteFile(filepath.Join(home, "database-pending-app.env"), []byte("DATABASE_URL=postgres://mine\n"), 0o600))
+	must(os.WriteFile(filepath.Join(home, "database-pending-app.env"), []byte(written("pending", "app")+"PGAPPNAME=mine\n"), 0o600))
 	must(os.WriteFile(filepath.Join(home, "database-mine.env"), []byte(written("mine", "x")), 0o600))
 	must(os.MkdirAll(filepath.Join(home, "database-folder-app.env"), 0o755))
+	// A FIFO at an indexed path must not hang the setup.
+	must(syscall.Mkfifo(filepath.Join(home, "database-fifo-app.env"), 0o600))
 	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.14 uid 0'")
 	stub("openssl", "echo fedcba9876543210")
 	// A branch whose first run fails halfway, after carrel.conf has its new
@@ -141,7 +144,7 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 		t.Fatal("the parent's rules stayed")
 	}
 	for f, kept := range map[string]bool{"database-orders-app.env": false, "database-stock-db-read_only.env": false,
-		"database-pending-app.env": true, "database-mine.env": true, "database-folder-app.env": true} {
+		"database-pending-app.env": true, "database-mine.env": true, "database-folder-app.env": true, "database-fifo-app.env": true} {
 		if _, err := os.Stat(filepath.Join(home, f)); (err == nil) != kept {
 			t.Fatalf("%s kept=%v: %v", f, kept, err)
 		}
