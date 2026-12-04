@@ -1,12 +1,14 @@
 package carrel
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"fmt"
 	"net"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -331,5 +333,47 @@ func TestABadPluginReportStillConnectsTheNode(t *testing.T) {
 	}
 	if got := p.Hub.Plugins("pve1", time.Now()); len(got) != 0 {
 		t.Fatalf("a refused report was kept: %+v", got)
+	}
+}
+
+// An open console stream ends once its agent is no longer allowed, such as
+// a revoked private site (#1162), and its watcher ends with the stream.
+func TestAgentStreamEndsWhenItsAgentIsNoLongerAllowed(t *testing.T) {
+	old := streamRecheck
+	streamRecheck = 5 * time.Millisecond
+	t.Cleanup(func() { streamRecheck = old })
+	a, b := net.Pipe()
+	defer b.Close()
+	var allowed atomic.Bool
+	allowed.Store(true)
+	c := &bufferedConn{Conn: a, r: bufio.NewReader(a), closed: make(chan struct{})}
+	done := make(chan struct{})
+	go func() { watchStream(c, allowed.Load); close(done) }()
+	time.Sleep(30 * time.Millisecond)
+	select {
+	case <-c.closed:
+		t.Fatal("an allowed stream was cut")
+	default:
+	}
+	allowed.Store(false)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream outlived its agent")
+	}
+	if _, err := b.Write([]byte("x")); err == nil {
+		t.Fatal("the connection is still open")
+	}
+	// A stream that ends on its own stops its watcher.
+	a2, b2 := net.Pipe()
+	defer b2.Close()
+	c2 := &bufferedConn{Conn: a2, r: bufio.NewReader(a2), closed: make(chan struct{})}
+	done2 := make(chan struct{})
+	go func() { watchStream(c2, func() bool { return true }); close(done2) }()
+	c2.Close()
+	select {
+	case <-done2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the watcher outlived its stream")
 	}
 }

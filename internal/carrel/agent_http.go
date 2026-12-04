@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -219,8 +220,33 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 			to <- nil
 			return
 		}
-		to <- &bufferedConn{Conn: c, r: buffered.Reader}
+		conn := &bufferedConn{Conn: c, r: buffered.Reader, closed: make(chan struct{})}
+		go watchStream(conn, func() bool { return allowed(r, node) })
+		to <- conn
 	})
+}
+
+// streamRecheck is how often an open console stream checks its agent
+// again: a revoked private site, or a node taken off the agent, loses its
+// consoles within this long, not when they end on their own (#1162).
+var streamRecheck = 30 * time.Second
+
+// watchStream closes c once still says no, until c closes.
+func watchStream(c *bufferedConn, still func() bool) {
+	tick := time.NewTicker(streamRecheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.closed:
+			return
+		case <-tick.C:
+			if !still() {
+				slog.Info("agent stream cut", "reason", "the agent is no longer allowed")
+				c.Close()
+				return
+			}
+		}
+	}
 }
 
 // agentStreamUpgrade names the protocol of a console stream's connection:
@@ -248,10 +274,17 @@ func SetStreamKeepAlive(c net.Conn) error {
 // bufferedConn reads what the server buffered before the takeover first.
 type bufferedConn struct {
 	net.Conn
-	r *bufio.Reader
+	r      *bufio.Reader
+	once   sync.Once
+	closed chan struct{}
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+func (c *bufferedConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
 
 // agentAllowed checks a request against the node's entry: the source
 // address always, then the client certificate for a node on certificate
