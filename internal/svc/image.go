@@ -128,8 +128,11 @@ type RegistryAuth struct {
 }
 
 // authRealms are the token services a registry may send its credentials
-// to, beside itself: Docker Hub's lives on another host.
-var authRealms = map[string][]string{"index.docker.io": {"auth.docker.io"}}
+// to, beside itself, as each one's 401 challenge names (checked 2026-12-04):
+// Docker Hub's and GitLab's live on another host. ghcr.io, quay.io and most
+// others serve their own. The realm is never learned from the challenge: a
+// hostile registry could name any host (#260).
+var authRealms = map[string][]string{"index.docker.io": {"auth.docker.io"}, "registry.gitlab.com": {"gitlab.com"}}
 
 // credentialGuard refuses a request that carries the member's password to
 // any host but the registry they are bound to and its known token service:
@@ -169,7 +172,9 @@ func (g *credentialGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // pullError keeps what a failed pull with credentials may show: the
-// registry's status, never its answer, which can hold a token.
+// registry's status, never its answer, which can hold a token. It wraps only
+// the calls that talk to the registry; carrel's own checks after them (size,
+// configuration) keep their message (#260).
 func pullError(err error, auth *RegistryAuth) error {
 	if err == nil || auth == nil {
 		return err
@@ -177,6 +182,10 @@ func pullError(err error, auth *RegistryAuth) error {
 	var te *transport.Error
 	if errors.As(err, &te) {
 		return maskedError{fmt.Sprintf("pulling with the registry's credentials failed: the registry answered %d", te.StatusCode), err}
+	}
+	if strings.HasPrefix(err.Error(), "no child with platform ") {
+		// The library's own words about the index, not the registry's.
+		return maskedError{"the image has no linux/amd64 variant", err}
 	}
 	return maskedError{"pulling with the registry's credentials failed", err}
 }
@@ -194,7 +203,6 @@ func (m maskedError) Unwrap() error { return m.err }
 // openImage reads an image from a registry, or from a tarball made by
 // `docker save`. No Docker daemon is involved.
 func openImage(ctx context.Context, ref, tarPath string, blockedExtra []string, auth *RegistryAuth) (img v1.Image, err error) {
-	defer func() { err = pullError(err, auth) }()
 	var image v1.Image
 	if tarPath != "" {
 		image, err = tarball.ImageFromPath(tarPath, nil)
@@ -215,6 +223,7 @@ func openImage(ctx context.Context, ref, tarPath string, blockedExtra []string, 
 			remote.WithAuth(authFor(parsed, auth)),
 			remote.WithTransport(pull),
 			remote.WithPlatform(v1.Platform{OS: "linux", Architecture: "amd64"}))
+		err = pullError(err, auth)
 	}
 	if err != nil {
 		return nil, err
@@ -222,6 +231,9 @@ func openImage(ctx context.Context, ref, tarPath string, blockedExtra []string, 
 	// The configuration is read into memory whole. Its size comes from the manifest.
 	manifest, err := image.Manifest()
 	if err != nil {
+		if tarPath == "" {
+			err = pullError(err, auth)
+		}
 		return nil, err
 	}
 	if err := checkConfig(manifest); err != nil {
