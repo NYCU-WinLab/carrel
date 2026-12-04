@@ -448,7 +448,7 @@ UNDERLAY
   iifname "vmbr98" ip saddr 10.200.0.2 ip daddr { 10.1.0.0/16, 10.2.0.0/15, 10.4.0.0/14, 10.8.0.0/15, 10.11.0.0/16, 10.12.0.0/14, 10.16.0.0/12, 10.32.0.0/11, 10.64.0.0/11, 10.96.0.0/14 } meta l4proto tcp accept
 PEER_SSH
 IMPORT_SOURCES
-  iifname "vmbr98" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } drop
+  iifname "vmbr98" ip daddr { INFRA_DROPPED } drop
   iifname "vmbr98" tcp dport 25 drop
   oifname "vmbr98" ct state established,related accept
   oifname "vmbr98" udp dport 53 ip daddr 10.200.0.2 accept
@@ -476,6 +476,7 @@ PEER_AGENT
     rules = rules.replace("UNDERLAY", "\n".join("  " + rule for rule in underlay(config, host)))
     rules = rules.replace("PEER_SSH\n", "".join("  " + rule + "\n" for rule in peer_ssh(config, host)))
     rules = rules.replace("IMPORT_SOURCES\n", "".join("  " + rule + "\n" for rule in [*import_sources(config), *backup_target(config)]))
+    rules = rules.replace("INFRA_DROPPED", ", ".join(str(n) for n in INFRA_DROPPED))
     rules = rules.replace("PEER_AGENT\n", "".join("  " + rule + "\n" for rule in peer_agent(config, host)))
     return rules
 

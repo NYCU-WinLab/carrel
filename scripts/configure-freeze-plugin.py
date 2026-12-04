@@ -264,7 +264,8 @@ def main():
     parser.add_argument(
         "--forget-backup-storage",
         action="append",
-        help="a backup storage used before that no frozen machine is on any more; may repeat",
+        help="a former backup storage of this node that no frozen machine is on any more; "
+        "may repeat. Each node keeps its own list: run it on every node",
     )
     parser.add_argument(
         "--remove", action="store_true", help="remove the token, its roles and ACLs on every node, and this node's files"
@@ -337,6 +338,9 @@ def provision(args):
         if isinstance(before.get("backup"), str) and STORAGE.fullmatch(before["backup"]) and before["backup"] != backup:
             former.append(before["backup"])
     forget = set(args.forget_backup_storage or [])
+    # A typo, or the current storage, must not pass silently (#1263).
+    if unknown := sorted(forget - (set(former) - {backup})):
+        raise SystemExit(f"Not a former backup storage of this node: {', '.join(unknown)}")
     former = sorted({f for f in former if f != backup and f not in forget})
     want = acls(node, backup, guest, former)
     nodes[node] = {"backup": backup, "guest": guest, **({"former": former} if former else {})}

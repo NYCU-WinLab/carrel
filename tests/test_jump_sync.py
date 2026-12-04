@@ -182,5 +182,5 @@ def test_the_exit_node_forwards_the_jump_hosts_ssh_to_private_sites():
     line = next(l for l in text.splitlines() if "ip saddr 10.200.0.4 ip daddr { 10.1.0.0/16" in l)
     assert line.strip().endswith("tcp dport 22 accept")
     assert set(re.findall(r"10\.\d+\.0\.0/\d+", line)) == jump
-    drop = '  iifname "vmbr98" ip daddr { 10.0.0.0/8,'
+    drop = '  iifname "vmbr98" ip daddr { INFRA_DROPPED } drop'
     assert text.index(line) < text.index(drop)
