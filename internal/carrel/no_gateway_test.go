@@ -354,14 +354,18 @@ func TestNoGatewayServesSRVNames(t *testing.T) {
 // A grant the site holds from before the gateway went away (exact or
 // wildcard) is not served: domain_add by name is refused with feature
 // domains, writes no record and issues no certificate, and a domain on that
-// grant still stops the start while one on an SRV grant does not.
+// grant still stops the start while one on an SRV grant does not. The grant
+// is in an added zone, so the site zone's own check (requireSiteNamesFor)
+// does not refuse it: only the kind guard in domainName does.
 func TestNoGatewayRefusesNonSRVGrantByName(t *testing.T) {
 	for _, kind := range []string{"exact", "wildcard"} {
 		t.Run(kind, func(t *testing.T) {
 			p, b, _ := originFixture(t)
-			dns := &statefulDNS{records: map[string][]D{}, list: true}
-			p.Config.CloudflareAPI = dns.serve(t).URL
+			zone := "0123456789abcdef0123456789abcdef"
+			dns := &statefulDNS{records: map[string][]D{}, list: true, zones: []D{{"id": zone, "name": "lab.example", "token": "zone-token-0123456789abcdef"}}}
+			p.Config.CloudflareAPI, p.Config.ZoneDir = dns.serve(t).URL, t.TempDir()
 			p.Config.CloudflareToken, p.Config.CloudflareZone = "test", "test"
+			p.sshProbe = func(context.Context, D) bool { return true }
 			rec := &recorder{fakeBackend: b, p: p}
 			p.Backend = rec
 			rec.startGuests(t)
@@ -369,15 +373,24 @@ func TestNoGatewayRefusesNonSRVGrantByName(t *testing.T) {
 			app := NewApp(p, nil)
 			ctx, alice, admin := context.Background(), person("alice", false), person("root", true)
 			key := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGoldenGoldenGoldenGoldenGoldenGoldenGold golden"
-			assertOK(t, app.Call(ctx, "machine_create", D{"name": "web", "image": "debian-13", "size": "small", "ssh_keys": []any{key}}, alice))
+			created := app.Call(ctx, "machine_create", D{"name": "web", "image": "debian-13", "size": "small", "ssh_keys": []any{key}}, alice)
+			if state := obj(created["operation"])["state"]; state != "succeeded" {
+				t.Fatalf("machine_create: %s", encoded(created))
+			}
+			assertOK(t, app.Call(ctx, "zone_add", D{"name": "lab.example", "token": "zone-token-0123456789abcdef", "tenants": []any{"alice"}}, admin))
 			// The grant is approved while the site still has a gateway.
-			name := map[string]string{"exact": "mc.winlab.tw", "wildcard": "*.mc.winlab.tw"}[kind]
-			domain := map[string]string{"exact": "mc.winlab.tw", "wildcard": "app.mc.winlab.tw"}[kind]
+			name := map[string]string{"exact": "mc.lab.example", "wildcard": "*.mc.lab.example"}[kind]
+			domain := map[string]string{"exact": "mc.lab.example", "wildcard": "app.mc.lab.example"}[kind]
 			request := app.Call(ctx, "domain_request", D{"name": name, "kind": kind, "reason": "a name"}, alice)
 			assertOK(t, request)
 			assertOK(t, app.Call(ctx, "request_approve", D{"id": obj(request["request"])["id"]}, admin))
 			if len(p.Store.Objects("domain_grants")) != 1 {
 				t.Fatalf("grants: %s", encoded(p.Store.Objects("domain_grants")))
+			}
+			// With the gateway the name is accepted: the refusal below is the gateway's.
+			planned := app.Call(ctx, "domain_add", D{"machine": "web", "name": domain, "target_port": 8080, "dry_run": true}, alice)
+			if !boolean(planned["ok"]) {
+				t.Fatalf("domain_add dry_run with a gateway: %s", encoded(planned))
 			}
 
 			// Then the site drops its gateway.
