@@ -11,9 +11,9 @@ certificate line of jump-cert.py with port 22 targets of tenant machines only.
 While the control plane cannot be reached (an error, a timeout of 5 s, a bad
 status or a malformed answer) the last good answer for that key is used for up
 to MAX_AGE (30 minutes, the limit jump-cert.py has) and then nothing is
-printed, so the login is refused. A good answer, including an empty one, always
-replaces the cache, so a revoked key is gone at the next call. Anything else
-prints nothing.
+printed, so the login is refused. A good answer replaces the cache entry and an
+empty one removes it, so a revoked key is gone at the next call and a key the
+control plane does not know leaves no file behind. Anything else prints nothing.
 """
 
 import hashlib
@@ -119,6 +119,13 @@ def store(path, text):
         pass  # no cache only shortens an outage
 
 
+def forget(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass  # the entry is only read during an outage, within MAX_AGE
+
+
 def cached(user, path):
     try:
         st = os.stat(path)
@@ -140,7 +147,10 @@ def answer(user, key_type, blob):
         text = None
     if text is None:
         return cached(user, path) or ""
-    store(path, text)
+    if text:
+        store(path, text)
+    else:
+        forget(path)  # only granted keys are kept, so offered unknown keys add no files
     return text
 
 

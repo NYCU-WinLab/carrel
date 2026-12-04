@@ -102,6 +102,21 @@ def test_empty_answer_is_printed_as_nothing_and_clears_the_cache(access):
     assert access.answer("jump", "ssh-ed25519", KEY) == ""
 
 
+def test_empty_answer_for_an_unknown_key_leaves_no_cache_file(access):
+    access.state["body"] = ""
+    for i in range(3):
+        assert access.answer("jump", "ssh-ed25519", KEY[:-1] + "ABC"[i]) == ""
+    assert not access.CACHE.exists() or not list(access.CACHE.iterdir())
+
+
+def test_empty_answer_removes_the_cache_file(access):
+    assert access.answer("jump", "ssh-ed25519", KEY) == GOOD
+    assert len(list(access.CACHE.iterdir())) == 1
+    access.state["body"] = ""
+    assert access.answer("jump", "ssh-ed25519", KEY) == ""
+    assert not list(access.CACHE.iterdir())
+
+
 def test_outage_inside_the_cache_window_uses_the_last_good_answer(access):
     assert access.answer("jump", "ssh-ed25519", KEY) == GOOD
     stop(access)
