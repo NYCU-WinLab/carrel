@@ -72,7 +72,8 @@ RESOLVER_CONF = "/etc/carrel/resolver.conf"
 VRF_BRIDGE_SYSCTL = Path("/etc/sysctl.d/92-carrel-vrf-bridge.conf")
 # Proxmox's /usr/lib/sysctl.d/pve-firewall.conf sets all.rp_filter = 2. It
 # sorts after 91-carrel-tenants.conf, so every boot undid carrel's 0. A file
-# of the same name in /etc replaces it (sysctl.d(5)).
+# of the same name in /etc replaces it (sysctl.d(5)): the whole file, so a
+# key Proxmox adds there later is replaced too.
 PVE_FIREWALL_SYSCTL = Path("/etc/sysctl.d/pve-firewall.conf")
 
 
@@ -667,7 +668,9 @@ WantedBy=multi-user.target
     # An exit node sends ICMP errors to a lab guest on another node from the
     # anycast gateway address (10.200.N.1), which that node holds too, so it
     # drops them as martians: path MTU discovery to a site breaks (#1202).
-    # Only other nodes reach vrfbr_tenants, over the protected underlay.
+    # Only the L3VNI VXLAN port sits on vrfbr_tenants, so only underlay peers
+    # reach it; a host that can forge a peer there could already inject any
+    # tenant frame (PLAN 6.3).
     # systemd-sysctl applies these keys whenever the bridge appears.
     VRF_BRIDGE_SYSCTL.write_text(
         "net.ipv4.conf.vrfbr_tenants.rp_filter=0\nnet.ipv4.conf.vrfbr_tenants.accept_local=1\n"
