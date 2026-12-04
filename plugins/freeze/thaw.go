@@ -226,6 +226,11 @@ func (s *server) startThaw(ctx context.Context, req *pluginpb.StartRequest) (*pl
 	}
 	b, err := s.pve.backupVolid(ctx, r.Storage, backupVMID, r.Volid)
 	if err != nil {
+		// A storage that is disabled or kept off this node fails the list
+		// too: that is a precondition, not an outage, so name it (#1263.1).
+		if _, problem, stErr := s.backupStoreOf(ctx, r.Storage); stErr == nil && problem != "" {
+			return nil, refuse(codes.FailedPrecondition, "%s", problem)
+		}
 		return nil, refuse(codes.Unavailable, "list the backups: %v", err)
 	}
 	if b != nil && !s.ownBackup(b, r.Note) {
