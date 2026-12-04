@@ -782,3 +782,47 @@ func TestARedeployCountsTheVersionItPrunes(t *testing.T) {
 		t.Fatalf("kept %v bytes, over the limit", used)
 	}
 }
+
+// A pruned version stays as a removed tombstone: charged, but hidden from
+// the API and never named to the host.
+func TestAPrunedVersionIsAChargedTombstone(t *testing.T) {
+	p, a := serviceFixture(t)
+	alice := person("alice", false)
+	p.Store.Exec(`UPDATE tenants SET quota=json_set(quota,'$.service_gb',20) WHERE n=1`)
+	versions := ""
+	for i := 1; i <= 4; i++ {
+		assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+		if versions != "" {
+			versions += ","
+		}
+		versions += fmt.Sprintf(`{"version":"v%d","state":"ready","bytes":1073741824}`, i)
+		report(t, a, fmt.Sprintf(`{"services":[{"id":"t1-z","current":"v%d","versions":[%s]}]}`, i, versions))
+	}
+	assertOK(t, a.Call(context.Background(), "service_deploy", D{"name": "z", "image": "x/y:1"}, alice))
+	e := p.execution(context.Background())
+	var f D
+	for _, s := range p.Store.Objects("services") {
+		if s["name"] == "z" {
+			f = s
+		}
+	}
+	tombs := e.removedVersions(f)
+	if len(tombs) == 0 {
+		t.Fatal("no tombstone after a prune")
+	}
+	for _, v := range e.ServiceVersions(f) {
+		if v["state"] == "removed" {
+			t.Fatalf("ServiceVersions lists a tombstone: %v", v)
+		}
+	}
+	if got := e.serviceBytes(1); got < num(tombs[0]["bytes"]) || num(tombs[0]["bytes"]) != GiB {
+		t.Fatalf("tombstone not charged: %v", got)
+	}
+	for _, s := range arr(p.desiredServices(ServiceHostConfig{Name: str(f["host"])})["services"]) {
+		for _, v := range arr(obj(s)["versions"]) {
+			if str(obj(v)["version"]) == str(tombs[0]["version"]) {
+				t.Fatalf("host told to keep the tombstone: %v", v)
+			}
+		}
+	}
+}
