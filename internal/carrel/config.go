@@ -129,7 +129,10 @@ type Config struct {
 	MaxPendingOperations int `json:"max_pending_operations,omitempty"`
 	// AlumniGraceDays is how long machines of an alumni tenant keep
 	// running after the grace starts, before they are stopped. 0: 30.
-	AlumniGraceDays            int `json:"alumni_grace_days,omitempty"`
+	AlumniGraceDays int `json:"alumni_grace_days,omitempty"`
+	// CertificateBudget stops new certificates once this many were issued
+	// in the last 7 days. 0: 30. Valid values are 1 to 50.
+	CertificateBudget          int `json:"certificate_budget,omitempty"`
 	MaxTenantPendingOperations int `json:"max_tenant_pending_operations,omitempty"`
 
 	AppsDir               string `json:"apps_dir,omitempty"`
@@ -231,21 +234,22 @@ type NodeConfig struct {
 
 // Defaults that the readers used to supply at each call site.
 const (
-	defaultCloudflareAPI  = "https://api.cloudflare.com/client/v4"
-	defaultCertificateDir = "/var/lib/carrel/certificates"
-	defaultZoneDir        = "/var/lib/carrel/zones"
-	defaultSourceDir      = "/var/lib/carrel/sources"
-	defaultAppsDir        = "/var/lib/carrel/apps"
-	defaultDeploydBinary  = "/usr/local/lib/carrel/carrel-deployd"
-	defaultFreezeWait     = 1800
-	defaultGuestReady     = 900
-	defaultAppReady       = 120
-	defaultGuestPoll      = 3
-	defaultSlotRetry      = 15.0
-	defaultBwlimitKiB     = 51200
-	defaultMaxPending     = 256
-	defaultTenantPending  = 16
-	defaultAlumniGrace    = 30
+	defaultCloudflareAPI     = "https://api.cloudflare.com/client/v4"
+	defaultCertificateDir    = "/var/lib/carrel/certificates"
+	defaultZoneDir           = "/var/lib/carrel/zones"
+	defaultSourceDir         = "/var/lib/carrel/sources"
+	defaultAppsDir           = "/var/lib/carrel/apps"
+	defaultDeploydBinary     = "/usr/local/lib/carrel/carrel-deployd"
+	defaultFreezeWait        = 1800
+	defaultGuestReady        = 900
+	defaultAppReady          = 120
+	defaultGuestPoll         = 3
+	defaultSlotRetry         = 15.0
+	defaultBwlimitKiB        = 51200
+	defaultMaxPending        = 256
+	defaultTenantPending     = 16
+	defaultAlumniGrace       = 30
+	defaultCertificateBudget = 30
 )
 
 // LoadConfig decodes and validates a configuration file.
@@ -350,6 +354,7 @@ func (c Config) WithDefaults() Config {
 	defInt(&c.MaxPendingOperations, defaultMaxPending)
 	defInt(&c.MaxTenantPendingOperations, defaultTenantPending)
 	defInt(&c.AlumniGraceDays, defaultAlumniGrace)
+	defInt(&c.CertificateBudget, defaultCertificateBudget)
 	if c.MigrationSlotRetrySeconds == 0 {
 		c.MigrationSlotRetrySeconds = defaultSlotRetry
 	}
@@ -425,6 +430,9 @@ func (c Config) Validate() error {
 	// containers only: with no public port, the jump host is the way in.
 	if c.PublicAddress == "" && !c.SSHJump {
 		return errors.New("a site with no public_address needs ssh_jump: its machines have no public SSH port")
+	}
+	if c.CertificateBudget < 0 || c.CertificateBudget > 50 {
+		return errors.New("certificate_budget must be 1 to 50")
 	}
 	if c.OriginHost() == "" {
 		return errors.New("origin is required")
@@ -653,4 +661,12 @@ func (c Config) AppsHeadroom() int64 {
 		return *c.AppsDiskHeadroomBytes
 	}
 	return diskHeadroom
+}
+
+// certificateCap is the certificate budget, the default when it is unset.
+func (c Config) certificateCap() int {
+	if c.CertificateBudget == 0 {
+		return defaultCertificateBudget
+	}
+	return c.CertificateBudget
 }

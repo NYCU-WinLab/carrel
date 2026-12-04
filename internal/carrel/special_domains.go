@@ -422,12 +422,8 @@ func (e *Execution) EnsureGrantCertificate(g domainGrant) D {
 		return D{"state": "ready"}
 	}
 	if !ok {
-		if issued := recentIssuance(e.S); len(issued) >= 30 {
-			earliest := now()
-			for _, c := range issued {
-				earliest = min(earliest, float64(c.IssuedAt))
-			}
-			return D{"state": "queued", "ready_at": earliest + 7*86400}
+		if readyAt, full := certificateBudgetFull(e.S, e.P.Config.certificateCap()); full {
+			return D{"state": "queued", "ready_at": readyAt}
 		}
 	}
 	e.issueCertificate(g.lineage(), g.Name)
