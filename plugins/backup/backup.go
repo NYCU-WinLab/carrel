@@ -401,7 +401,7 @@ func comparable(k, v string) string {
 		// A cloud-init drive is remade for the guest, on whatever storage:
 		// its volume, vm-<vmid>-cloudinit, may differ. Any other medium (an
 		// ISO, a host device, none, the physical drive) must be the same.
-		if _, volume, ok := strings.Cut(medium, ":"); ok && strings.HasSuffix(volume, "-cloudinit") {
+		if _, volume, ok := strings.Cut(medium, ":"); ok && cloudInitVolume.MatchString(volume) {
 			return "cdrom"
 		}
 		return "cdrom=" + medium
@@ -446,6 +446,10 @@ func (s *server) start(ctx context.Context, r *run) (string, error) {
 	}
 	return "", fmt.Errorf("no task for phase %q", r.Phase)
 }
+
+// cloudInitVolume is a cloud-init drive's volume name, on block storage
+// (vm-100-cloudinit) or file storage (100/vm-100-cloudinit.qcow2).
+var cloudInitVolume = regexp.MustCompile(`(^|/)vm-[0-9]+-cloudinit(\.[a-z0-9]+)?$`)
 
 // lasting says whether PVE refused a request for a reason a resend keeps:
 // the request itself, or the token's rights.

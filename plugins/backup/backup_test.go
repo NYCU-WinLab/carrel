@@ -521,6 +521,7 @@ func TestComparableSeesMediaAndMissingDisks(t *testing.T) {
 		{"ide2", "local:iso/debian.iso,media=cdrom", "local:iso/debian.iso,media=cdrom", true},
 		{"ide2", "local-lvm:vm-10100-cloudinit,media=cdrom", "other:vm-10100-cloudinit,media=cdrom", true},
 		{"ide2", "/dev/sr0,media=cdrom", "/dev/sr1,media=cdrom", false},
+		{"ide2", "local:10100/vm-10100-cloudinit.qcow2,media=cdrom", "tank:vm-10100-cloudinit,media=cdrom", true},
 		{"scsi1", "", "local-lvm:vm-10100-disk-1", false},
 		{"scsi0", "local-lvm:vm-10100-disk-0,size=10G", "zfs:vm-10100-disk-0,size=10G", true},
 	} {
