@@ -755,6 +755,11 @@ def entry_interfaces(s):
     return [s["underlay_interface"]] + ([] if uplink is None else [uplink])
 
 
+def check_interfaces(ifaces):
+    if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", i) for i in ifaces):
+        raise ValueError("invalid entry interface")
+
+
 def mirror_url(distro):
     mirrors = site().get("apt_mirrors", {}) if SITE.exists() else {}
     url = mirrors.get(distro) if distro in ("debian", "ubuntu") else None
@@ -1012,8 +1017,7 @@ def ports_nft(state, address, bindings=(), jump_port=22, entry_iface=None):
         seen.add((g["proto"], public))
         rules.append(f"ip daddr {address} {g['proto']} dport {public} dnat to {ip}:{port}")
     ifaces = [entry_iface] if isinstance(entry_iface, str) else list(entry_iface or [])
-    if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]{1,15}", i) for i in ifaces):
-        raise ValueError("invalid entry interface")
+    check_interfaces(ifaces)
     ifaces = sorted(set(ifaces))
     match = f'"{ifaces[0]}"' if len(ifaces) == 1 else "{ " + ", ".join(f'"{i}"' for i in ifaces) + " }"
     arriving = [f"iifname {match} {r}" for r in rules] if ifaces else rules
@@ -2208,6 +2212,11 @@ def reconcile(state, first=True, revision=None):
     # by the node adapter's infrastructure lock.
     vnets, subnets_by_vnet = topology_read()
     v6 = site_ipv6()
+    # Site file values this reconcile reads are checked before the marker: a
+    # bad value must not leave reconcile.pending, which makes the boot replay
+    # skip restoring DHCP (#1343).
+    if SITE.exists() and not public_ingress() and private_entry():
+        check_interfaces(entry_interfaces(site()))
     # From here on, node files change. Until desired.json is saved, a boot
     # replay would bring back older state, so it stays out (see replay).
     write(PENDING, "")
