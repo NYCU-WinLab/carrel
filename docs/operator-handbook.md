@@ -906,6 +906,14 @@ then writes the certificate, the pinned CA, the token (for renewal) and `/etc/ca
 It never replaces a lab node's `agent.json`. Interrupted, it can be run again with the same token.
 The agent then renews its certificate by sending its redeem again.
 
+`-pair` only trusts a directory it can check by mode. The configuration directory must belong to the
+running user and no group or other user may write it, and each directory above it must belong to
+root or that user and be writable by no one else (or sticky). A `-config` path with `..` is
+refused; give the full path. The check reads mode bits only, so a POSIX ACL that grants write
+passes it: do not put an ACL write grant on `/etc/carrel` or its parents. A `/etc/carrel` of
+mode 0775 (some packages, or a umask of 002) now fails `-pair` with a clear error; run
+`chmod 0755 /etc/carrel` first.
+
 The pairing listener asks for a client certificate but does not require one. On every agent
 request it checks that the certificate chains to the private site CA, that the site is active and
 holds that node, that the agent claims as that node, and that the certificate's key is the one the
