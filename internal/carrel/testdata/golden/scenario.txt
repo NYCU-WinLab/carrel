@@ -266,6 +266,9 @@ forget mcp {"error":{"code":"forbidden","message":"admin membership required","s
 drain mcp {"error":{"code":"unsupported","feature":"machine_migrate","message":"This site does not support machine_migrate: The site has one node, so there is nowhere to move a machine","recovery":"revise_request","site":"b09","sites_with_feature":[]},"ok":false}
 drain mcp {"drained":false,"dry_run":false,"node":"carrel01","ok":true}
 drain mcp {"error":{"code":"not_found","message":"No private site has that name","recovery":"revise_request","site":"b09","sites":[]},"ok":false}
+sites mcp {"error":{"code":"invalid","message":"Unknown site nobody; the sites are b09","recovery":"revise_request","site":"b09","sites":["b09"]},"ok":false}
+sites mcp {"error":{"code":"forbidden","message":"admin membership required","site":"b09"},"ok":false}
+sites mcp {"error":{"code":"invalid","message":"Unknown site nobody; the sites are b09","recovery":"revise_request","site":"b09","sites":["b09"]},"ok":false}
 drain mcp {"error":{"code":"forbidden","message":"admin membership required","site":"b09"},"ok":false}
 images mcp {"ok":true,"operation":{"attempts":1,"created_at":"<time:float>","done":true,"error":{"code":"unsupported","feature":"image_import","message":"This site does not support image_import: The site has no image fetcher (fetch)","recovery":"revise_request","site":"b09","sites_with_feature":[]},"id":"bdd6cc31779301dfc699479403c8a786","next_action":"revise_request","next_action_detail":"Correct the request and submit with a new idempotency_key. This operation keeps its original arguments; repeating them will not fix the blocker. Retained resources must be repaired or explicitly removed first.","phase":"failed","poll_after_seconds":null,"reserved":false,"resource_changes":false,"state":"failed","tool":"iso_import","updated_at":"<time:float>"}}
 images mcp {"images":[],"images_gb":{"limit_gib":20,"used_gib":0},"ok":true}
@@ -619,6 +622,9 @@ db audit id=<id> at=<at> actor=alice tenant=null tool=plugin_record_forget args=
 db audit id=<id> at=<at> actor=root tenant=null tool=node_drain args={"node":"carrel01"} outcome=unsupported
 db audit id=<id> at=<at> actor=root tenant=null tool=node_undrain args={"node":"carrel01"} outcome=ok
 db audit id=<id> at=<at> actor=root tenant=null tool=site_revoke args={"dry_run":true,"site":"nobody"} outcome=not_found
+db audit id=<id> at=<at> actor=root tenant=null tool=site_access_set args={"dry_run":true,"mode":"request","site":"nobody"} outcome=invalid
+db audit id=<id> at=<at> actor=alice tenant=null tool=site_access_set args={"mode":"request","site":"nobody"} outcome=forbidden
+db audit id=<id> at=<at> actor=alice tenant=null tool=site_request args={"dry_run":true,"reason":"gpu work","site":"nobody"} outcome=invalid
 db audit id=<id> at=<at> actor=alice tenant=null tool=node_drain args={"node":"carrel01"} outcome=forbidden
 db audit id=<id> at=<at> actor=alice tenant=1 tool=iso_import args={"name":"netinst","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","url":"https://example.com/x.iso"} outcome=queued
 db audit id=<id> at=<at> actor=alice tenant=1 tool=operation_finished args={"operation":"bdd6cc31779301dfc699479403c8a786","tool":"iso_import"} outcome=failed

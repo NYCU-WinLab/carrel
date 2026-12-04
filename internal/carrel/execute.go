@@ -378,6 +378,8 @@ func (e *Execution) Member(tool string, a, w, t D) D {
 		return e.DomainRequest(a, w, t)
 	case "port_request":
 		return e.PortRequest(a, w, t)
+	case "site_request":
+		return e.SiteRequest(a, w, t)
 	case "public_ip_request":
 		return e.PublicIPRequest(a, w, t)
 	case "public_ip_list", "public_ip_bind", "public_ip_release":

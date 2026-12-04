@@ -632,6 +632,9 @@ func goldenScenario(g *goldenRun) {
 	call("drain", "node_drain", D{"node": "carrel01"}, admin)
 	call("drain", "node_undrain", D{"node": "carrel01"}, admin)
 	call("drain", "site_revoke", D{"site": "nobody", "dry_run": true}, admin)
+	call("sites", "site_access_set", D{"site": "nobody", "mode": "request", "dry_run": true}, admin)
+	call("sites", "site_access_set", D{"site": "nobody", "mode": "request"}, alice)
+	call("sites", "site_request", D{"site": "nobody", "reason": "gpu work", "dry_run": true}, alice)
 	call("drain", "node_drain", D{"node": "carrel01"}, alice)
 
 	call("images", "iso_import", D{"name": "netinst", "url": "https://example.com/x.iso", "sha256": strings.Repeat("a", 64)}, alice)

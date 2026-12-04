@@ -6180,6 +6180,105 @@
         "destructiveHint": false,
         "openWorldHint": false
       }
+    },
+    {
+      "name": "site_access_set",
+      "description": "Admin: set who may use a lab site. mode open lets every tenant use it, limited only the tenants and groups named, request the same until an admin approves a site_request, which adds that tenant. tenants are slugs and groups are patterns over group names; a list left out stays as it is, an empty one clears it. dry_run shows the rule without writing it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "open",
+              "limited",
+              "request"
+            ]
+          },
+          "tenants": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,31}$"
+            },
+            "maxItems": 200,
+            "uniqueItems": true
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "maxItems": 50,
+            "uniqueItems": true
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: no resource writes or reservations (audit is recorded). Returns quota_before, delta, quota_after, requirements and ready_to_apply. No follow-up list/quota/key checks are needed to prove it made no changes."
+          }
+        },
+        "required": [
+          "site",
+          "mode"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "site_request",
+      "description": "Request to use a lab site whose access mode is request, with a reason. An admin approves it with request_approve, which adds your tenant to the site's rule; a rejection changes nothing. A site that is open, or limited, takes no request. Reusing an idempotency_key with the same request returns that request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "site": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 5,
+            "maxLength": 2000
+          },
+          "tenant": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 128,
+            "description": "Reuse to retry a lost submission with identical arguments."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Preview only: no resource writes or reservations (audit is recorded). Returns quota_before, delta, quota_after, requirements and ready_to_apply. No follow-up list/quota/key checks are needed to prove it made no changes."
+          }
+        },
+        "required": [
+          "site",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
     }
   ],
   "admin_tools": [
@@ -6207,7 +6306,8 @@
     "zone_add",
     "zone_list",
     "zone_remove",
-    "site_revoke"
+    "site_revoke",
+    "site_access_set"
   ],
   "mutations": [
     "app_deploy",
@@ -6292,7 +6392,9 @@
     "env_remove",
     "site_pair",
     "site_pair_cancel",
-    "site_revoke"
+    "site_revoke",
+    "site_access_set",
+    "site_request"
   ],
   "async_tools": [
     "deployment_apply",
@@ -6495,6 +6597,7 @@
       "quota_request",
       "domain_request",
       "port_request",
+      "site_request",
       "public_ip_request",
       "public_ip_list",
       "public_ip_bind",
@@ -6561,7 +6664,8 @@
       "zone_add",
       "zone_list",
       "zone_remove",
-      "site_revoke"
+      "site_revoke",
+      "site_access_set"
     ]
   }
 }

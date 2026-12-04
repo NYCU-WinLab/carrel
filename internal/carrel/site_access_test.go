@@ -1,6 +1,9 @@
 package carrel
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestSiteOpenTo(t *testing.T) {
 	p, _ := fixture(t)
@@ -81,4 +84,95 @@ func TestUsableSitesAppliesAccess(t *testing.T) {
 	if s := e.siteFor(D{"n": 1}, D{}); s.Name != "gpu" {
 		t.Fatalf("op site: %v", s.Name)
 	}
+}
+
+func siteRequestApp(t *testing.T) (*Platform, *App) {
+	t.Helper()
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	return p, NewApp(p, nil)
+}
+
+func usable(p *Platform, n int) []string {
+	e := &Execution{P: p, S: p.Store}
+	out := []string{}
+	for _, s := range e.usableSites(p.Store.TenantN(n)) {
+		out = append(out, s.Name)
+	}
+	return out
+}
+
+// site_access_set writes the rule, a dry run writes nothing, a list left out
+// stays, and a member cannot call it (#1417).
+func TestSiteAccessSet(t *testing.T) {
+	p, app := siteRequestApp(t)
+	ctx := context.Background()
+	args := D{"site": "gpu", "mode": "limited", "tenants": []any{"alice"}, "groups": []any{"/lab/*"}}
+	assertCode(t, app.Call(ctx, "site_access_set", args, person("alice", false)), "forbidden")
+	assertOK(t, app.Call(ctx, "site_access_set", merge(args, D{"dry_run": true}), person("alice", true)))
+	if p.Store.SiteGet(siteAccessKind, "gpu") != nil {
+		t.Fatal("a dry run wrote the rule")
+	}
+	assertOK(t, app.Call(ctx, "site_access_set", args, person("alice", true)))
+	e := &Execution{P: p, S: p.Store}
+	if r := e.siteAccessOf("gpu"); r.Mode != siteLimited || !equal(r.Tenants, []int{1}) || !equal(r.Groups, []string{"lab/*"}) {
+		t.Fatalf("rule: %+v", r)
+	}
+	assertOK(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "request"}, person("alice", true)))
+	if r := e.siteAccessOf("gpu"); r.Mode != siteRequest || !equal(r.Tenants, []int{1}) {
+		t.Fatalf("a list left out stays: %+v", r)
+	}
+	assertOK(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "request", "tenants": []any{}}, person("alice", true)))
+	if r := e.siteAccessOf("gpu"); len(r.Tenants) != 0 {
+		t.Fatalf("an empty list clears: %+v", r)
+	}
+	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "nope", "mode": "open"}, person("alice", true)), "invalid")
+	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "tenants": []any{"ghost"}}, person("alice", true)), "not_found")
+	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "groups": []any{"[a"}}, person("alice", true)), "invalid")
+}
+
+// Approving a site request adds the tenant to the rule; rejecting does not;
+// a dry run decides nothing.
+func TestSiteRequestApproveAndReject(t *testing.T) {
+	p, app := siteRequestApp(t)
+	ctx := context.Background()
+	alice := person("alice", false)
+	args := D{"site": "gpu", "reason": "gpu work"}
+	assertCode(t, app.Call(ctx, "site_request", args, alice), "conflict") // open site
+	p.Store.SitePut(siteAccessKind, "gpu", D{"mode": "request"})
+	if got := usable(p, 1); !equal(got, []string{"b09"}) {
+		t.Fatalf("before: %v", got)
+	}
+	assertCode(t, app.Call(ctx, "site_request", merge(args, D{"site": "nope"}), alice), "invalid")
+	assertOK(t, app.Call(ctx, "site_request", merge(args, D{"dry_run": true}), alice))
+	if len(p.Store.Objects("requests")) != 0 {
+		t.Fatal("a dry run filed a request")
+	}
+	first := app.Call(ctx, "site_request", args, alice)
+	assertOK(t, first)
+	id := str(obj(first["request"])["id"])
+	assertCode(t, app.Call(ctx, "site_request", args, alice), "conflict") // pending already
+	assertOK(t, app.Call(ctx, "request_approve", D{"id": id, "dry_run": true}, person("root", true)))
+	if got := usable(p, 1); !equal(got, []string{"b09"}) {
+		t.Fatalf("a dry run granted: %v", got)
+	}
+	assertOK(t, app.Call(ctx, "request_reject", D{"id": id}, person("root", true)))
+	if got := usable(p, 1); !equal(got, []string{"b09"}) || p.Store.Get("requests", id)["status"] != "rejected" {
+		t.Fatalf("a rejection granted or did not mark: %v", got)
+	}
+	second := app.Call(ctx, "site_request", args, alice)
+	assertOK(t, second)
+	id = str(obj(second["request"])["id"])
+	assertCode(t, app.Call(ctx, "request_approve", D{"id": id}, alice), "forbidden")
+	assertOK(t, app.Call(ctx, "request_approve", D{"id": id}, person("root", true)))
+	if got := usable(p, 1); !equal(got, []string{"b09", "gpu"}) || p.Store.Get("requests", id)["status"] != "approved" {
+		t.Fatalf("approval: %v", got)
+	}
+	if got := usable(p, 2); len(p.Store.Tenants()) > 1 && !equal(got, []string{"b09"}) {
+		t.Fatalf("another tenant gained the site: %v", got)
+	}
+	assertCode(t, app.Call(ctx, "site_request", args, alice), "conflict") // already usable
+	// A limited site takes no request.
+	p.Store.SitePut(siteAccessKind, "gpu", D{"mode": "limited"})
+	assertCode(t, app.Call(ctx, "site_request", args, alice), "forbidden")
 }

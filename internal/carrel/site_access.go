@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"encoding/json"
+	"path"
 	"slices"
 	"strings"
 )
@@ -61,4 +62,119 @@ func (e *Execution) siteOpenTo(site string, tenant D) bool {
 		}
 	}
 	return false
+}
+
+// siteRequestKind is the kind of a member's request for a site; its
+// approval adds the tenant to the site's rule.
+const siteRequestKind = "site"
+
+// labSite is the lab site with this name; any other name, a private site
+// included, is refused with the list of lab sites.
+func (e *Execution) labSite(name string) site {
+	s, ok := e.P.siteNamed(name)
+	if !ok {
+		names := []string{}
+		for _, s := range e.P.Sites() {
+			names = append(names, s.Name)
+		}
+		fail("invalid", "Unknown site "+name+"; the sites are "+strings.Join(names, ", "), D{"sites": names, "recovery": "revise_request"})
+	}
+	return s
+}
+
+// putSiteAccess writes the rule of a site.
+func (e *Execution) putSiteAccess(r siteAccess) {
+	e.S.SitePut(siteAccessKind, r.Site, decode(string(encoded(r))))
+}
+
+// SiteAccessSet runs site_access_set: it sets the mode of a site, and the
+// tenants (by slug) and groups it names. A list left out stays as it is, an
+// empty one clears it, so a mode can change without losing grants.
+func (e *Execution) SiteAccessSet(a D) D {
+	dry := boolean(a["dry_run"])
+	name := str(a["site"])
+	e.labSite(name)
+	r := e.siteAccessOf(name)
+	r.Mode = str(a["mode"])
+	if r.Mode != siteOpen && r.Mode != siteLimited && r.Mode != siteRequest {
+		fail("invalid", "mode is open, limited or request", D{"recovery": "revise_request"})
+	}
+	if a["tenants"] != nil {
+		r.Tenants = []int{}
+		for _, v := range arr(a["tenants"]) {
+			t := find(e.S.Tenants(), func(t D) bool { return t["slug"] == v })
+			if t == nil {
+				fail("not_found", "Tenant not found: "+str(v))
+			}
+			if n := integer(t["n"]); !slices.Contains(r.Tenants, n) {
+				r.Tenants = append(r.Tenants, n)
+			}
+		}
+	}
+	if a["groups"] != nil {
+		r.Groups = []string{}
+		for _, v := range arr(a["groups"]) {
+			g := strings.TrimPrefix(str(v), "/")
+			if _, err := path.Match(g, ""); err != nil {
+				fail("invalid", "Bad group pattern: "+str(v), D{"recovery": "revise_request"})
+			}
+			if !slices.Contains(r.Groups, g) {
+				r.Groups = append(r.Groups, g)
+			}
+		}
+	}
+	if !dry {
+		e.putSiteAccess(r)
+	}
+	return D{"site_access": decode(string(encoded(r))), "dry_run": dry}
+}
+
+// checkSiteRequest refuses a request for a site the tenant cannot ask for:
+// an unknown or private one, one with another mode than request, one it
+// already uses, or one it has a pending request for. ignore is the request
+// being decided.
+func (e *Execution) checkSiteRequest(name string, t D, ignore string) {
+	e.labSite(name)
+	switch mode := e.siteAccessOf(name).Mode; {
+	case mode == siteOpen:
+		fail("conflict", "Site "+name+" is open to every tenant", D{"recovery": "revise_request"})
+	case mode == siteLimited:
+		fail("forbidden", "Site "+name+" is limited; an admin sets who may use it", D{"recovery": "revise_request"})
+	}
+	if e.siteOpenTo(name, t) {
+		fail("conflict", "This tenant can already use site "+name, D{"recovery": "revise_request"})
+	}
+	for _, r := range e.S.Objects("requests", integer(t["n"])) {
+		if r["kind"] == siteRequestKind && r["status"] == "pending" && r["site"] == name && r["id"] != ignore {
+			fail("conflict", "A pending request already asks for this site", D{"recovery": "revise_request"})
+		}
+	}
+}
+
+var siteRequestFlow = requestKind{
+	name: siteRequestKind, noun: "site",
+	fingerprint: func(a D) D { return D{"site": a["site"], "reason": a["reason"]} },
+	check: func(e *Execution, a, t D) D {
+		e.checkSiteRequest(str(a["site"]), t, "")
+		return D{"site": str(a["site"])}
+	},
+}
+
+// SiteRequest files a request to use a site whose mode is request.
+func (e *Execution) SiteRequest(a, w, t D) D { return e.FileRequest(siteRequestFlow, a, w, t) }
+
+// approveSiteRequest decides a site request. An approval adds the tenant to
+// the site's rule, after the rules are checked again; a rejection only marks
+// the request.
+func (e *Execution) approveSiteRequest(tool string, dry bool, w, r, t D) D {
+	name := str(r["site"])
+	if tool == "request_approve" {
+		e.checkSiteRequest(name, t, str(r["id"]))
+	}
+	e.decideRequest(tool, dry, w, r, func(tx *Execution) {
+		rule := tx.siteAccessOf(name)
+		rule.Tenants = append(rule.Tenants, integer(t["n"]))
+		tx.putSiteAccess(rule)
+	})
+	return D{"request": publicRequests([]D{r})[0], "dry_run": dry}
 }
