@@ -84,8 +84,43 @@ if [ -e /etc/postgresql/carrel-branch ]; then
   # branch's, and the branch gets a password of its own.
   branch=1
   rm -f /etc/postgresql/carrel/hba.conf /etc/postgresql/carrel/server.crt /etc/postgresql/carrel/server.key /etc/postgresql/carrel/ca.pem "$dir/conf.d/carrel-tls.conf"
+  # Only the client files guest-report.py wrote: an entry of its index
+  # ("machine/role") whose file is a regular file in the reporter's own
+  # format. A member's database-*.env stays (#1260).
+  python3 -c '
+import json, os, re, stat
+def read(path, limit):
+    # Never a link, a FIFO or a device: a regular file, read with a bound.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, limit).decode()
+    finally:
+        os.close(fd)
+try:
+    known = json.loads(read("/home/user/.postgresql/carrel/index.json", 65536) or "[]")
+except Exception:
+    known = []
+dir = "/home/user/.postgresql/carrel"
+for key in known if isinstance(known, list) else []:
+    m = re.fullmatch(r"([a-z][a-z0-9-]{0,31})/([a-z][a-z0-9_]{0,31})", key) if isinstance(key, str) else None
+    if not m:
+        continue
+    path = "/home/user/database-%s-%s.env" % (m[1], m[2])
+    base = re.escape("%s/%s-%s" % (dir, m[1], m[2]))
+    # Exactly the line guest-report.py writes for this grant, nothing more.
+    line = (chr(39).join(["DATABASE_URL=", "postgresql://%s@[^/@?&]+/[a-z][a-z0-9_]{0,31}" % m[2]
+            + r"\?sslmode=verify-full&sslrootcert=" + re.escape(dir + "/root.crt") + "&sslcert="
+            + base + r"\.crt&sslkey=" + base + r"\.key", ""]) + "\n")
+    try:
+        text = read(path, 4096)
+        if text is not None and re.fullmatch(line, text):
+            os.unlink(path)
+    except (OSError, UnicodeDecodeError):
+        pass
+' || true
   rm -rf /home/user/.postgresql/carrel
-  find /home/user -maxdepth 1 -type f -name 'database-*.env' -delete
 fi
 systemctl restart postgresql
 pw=$(openssl rand -hex 24)

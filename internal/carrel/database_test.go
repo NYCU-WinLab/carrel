@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -74,7 +75,6 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	guest := filepath.Join(dir, "guest.json")
 	must(os.WriteFile(guest, []byte(`{"vmid": 10101, "token": "t"}`), 0o600))
 	script = strings.ReplaceAll(script, "/etc/carrel/guest.json", guest)
-	script = strings.ReplaceAll(script, "find /home/user", "find "+home)
 	run := func() {
 		cmd := exec.Command("sh", "-c", script, "carrel-database", "shop")
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
@@ -108,6 +108,22 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	carrel := filepath.Join(dir, "etc", "postgresql", "carrel")
 	must(os.MkdirAll(carrel, 0o755))
 	must(os.WriteFile(filepath.Join(carrel, "hba.conf"), []byte("hostssl shop shop 10.200.1.10/32 cert\n"), 0o644))
+	// The parent's client files, listed in its index, go; a member's own stays.
+	clients := filepath.Join(home, ".postgresql", "carrel")
+	must(os.MkdirAll(clients, 0o755))
+	must(os.WriteFile(filepath.Join(clients, "index.json"), []byte(`["orders/app", "stock-db/read_only", "pending/app", "folder/app", "fifo/app", "../x/app"]`), 0o644))
+	written := func(m, r string) string {
+		base := filepath.Join(clients, m+"-"+r)
+		return "DATABASE_URL='postgresql://" + r + "@10.200.1.10:5432/" + r + "?sslmode=verify-full&sslrootcert=" + clients + "/root.crt&sslcert=" + base + ".crt&sslkey=" + base + ".key'\n"
+	}
+	must(os.WriteFile(filepath.Join(home, "database-orders-app.env"), []byte(written("orders", "app")), 0o600))
+	must(os.WriteFile(filepath.Join(home, "database-stock-db-read_only.env"), []byte(written("stock-db", "read_only")), 0o600))
+	// A grant still waiting for its certificate: the member's own file stays.
+	must(os.WriteFile(filepath.Join(home, "database-pending-app.env"), []byte(written("pending", "app")+"PGAPPNAME=mine\n"), 0o600))
+	must(os.WriteFile(filepath.Join(home, "database-mine.env"), []byte(written("mine", "x")), 0o600))
+	must(os.MkdirAll(filepath.Join(home, "database-folder-app.env"), 0o755))
+	// A FIFO at an indexed path must not hang the setup.
+	must(syscall.Mkfifo(filepath.Join(home, "database-fifo-app.env"), 0o600))
 	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.14 uid 0'")
 	stub("openssl", "echo fedcba9876543210")
 	// A branch whose first run fails halfway, after carrel.conf has its new
@@ -126,6 +142,12 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(carrel, "hba.conf")); err == nil {
 		t.Fatal("the parent's rules stayed")
+	}
+	for f, kept := range map[string]bool{"database-orders-app.env": false, "database-stock-db-read_only.env": false,
+		"database-pending-app.env": true, "database-mine.env": true, "database-folder-app.env": true, "database-fifo-app.env": true} {
+		if _, err := os.Stat(filepath.Join(home, f)); (err == nil) != kept {
+			t.Fatalf("%s kept=%v: %v", f, kept, err)
+		}
 	}
 	if altered, _ := os.ReadFile(roles + ".altered"); !strings.Contains(string(altered), "alter role shop password") {
 		t.Fatalf("password not changed: %q", altered)
