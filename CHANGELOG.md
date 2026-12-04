@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.1](https://github.com/NYCU-WinLab/carrel/compare/v0.32.0...v0.32.1) (2026-12-04)
+
+
+### Bug fixes
+
+* refuse forgetting an unknown backup storage, write dropped ranges once ([#1304](https://github.com/NYCU-WinLab/carrel/issues/1304)) ([8cfadc4](https://github.com/NYCU-WinLab/carrel/commit/8cfadc401af0bb20f4c39b10c89563b8b3d93e70))
+* **templates:** replace an unfinished import, recheck storage before unchanged ([#1303](https://github.com/NYCU-WinLab/carrel/issues/1303)) ([390ac00](https://github.com/NYCU-WinLab/carrel/commit/390ac006dd8e68d2c0472535c2af1269eb8c3a2f))
+
 ## [0.32.0](https://github.com/NYCU-WinLab/carrel/compare/v0.31.0...v0.32.0) (2026-12-04)
 
 
