@@ -257,10 +257,13 @@ func stageFile(path string, content []byte, mode os.FileMode) error {
 		f.Close()
 		return err
 	}
-	if err := f.Close(); err != nil {
+	// The open file, not the path: the umask may have narrowed mode, and a
+	// path could name another file by now.
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
 		return err
 	}
-	return os.Chmod(next, mode)
+	return f.Close()
 }
 
 // enroll takes a one-time token for certificate_name, makes a new key and
