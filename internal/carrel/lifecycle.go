@@ -485,8 +485,9 @@ func reporterFeature(body D, feature string) bool {
 }
 
 // keepCloudInit stores the files a node reported for a VM, unchanged. Each
-// file must be a string of at most maxCloudInitFile bytes (#1212); otherwise
-// nothing is stored and any earlier record stays.
+// file must be a string of at most maxStoredCloudInitFile bytes; otherwise
+// nothing is stored and any earlier record stays. A private site's files are
+// capped lower, at maxCloudInitFile, in badReport (#1212).
 func (e *Execution) keepCloudInit(m D, files any) {
 	f := obj(files)
 	user, okUser := cloudInitFile(f["user"])
@@ -502,14 +503,18 @@ func (e *Execution) keepCloudInit(m D, files any) {
 	e.S.Put("cloud_init", m["vmid"], integer(m["tenant_n"]), decode(string(encoded(r))))
 }
 
+// maxStoredCloudInitFile is the size node-agent's restore_cloud_init accepts
+// for one file; a longer one could never be written back.
+const maxStoredCloudInitFile = 4_000_000
+
 // cloudInitFile reads one reported cloud-init file: absent is "", a string
-// within maxCloudInitFile is itself, anything else is refused.
+// within maxStoredCloudInitFile is itself, anything else is refused.
 func cloudInitFile(v any) (string, bool) {
 	if v == nil {
 		return "", true
 	}
 	s, ok := v.(string)
-	return s, ok && len(s) <= maxCloudInitFile
+	return s, ok && len(s) <= maxStoredCloudInitFile
 }
 
 // cloudInitFiles returns the stored files of a VM, for a node to write back

@@ -95,7 +95,7 @@ func TestCloudInitKeepsOnlyBoundedStrings(t *testing.T) {
 	for name, files := range map[string]D{
 		"array meta":     {"user": "u", "network": "n", "meta": []any{big, big}},
 		"object meta":    {"user": "u", "network": "n", "meta": D{"a": big}},
-		"long meta":      {"user": "u", "network": "n", "meta": big + "a"},
+		"long meta":      {"user": "u", "network": "n", "meta": strings.Repeat("a", maxStoredCloudInitFile+1)},
 		"array user":     {"user": []any{big, big}, "network": "n"},
 		"number network": {"user": "u", "network": 1.0},
 	} {
@@ -106,6 +106,13 @@ func TestCloudInitKeepsOnlyBoundedStrings(t *testing.T) {
 	}
 	e.keepCloudInit(m, D{"user": "u", "network": "n", "meta": big})
 	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); str(got["meta"]) != big {
-		t.Fatal("a meta at the cap must be kept")
+		t.Fatal("a meta at the private cap must be kept")
+	}
+	// A lab node's files are not held to the private site cap (#1212):
+	// a VM with long runcmd arguments easily passes 64 KiB of user-data.
+	long := strings.Repeat("u", 100<<10)
+	e.keepCloudInit(m, D{"user": long, "network": "n"})
+	if got := e.cloudInitFiles(p.Store.Get("machines", "10100")); str(got["user"]) != long {
+		t.Fatal("a 100 KiB user-data from a lab node must be stored")
 	}
 }
