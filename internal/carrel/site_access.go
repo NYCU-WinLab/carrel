@@ -2,7 +2,6 @@ package carrel
 
 import (
 	"encoding/json"
-	"path"
 	"slices"
 	"strings"
 )
@@ -88,8 +87,9 @@ func (e *Execution) putSiteAccess(r siteAccess) {
 }
 
 // SiteAccessSet runs site_access_set: it sets the mode of a site, and the
-// tenants (by slug) and groups it names. A list left out stays as it is, an
-// empty one clears it, so a mode can change without losing grants.
+// tenants (by slug) it names. A list left out stays as it is, an empty one
+// clears it, so a mode can change without losing grants. A non-empty groups
+// list is refused until group rules are enforced.
 func (e *Execution) SiteAccessSet(a D) D {
 	dry := boolean(a["dry_run"])
 	name := str(a["site"])
@@ -111,17 +111,14 @@ func (e *Execution) SiteAccessSet(a D) D {
 			}
 		}
 	}
+	// Group rules are not enforced yet: tenant records carry no groups, so a
+	// group rule would match nobody (#1409). Only an empty list, which clears
+	// stored groups, is accepted.
 	if a["groups"] != nil {
-		r.Groups = []string{}
-		for _, v := range arr(a["groups"]) {
-			g := strings.TrimPrefix(str(v), "/")
-			if _, err := path.Match(g, ""); err != nil {
-				fail("invalid", "Bad group pattern: "+str(v), D{"recovery": "revise_request"})
-			}
-			if !slices.Contains(r.Groups, g) {
-				r.Groups = append(r.Groups, g)
-			}
+		if len(arr(a["groups"])) > 0 {
+			fail("invalid", "Group rules are not enforced yet; name tenants instead, or pass an empty groups list to clear stored groups", D{"recovery": "revise_request"})
 		}
+		r.Groups = []string{}
 	}
 	if !dry {
 		e.putSiteAccess(r)

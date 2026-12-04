@@ -107,7 +107,7 @@ func usable(p *Platform, n int) []string {
 func TestSiteAccessSet(t *testing.T) {
 	p, app := siteRequestApp(t)
 	ctx := context.Background()
-	args := D{"site": "gpu", "mode": "limited", "tenants": []any{"alice"}, "groups": []any{"/lab/*"}}
+	args := D{"site": "gpu", "mode": "limited", "tenants": []any{"alice"}}
 	assertCode(t, app.Call(ctx, "site_access_set", args, person("alice", false)), "forbidden")
 	assertOK(t, app.Call(ctx, "site_access_set", merge(args, D{"dry_run": true}), person("alice", true)))
 	if p.Store.SiteGet(siteAccessKind, "gpu") != nil {
@@ -115,7 +115,7 @@ func TestSiteAccessSet(t *testing.T) {
 	}
 	assertOK(t, app.Call(ctx, "site_access_set", args, person("alice", true)))
 	e := &Execution{P: p, S: p.Store}
-	if r := e.siteAccessOf("gpu"); r.Mode != siteLimited || !equal(r.Tenants, []int{1}) || !equal(r.Groups, []string{"lab/*"}) {
+	if r := e.siteAccessOf("gpu"); r.Mode != siteLimited || !equal(r.Tenants, []int{1}) || len(r.Groups) != 0 {
 		t.Fatalf("rule: %+v", r)
 	}
 	assertOK(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "request"}, person("alice", true)))
@@ -128,7 +128,26 @@ func TestSiteAccessSet(t *testing.T) {
 	}
 	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "nope", "mode": "open"}, person("alice", true)), "invalid")
 	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "tenants": []any{"ghost"}}, person("alice", true)), "not_found")
-	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "groups": []any{"[a"}}, person("alice", true)), "invalid")
+}
+
+// A group rule would match nobody, because tenant records carry no groups,
+// so site_access_set refuses a non-empty groups list and keeps the stored
+// rule; an empty list still clears stored groups (#1417 review).
+func TestSiteAccessSetRefusesGroups(t *testing.T) {
+	p, app := siteRequestApp(t)
+	ctx := context.Background()
+	admin := person("alice", true)
+	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "groups": []any{"/lab/*"}}, admin), "invalid")
+	assertCode(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "groups": []any{"/lab/*"}, "dry_run": true}, admin), "invalid")
+	if p.Store.SiteGet(siteAccessKind, "gpu") != nil {
+		t.Fatal("a refused group rule was written")
+	}
+	p.Store.SitePut(siteAccessKind, "gpu", D{"mode": "limited", "tenants": []int{1}, "groups": []string{"lab/*"}})
+	assertOK(t, app.Call(ctx, "site_access_set", D{"site": "gpu", "mode": "limited", "groups": []any{}}, admin))
+	e := &Execution{P: p, S: p.Store}
+	if r := e.siteAccessOf("gpu"); len(r.Groups) != 0 || !equal(r.Tenants, []int{1}) {
+		t.Fatalf("an empty groups list clears only the groups: %+v", r)
+	}
 }
 
 // Approving a site request adds the tenant to the rule; rejecting does not;

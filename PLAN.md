@@ -299,7 +299,7 @@ from outside still needs a client-side check.
 Callable only by `winlab-admin`: `quota_set`, `request_approve`, `request_reject`, `tenant_list`,
 `tenant_suspend`, `tenant_resume`, `usage_report`, `node_list`, `node_drain`, `node_undrain`, `machine_migrate`, `reconcile_run`, `platform_power` (section 7.5), `image_build`,
 `issue_triage` (label, merge a duplicate), `issue_resolve` (`id`, `fixed_in`, `note`),
-`machine_import` and `source_add` (section 10.6), `zone_add` and `zone_list` (section 6.10), `site_access_set` (`site`, `mode`, `tenants`, `groups`; #1409).
+`machine_import` and `source_add` (section 10.6), `zone_add` and `zone_list` (section 6.10), `site_access_set` (`site`, `mode`, `tenants`; a non-empty `groups` is refused until group rules are enforced; #1409).
 
 ### 4.5 Skills
 

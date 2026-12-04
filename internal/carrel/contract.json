@@ -6183,7 +6183,7 @@
     },
     {
       "name": "site_access_set",
-      "description": "Admin: set who may use a lab site. mode open lets every tenant use it, limited only the tenants and groups named, request the same until an admin approves a site_request, which adds that tenant. tenants are slugs and groups are patterns over group names; a list left out stays as it is, an empty one clears it. dry_run shows the rule without writing it.",
+      "description": "Admin: set who may use a lab site. mode open lets every tenant use it, limited only the tenants named, request the same until an admin approves a site_request, which adds that tenant. tenants are slugs; a list left out stays as it is, an empty one clears it. Group rules are not enforced yet: a non-empty groups list is refused, an empty one clears stored groups. dry_run shows the rule without writing it.",
       "inputSchema": {
         "type": "object",
         "properties": {
