@@ -108,7 +108,6 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
         "CarrelBackupVM": "VM.Audit VM.Backup",
         "CarrelBackupBackup": "Datastore.Audit Datastore.AllocateSpace Datastore.Allocate",
         "CarrelBackupGuest": "Datastore.AllocateSpace",
-        "CarrelBackupNode": "Sys.Audit",
         "CarrelBackupSDN": "SDN.Use",
     }
     # No grant on /pool/...: a restore over the guest names no pool.
@@ -117,7 +116,6 @@ def test_the_token_holds_what_the_probe_checks(node, monkeypatch, capsys):
         "/vms": "CarrelBackupVM",
         "/storage/pbs-qct-7": "CarrelBackupBackup",
         "/storage/rs822rp1": "CarrelBackupGuest",
-        "/nodes/pve": "CarrelBackupNode",
     }
     assert all(a["ugid"] == "root@pam!carrel-backup" for a in state["acl"])
     env = tmp / "plugins" / "backup.env"
@@ -139,12 +137,11 @@ def test_one_storage_for_both_needs_one_storage_acl(node, monkeypatch, capsys):
         **SDN,
         "/vms": "CarrelBackupVM",
         "/storage/local": "CarrelBackupBackup",
-        "/nodes/pve": "CarrelBackupNode",
     }
 
 
 def test_a_rerun_keeps_what_some_node_needs_and_drops_any_other(node, monkeypatch, capsys):
-    """Each node adds its own /nodes and storage ACLs: a rerun keeps another node's, drops a retired storage's (#944)."""
+    """Each node adds its own storage ACLs: a rerun keeps another node's, drops a retired storage's (#944)."""
     m, state, _ = node
     run(m, monkeypatch, "--backup-storage", "pbs-old", "--guest-storage", "local")
     nodes = json.loads(m.NODES.read_text())
@@ -152,7 +149,6 @@ def test_a_rerun_keeps_what_some_node_needs_and_drops_any_other(node, monkeypatc
     m.NODES.write_text(json.dumps(nodes))
     token = "root@pam!carrel-backup"
     state["acl"] += [
-        {"path": "/nodes/carrel02", "ugid": token, "roleid": "CarrelBackupNode"},
         {"path": "/storage/rs822rp1", "ugid": token, "roleid": "CarrelBackupGuest"},
         {"path": "/", "ugid": token, "roleid": "PVEAdmin"},
         {"path": "/storage", "ugid": token, "roleid": "CarrelBackupBackup"},
@@ -164,7 +160,6 @@ def test_a_rerun_keeps_what_some_node_needs_and_drops_any_other(node, monkeypatc
     run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
     held = {(a["path"], a["roleid"]) for a in state["acl"]}
     assert {
-        ("/nodes/carrel02", "CarrelBackupNode"),
         ("/storage/rs822rp1", "CarrelBackupGuest"),
         ("/vms/100", "NoAccess"),
     } <= held
@@ -329,3 +324,14 @@ def test_the_lock_is_released_when_the_run_fails_or_runs_too_long(node, monkeypa
     with pytest.raises(SystemExit, match="held .* for 60 seconds"):
         run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
     assert not m.LOCK.exists()
+
+
+def test_a_rerun_drops_the_former_node_role(node, monkeypatch, capsys):
+    """The token reads only its own tasks, which needs no Sys.Audit on the node (#1249)."""
+    m, state, _ = node
+    state["roles"]["CarrelBackupNode"] = "Sys.Audit"
+    state["acl"].append(
+        {"path": "/nodes/pve", "ugid": "root@pam!carrel-backup", "roleid": "CarrelBackupNode"}
+    )
+    run(m, monkeypatch, "--backup-storage", "pbs", "--guest-storage", "local")
+    assert "CarrelBackupNode" not in state["roles"] and "/nodes/pve" not in paths(state)

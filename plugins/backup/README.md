@@ -39,7 +39,7 @@ The environment holds:
 
 The token needs `VM.Audit` and `VM.Backup` on `/vms`;
 `Datastore.Audit`, `Datastore.AllocateSpace` and `Datastore.Allocate` on the backup storage;
-`Datastore.AllocateSpace` on the guest storage; `Sys.Audit` on the node; and `SDN.Use` on
+`Datastore.AllocateSpace` on the guest storage; and `SDN.Use` on
 `/sdn/zones/tenants` and `/sdn/zones/private`.
 
 ## Build

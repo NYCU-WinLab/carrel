@@ -1167,6 +1167,12 @@ newest 7 kept, and a restore over the machine (#572). See
   removed at the next run, and the 7 newest of the others stay.
 - A machine with a schedule cannot be deleted, frozen, moved or given a larger disk until its owner
   runs `backup_disable`. A restore is refused while the machine has snapshots.
+- A removal Proxmox refuses with 400, 401 or 403 fails the run at once; fix the token, then run
+  `backup_disable` again.
+- The token no longer holds `Sys.Audit` on the node. After you upgrade the plugin on every node,
+  run the configure script once on any node; it removes the old `/nodes` ACLs and the
+  `CarrelBackupNode` role. An older plugin still asks for `Sys.Audit` in its Probe, so upgrade it
+  first.
 
 #### The freeze plugin
 

@@ -39,6 +39,9 @@ type fakePVE struct {
 	sent     int
 	// snapshots are the guests' snapshot names, by VMID.
 	snapshots map[int][]string
+	// refuseRemoval is the status PVE answers a removal with once removed
+	// removals are done; 0 removes.
+	refuseRemoval, removed int
 }
 
 type fakeBackup struct {
@@ -99,7 +102,7 @@ func (f *fakePVE) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"version": "9.2"}})
 	case path == "/access/permissions":
 		privs := map[string]int{}
-		for _, list := range needed("pbs", "tank", "pve1") {
+		for _, list := range needed("pbs", "tank") {
 			for _, p := range list {
 				privs[p] = 1
 			}
@@ -162,6 +165,12 @@ func (f *fakePVE) handler(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": out})
 	case len(parts) == 6 && parts[2] == "storage" && parts[4] == "content" && r.Method == http.MethodDelete:
 		volid := parts[5]
+		if f.refuseRemoval != 0 && f.removed > 0 {
+			f.sent++
+			http.Error(w, "Permission check failed", f.refuseRemoval)
+			return
+		}
+		f.removed++
 		reply(f.task("imgdel", 0, func() {
 			for i, b := range f.backups {
 				if b.volid == volid {
@@ -376,6 +385,25 @@ func TestDisableRemovesTheMachinesBackups(t *testing.T) {
 	}
 }
 
+// A removal PVE refuses for good fails the run at once instead of being sent
+// again until the plugin's time runs out (#1249).
+func TestALastingRefusalFailsTheRemoval(t *testing.T) {
+	s, f := setup(t)
+	for i := range 2 {
+		op, _ := start(t, s, "run", fmt.Sprintf("run-%d", i), 10100, "running", nil)
+		finish(t, s, op)
+	}
+	// The first removal goes through; PVE refuses the second.
+	f.refuseRemoval = http.StatusForbidden
+	op, err := start(t, s, "disable", "off", 10100, "running", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op = finish(t, s, op); op.State != "failed" || !strings.Contains(op.Error, "403") || f.removed != 1 || len(f.backups) != 1 {
+		t.Fatalf("%+v removed %d", op, f.removed)
+	}
+}
+
 // A restore runs on a stopped machine, from a backup of this machine, only
 // while the machine's resources are as the backup has them.
 func TestARestore(t *testing.T) {
@@ -456,5 +484,24 @@ func TestNoBackupStorageIsUnsupported(t *testing.T) {
 	p, _ := s.Probe(context.Background(), &pluginpb.ProbeRequest{})
 	if p.Supported || !strings.Contains(p.Reason, "no backup storage") {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// A restore must find the same ISO in a CD-ROM and the same set of disks; a
+// cloud-init drive and a disk's volume name may differ (#1249.1).
+func TestComparableSeesMediaAndMissingDisks(t *testing.T) {
+	for _, c := range []struct {
+		k, was, now string
+		same        bool
+	}{
+		{"ide2", "local:iso/debian.iso,media=cdrom", "none,media=cdrom", false},
+		{"ide2", "local:iso/debian.iso,media=cdrom", "local:iso/debian.iso,media=cdrom", true},
+		{"ide2", "local-lvm:vm-10100-cloudinit,media=cdrom", "other:vm-10100-cloudinit,media=cdrom", true},
+		{"scsi1", "", "local-lvm:vm-10100-disk-1", false},
+		{"scsi0", "local-lvm:vm-10100-disk-0,size=10G", "zfs:vm-10100-disk-0,size=10G", true},
+	} {
+		if got := comparable(c.k, c.was) == comparable(c.k, c.now); got != c.same {
+			t.Errorf("%s %q vs %q: same %v, want %v", c.k, c.was, c.now, got, c.same)
+		}
 	}
 }

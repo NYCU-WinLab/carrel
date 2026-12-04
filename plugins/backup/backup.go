@@ -388,7 +388,19 @@ func comparable(k, v string) string {
 	if !(isDisk(k) || k == "rootfs" || strings.HasPrefix(k, "mp")) {
 		return v
 	}
+	// An absent key is not a disk with no size: a disk added or removed
+	// since the backup counts (#1249.1).
+	if v == "" {
+		return ""
+	}
+	// A CD-ROM with an ISO or none is its medium: a restore puts back the
+	// ISO the backup had, which may have been ejected or deleted since
+	// (#1249.1). A cloud-init drive is made anew, so only its kind counts.
 	if strings.Contains(v, "media=cdrom") {
+		medium, _, _ := strings.Cut(v, ",")
+		if medium == "none" || medium == "cdrom" || strings.Contains(medium, ":iso/") {
+			return "cdrom=" + medium
+		}
 		return "cdrom"
 	}
 	for _, part := range strings.Split(v, ",") {
@@ -432,10 +444,16 @@ func (s *server) start(ctx context.Context, r *run) (string, error) {
 	return "", fmt.Errorf("no task for phase %q", r.Phase)
 }
 
+// lasting says whether PVE refused a request for a reason a resend keeps:
+// the request itself, or the token's rights.
+func lasting(api *apiError) bool {
+	return api.Status == 400 || api.Status == 401 || api.Status == 403
+}
+
 // send saves the run, then starts its phase's task and saves the UPID. A
 // request whose answer is lost leaves no UPID: follow finds the task or
 // sends again. refused: PVE answered the run's first request with an error,
-// so nothing ran.
+// or a removal with a lasting refusal, so nothing ran.
 func (s *server) send(ctx context.Context, r *run, first bool) (refused bool, err error) {
 	now := s.now().Unix()
 	if tt := taskType(r); tt != "" {
@@ -468,6 +486,11 @@ func (s *server) send(ctx context.Context, r *run, first bool) (refused bool, er
 	var api *apiError
 	switch {
 	case errors.As(err, &api) && first:
+		r.Done, r.State, r.Error = true, "failed", api.Error()
+		refused = true
+	case errors.As(err, &api) && r.Phase == "remove" && lasting(api):
+		// The backup is still there, so PVE refused this removal itself, and
+		// would refuse it again every time it is sent (#1249).
 		r.Done, r.State, r.Error = true, "failed", api.Error()
 		refused = true
 	case errors.As(err, &api):
