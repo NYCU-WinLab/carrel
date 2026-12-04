@@ -438,12 +438,12 @@ func (e *Execution) Usage(t D, site string) D {
 		on := site == "" || e.P.frozenSite(f).Name == site
 		used["ips"] = num(used["ips"]) + 1
 		if on {
-			used["frozen_gb"] = num(used["frozen_gb"]) + num(f["disk_gb"])
+			used["frozen_gb"] = num(used["frozen_gb"]) + diskGB(f)
 		}
 		// A thaw that was begun holds its compute until the live row is
 		// committed or the frozen row is deleted.
 		if boolean(f["thaw_reserved"]) {
-			for k, v := range (D{"vcpu": f["cpu"], "memory_mb": f["memory_mb"], "disk_gb": f["disk_gb"], "machines": 1}) {
+			for k, v := range (D{"vcpu": f["cpu"], "memory_mb": f["memory_mb"], "disk_gb": diskGB(f), "machines": 1}) {
 				if SiteQuotaDimensions[k] && !on {
 					continue
 				}
