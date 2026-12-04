@@ -68,9 +68,11 @@ func (e *Execution) PlanMigration(a D) D {
 			}
 		}
 	}
+	// A machine never leaves its site (PLAN 8.4).
+	here := e.P.siteOfNode(from.Name)
 	var target nodeRef
 	if a["node"] == nil {
-		target, _ = e.Place(e.P.siteOfNode(from.Name), num(m["cpu"]), num(m["memory_mb"]), diskGB(m), from.Name)
+		target, _ = e.Place(here, num(m["cpu"]), num(m["memory_mb"]), diskGB(m), from.Name)
 	} else {
 		var ok bool
 		if target, ok = e.nodeNamed(str(a["node"])); !ok {
@@ -79,8 +81,7 @@ func (e *Execution) PlanMigration(a D) D {
 		if e.drained(target.Name) {
 			fail("conflict", "The target node is drained", D{"recovery": "revise_request"})
 		}
-		// A machine never leaves its site (PLAN 8.4).
-		if here := e.P.siteOfNode(from.Name); !here.has(target.Name) {
+		if !here.has(target.Name) {
 			fail("conflict", "The target node is on another site; a machine stays on site "+here.Name, D{"recovery": "revise_request", "site": here.Name})
 		}
 	}
@@ -97,7 +98,7 @@ func (e *Execution) PlanMigration(a D) D {
 	if obj(e.Call(D{"op": "inventory"}, target.Target))["tenant_route"] == false {
 		fail("conflict", "The target node has no tenant route", D{"recovery": "retry_infrastructure"})
 	}
-	e.Admission(e.P.home(), target, 0, 0, 0, merge(m, D{"node": target.Name}), false)
+	e.Admission(here, target, 0, 0, 0, merge(m, D{"node": target.Name}), false)
 	// Every VM with cloud-init, a Talos one too (#94); not an ISO install.
 	if m["kind"] == "vm" && (!unmanaged(m) || len(servicePortsOf(m)) > 0) && e.cloudInitFiles(m) == nil {
 		e.keepCloudInit(m, obj(e.Call(D{"op": "cloud_init_read", "machine": m}))["cloud_init"])

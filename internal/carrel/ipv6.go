@@ -69,10 +69,12 @@ func v6Machine(prefix netip.Prefix, n int, ip string) (netip.Addr, netip.Addr, b
 
 // machineIPv6 is what machine_get shows for an opted-in machine, or nil.
 func (e *Execution) machineIPv6(m D) D {
-	if m["ipv6"] != true || e.P.home().IPv6Prefix == "" {
+	// The machine's own site: a private site has no IPv6 (PLAN 8.4).
+	at := e.P.siteOf(m)
+	if m["ipv6"] != true || at.IPv6Prefix == "" {
 		return nil
 	}
-	prefix, err := ipv6Prefix(e.P.home().IPv6Prefix)
+	prefix, err := ipv6Prefix(at.IPv6Prefix)
 	if err != nil {
 		return nil
 	}

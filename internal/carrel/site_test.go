@@ -426,3 +426,40 @@ func TestASlotWithAnOrphanPluginRecordIsNotFree(t *testing.T) {
 		t.Fatal(slot)
 	}
 }
+
+// A move inside a second site admits on that site, not the home site
+// (#1405): carrel02 and carrel03 are gpu, carrel01 is b09.
+func TestMigrateAdmitsOnTheMachinesOwnSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	nodes := p.Config.Nodes
+	p.Config.Nodes = nil
+	p.Config.Sites = []SiteConfig{
+		{Name: "b09", PublicAddress: "140.113.60.184", Nodes: nodes[:1]},
+		{Name: "gpu", PublicAddress: "140.113.1.1", Nodes: nodes[1:]},
+	}
+	m := seedMachine(p, "web", 10100)
+	m["node"], m["kind"] = "carrel02", "ct" // a CT: no cloud-init files to read
+	p.Store.Put("machines", 10100, 1, m)
+	runQueue(p)
+	r := p.Execute(context.Background(), "machine_migrate", D{"tenant": "alice", "machine": "web", "node": "carrel03", "dry_run": true}, person("root", true))
+	if r["ok"] != true || r["to"] != "carrel03" {
+		t.Fatal("a move inside the gpu site was refused", string(encoded(r)))
+	}
+}
+
+// machine_get shows IPv6 from the machine's own site (#1405): a site
+// without a prefix gives no address.
+func TestMachineIPv6FollowsTheMachinesSite(t *testing.T) {
+	p, _, _ := nodeFixture(t)
+	twoSites(p)
+	p.Config.Sites[0].IPv6Prefix = "2a14:7581:880::/48"
+	e := &Execution{P: p}
+	m := D{"ipv6": true, "tenant_n": 17, "ip": "10.200.17.11", "node": "carrel01"}
+	if got := e.machineIPv6(m); got == nil || got["address"] != "2a14:7581:880:170::11" {
+		t.Fatal("b09 machine", got)
+	}
+	m["node"] = "carrel03"
+	if got := e.machineIPv6(m); got != nil {
+		t.Fatal("a machine on a site without IPv6 got an address", got)
+	}
+}
