@@ -330,6 +330,12 @@ func (e *Execution) DatabaseAccess(a, w, t D) D {
 		if str(c["allocation_id"]) == "" {
 			fail("invalid", "This machine predates database certificates", D{"recovery": "revise_request", "machine": c["name"]})
 		}
+		// Its reporter was copied when it was made: one from before #1257
+		// never asks for a certificate, so the grant would never work. A
+		// machine that has not reported yet runs the current one.
+		if r := e.S.guestReport(c["vmid"]); r.ReportedAt != nil && !r.DatabaseCertificates {
+			fail("invalid", "This machine's guest reporter predates database certificates and would never fetch one; recreate the machine, or connect with the password in "+databaseCredentials, D{"recovery": "revise_request", "machine": c["name"]})
+		}
 		if slices.ContainsFunc(grants, func(g databaseGrant) bool {
 			return g.VMID == integer(c["vmid"]) && g.AllocationID == str(c["allocation_id"]) && g.Role == role
 		}) {
