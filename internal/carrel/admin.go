@@ -393,10 +393,18 @@ func servicesActive(services map[string]any) bool {
 // tenant_suspend does; the alumni schedule uses it too (#864).
 func (e *Execution) suspendTenant(t D) {
 	for _, m := range e.S.Objects("machines", integer(t["n"])) {
+		// A database branch still copying has no VM to stop yet; its create
+		// step refuses the suspended tenant (RequireActive), #1265. Once
+		// copied, create may have reached the node, so it stops as any VM.
+		if m["branch_copy"] == "pending" {
+			continue
+		}
 		stop := func() { e.Call(D{"op": "action", "machine": m, "action": "stop"}) }
-		if e.P.siteOf(m).Kind == siteKindPrivate {
-			// Its owner's host may be off or revoked: the suspension
-			// stands, and the site loses its tunnel and entries.
+		// A private site's host may be off or revoked: the suspension
+		// stands, and the site loses its tunnel and entries. A copied
+		// branch may still be the untagged clone, which the node refuses
+		// to touch; it has onboot 0 and create refuses the tenant now.
+		if e.P.siteOf(m).Kind == siteKindPrivate || m["branch_copy"] != nil {
 			if err := attempt(stop); err != nil {
 				slog.Warn("suspend_private_stop_failed", "tenant", t["n"], "vmid", m["vmid"], "error", describe(err))
 			}

@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -124,6 +125,11 @@ func serve(args []string) error {
 	_ = flags.Parse(args)
 	if *slots < 1 || *slots > maxSlots {
 		return fmt.Errorf("-slots must be 1 to %d", maxSlots)
+	}
+	// Egress clears an instance's old flows with conntrack: without it every
+	// wake would fail later, so the host refuses to start instead (#242).
+	if _, err := exec.LookPath("conntrack"); err != nil {
+		return errors.New("conntrack is not installed; install conntrack-tools (scripts/install-network.py does) and start again")
 	}
 	allowed, err := svc.ParseCallers(list(*callers))
 	if err != nil {

@@ -239,3 +239,41 @@ func TestARetryAfterAFailedCreateProvisionsTheCopy(t *testing.T) {
 		t.Fatalf("after the retry: %s creates=%d", encoded(m), creates)
 	}
 }
+
+// A suspend skips a branch still being copied: it has no VM to stop, and a
+// failed stop would fail the whole suspend (#1265).
+func TestSuspendSkipsABranchBeingCopied(t *testing.T) {
+	p, b := fixture(t)
+	seedMachine(p, "web", 10100)
+	seedMachine(p, "branch", 10101)
+	m := p.Store.Get("machines", "10101")
+	m["branch_copy"] = "pending"
+	p.Store.Put("machines", "10101", 1, m)
+	// Copied: create may have started its VM, so it is asked to stop; an
+	// untagged clone refuses, and the suspend still finishes.
+	seedMachine(p, "copied", 10102)
+	c := p.Store.Get("machines", "10102")
+	c["branch_copy"] = "copied"
+	p.Store.Put("machines", "10102", 1, c)
+	b.call = func(r D, _ string) (any, error) {
+		if r["op"] == "action" && integer(obj(r["machine"])["vmid"]) == 10101 {
+			return nil, errors.New("no VM yet")
+		}
+		if r["op"] == "action" && integer(obj(r["machine"])["vmid"]) == 10102 {
+			// The clone before create tagged it.
+			return nil, errors.New("refusing unowned VMID")
+		}
+		return D{}, nil
+	}
+	e := p.execution(context.Background())
+	e.suspendTenant(p.Store.TenantN(1))
+	if p.Store.TenantN(1)["status"] != "suspended" {
+		t.Fatal("the suspend did not finish")
+	}
+	if p.Store.Get("machines", "10100")["state"] != "stopped" {
+		t.Fatal("the other machine was not stopped")
+	}
+	if p.Store.Get("machines", "10102")["state"] != "stopped" {
+		t.Fatal("a copied branch was not stopped")
+	}
+}
