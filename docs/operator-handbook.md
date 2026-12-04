@@ -1174,6 +1174,10 @@ newest 7 kept, and a restore over the machine (#572). See
 
 - Each backup's note is `carrel-backup <site> <allocation id> <run key>`. Never remove such a
   backup by hand while its machine has a schedule; `backup_disable` removes them all.
+- Nothing sweeps backups whose schedule record is gone (after `plugin_record_forget`, or a
+  restore of an older control plane). List the backup storage, find notes whose allocation id no
+  machine has (`machine_get` with `detail=full` shows `allocation_id`), and remove those by hand.
+- The plugin removes the state file of a finished run after 30 days, once a day.
 - The plugin does not wait for a Proxmox Backup Server's verification. A backup that failed it is
   removed at the next run, and the 7 newest of the others stay.
 - A machine with a schedule cannot be deleted, frozen, moved or given a larger disk until its owner

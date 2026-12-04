@@ -70,6 +70,8 @@ type server struct {
 	storage, guestStorage, site string
 	mu                          sync.Mutex
 	now                         func() time.Time
+	// prunedAt is when the run files were last pruned.
+	prunedAt time.Time
 }
 
 const machineSchema = `"machine":{"type":"string","minLength":1,"maxLength":32}`
@@ -223,6 +225,14 @@ func (s *server) StartOperation(ctx context.Context, req *pluginpb.StartRequest)
 	defer s.mu.Unlock()
 	if s.runs.dir == "" {
 		return nil, refuse(codes.Unavailable, "%s", s.problem)
+	}
+	if now := s.now(); now.Sub(s.prunedAt) >= 24*time.Hour {
+		s.prunedAt = now
+		if n, err := s.runs.prune(now.Add(-runKeep)); err != nil {
+			slog.Warn("backup_runs_not_pruned", "error", err)
+		} else if n > 0 {
+			slog.Info("backup_runs_pruned", "removed", n)
+		}
 	}
 	// A key it knows is answered before any check: carrel takes a refusal
 	// of a key it sent before as proof that no run of it goes on.

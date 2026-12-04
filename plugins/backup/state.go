@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // run is one operation under its idempotency key, as the state directory
@@ -106,4 +108,40 @@ func (s store) save(r *run) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// runKeep is how long a finished run's file stays (#1249). Carrel follows a
+// run for at most 2 hours and a retry sends a new key, so no key comes back
+// this late; the file only answers such a resend the same.
+const runKeep = 30 * 24 * time.Hour
+
+// prune removes the files of finished runs last written before cutoff, and
+// says how many went. A run still going, or a file it cannot read, stays.
+func (s store) prune(cutoff time.Time) (int, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.Type().IsRegular() || filepath.Ext(name) != ".json" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		path := filepath.Join(s.dir, name)
+		raw, err := os.ReadFile(path)
+		var r run
+		if err != nil || json.Unmarshal(raw, &r) != nil || !r.Done {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
 }
