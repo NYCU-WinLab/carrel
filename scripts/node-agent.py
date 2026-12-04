@@ -3812,6 +3812,25 @@ def free_nbd():
     raise CommandFailure("no free nbd device")
 
 
+def wait_nbd_size(device, timeout=15, sysfs="/sys/block"):
+    """Wait until the kernel sees the disk behind a just-connected nbd device.
+
+    qemu-nbd --connect can return before the kernel has read the size, so the
+    device is still 0 bytes, no partition uevent is queued and udevadm settle
+    returns at once. Reading partitions then finds none (#443: one VM failed
+    twice with "checked none"; the partitions appeared about 1 s later).
+    """
+    size = Path(sysfs) / Path(device).name / "size"
+    deadline = time.monotonic() + timeout
+    while True:
+        with contextlib.suppress(OSError, ValueError):
+            if int(size.read_text()) > 0:
+                return
+        if time.monotonic() >= deadline:
+            raise CommandFailure(device + " still has no size " + str(timeout) + " s after qemu-nbd connected")
+        time.sleep(0.1)
+
+
 def root_partitions(device):
     """Every partition of the disk that holds a Linux filesystem, largest first, with its type."""
     run("udevadm", "settle", timeout=30)
@@ -3986,6 +4005,7 @@ def ca_backfill_locked(m):
         keep_connected = False
         try:
             try:
+                wait_nbd_size(device)
                 run("udevadm", "settle", timeout=30)
                 mount_guest_root(device, mount)
                 for path, content in files:
