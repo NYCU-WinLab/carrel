@@ -117,7 +117,7 @@ func TestPrivateSiteAcceptance(t *testing.T) {
 	p.recordSiteKey(node, keyA)
 	peers := e.sitePeers()
 	// The exit node routes only her /24 of the site prefix to the site.
-	if len(peers) != 1 || peers[0]["prefix"] != "10.1.1.0/24" || peers[0]["owner_lab_prefix"] != "10.200.1.0/24" {
+	if len(peers) != 1 || peers[0]["prefix"] != "10.1.1.0/24" || peers[0]["owner_lab_prefix"] != "10.200.1.0/24" || peers[0]["network_access"] != "tenant" {
 		t.Fatal("site peers", string(encoded(peers)))
 	}
 

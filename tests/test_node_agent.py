@@ -3191,6 +3191,10 @@ def test_site_nft_never_accepts_infra_management_or_control_plane():
         {"dnat": [{"ip": "10.200.3.1", "proto": "tcp", "port": 80}]},
         {"dnat": [{"ip": "10.200.255.10", "proto": "tcp", "port": 443}]},
         {"dnat": [{"ip": "10.200.3.9", "proto": "icmp", "port": 80}]},
+        # Another tenant's lab /24 (#1146).
+        {"dnat": [{"ip": "10.200.4.20", "proto": "tcp", "port": 80}]},
+        {"network_access": "open"},
+        {"network_access": None},
         {"octet": 10},
         {"octet": 100},
         {"tenant_n": 0},
@@ -3414,6 +3418,21 @@ def test_a_delete_waits_for_a_copy_that_holds_the_vm(monkeypatch, tmp_path):
         with pytest.raises(ValueError, match="busy"):
             module.action({"machine": MACHINE, "action": "delete", "confirm": MACHINE["name"]})
     assert not calls
+
+
+def test_site_access_is_required_live_and_migrated_at_replay():
+    # A live state must name network_access; a state saved before #1146 has
+    # none and meant "tenant", which boot replay migrates.
+    module = load("node-agent.py")
+    legacy = {k: v for k, v in SITE_STAR[0].items() if k != "network_access"}
+    with pytest.raises(ValueError):
+        module.site_nft([legacy])
+    peer = {"site": 5, "public_key": "k", "prefix": "10.5.1.0/24"}
+    restricted = dict(peer, site=6, network_access="restricted")
+    migrated = module.legacy_site_access({"site_peers": [peer, restricted], "ports": []})
+    assert migrated["site_peers"] == [dict(peer, network_access="tenant"), restricted]
+    assert migrated["ports"] == []
+    assert module.legacy_site_access({}) == {}
 
 
 def test_a_refused_site_star_keeps_the_saved_state_and_the_old_revision(monkeypatch, tmp_path):
