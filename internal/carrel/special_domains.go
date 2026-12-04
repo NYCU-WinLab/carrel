@@ -422,7 +422,7 @@ func (e *Execution) EnsureGrantCertificate(g domainGrant) D {
 		return D{"state": "ready"}
 	}
 	if !ok {
-		if readyAt, full := certificateBudgetFull(e.S, e.P.Config.certificateCap()); full {
+		if readyAt, full := certificateBudgetFull(e.S, e.P.Config, g.Name); full {
 			return D{"state": "queued", "ready_at": readyAt}
 		}
 	}

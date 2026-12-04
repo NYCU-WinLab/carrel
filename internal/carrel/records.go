@@ -64,34 +64,36 @@ func certificateOf(s *Store, n int, slug string) (certificateRecord, bool) {
 	return certificateRecord{}, false
 }
 
-// recentIssuance lists certificates issued in the last 7 days, the window of
-// Let's Encrypt's per-account limits: tenant wildcards and special domains.
-func recentIssuance(s *Store) []certificateRecord {
+// recentIssuance lists certificates issued in the last 7 days under one
+// registered domain, the window of Let's Encrypt's per-account limits: tenant
+// wildcards and special domains.
+func recentIssuance(s *Store, c Config, registered string) []certificateRecord {
 	out := []certificateRecord{}
-	for _, c := range rowsOf[certificateRecord](s, "certificates") {
-		if float64(c.IssuedAt) > now()-7*86400 {
-			out = append(out, c)
+	for _, r := range rowsOf[certificateRecord](s, "certificates") {
+		if float64(r.IssuedAt) > now()-7*86400 && c.registeredDomain(r.Slug+"."+c.Domain) == registered {
+			out = append(out, r)
 		}
 	}
 	for _, g := range rowsOf[domainGrant](s, "domain_grants") {
-		if float64(g.IssuedAt) > now()-7*86400 {
+		if float64(g.IssuedAt) > now()-7*86400 && c.registeredDomain(g.Name) == registered {
 			out = append(out, certificateRecord{ID: g.lineage(), IssuedAt: g.IssuedAt, Slug: g.lineage(), TenantN: g.TenantN})
 		}
 	}
 	return out
 }
 
-// certificateBudgetFull reports whether cap certificates were issued in the
-// last 7 days. When it is full, readyAt is when the oldest of them leaves the
-// window and one more can be issued.
-func certificateBudgetFull(s *Store, cap int) (readyAt float64, full bool) {
-	issued := recentIssuance(s)
-	if len(issued) < cap {
+// certificateBudgetFull reports whether the configured cap of certificates
+// were issued in the last 7 days under the registered domain of name. When it
+// is full, readyAt is when the oldest of them leaves the window and one more
+// can be issued.
+func certificateBudgetFull(s *Store, c Config, name string) (readyAt float64, full bool) {
+	issued := recentIssuance(s, c, c.registeredDomain(name))
+	if len(issued) < c.certificateCap() {
 		return 0, false
 	}
 	earliest := now()
-	for _, c := range issued {
-		earliest = min(earliest, float64(c.IssuedAt))
+	for _, r := range issued {
+		earliest = min(earliest, float64(r.IssuedAt))
 	}
 	return earliest + 7*86400, true
 }
