@@ -2803,8 +2803,9 @@ def network_file(m):
 
 
 def zfs_usage(machines, pool):
-    # ZFS accounts blocks per dataset: a linked clone's usedbydataset excludes
-    # the template's blocks, and usedbysnapshots counts what only snapshots hold.
+    # ZFS accounts blocks per dataset: a full clone counts every written
+    # block, a linked clone made before #1371 excludes the template's blocks,
+    # and usedbysnapshots counts what only snapshots hold.
     owners = {m["vmid"]: m["tenant_n"] for m in machines}
     totals = {n: {"live": 0, "snapshots": 0} for n in set(owners.values())}
     rows = run("zfs", "list", "-H", "-p", "-d", "1", "-t", "filesystem,volume",
@@ -3041,8 +3042,9 @@ def migrate(req):
         running = "running" in run("qm", "status", vmid)
         storage, _, name = cfg["scsi0"].split(",")[0].partition(":")
         if storage == storage_id() and name.startswith("base-"):
-            # Proxmox refuses to migrate a linked clone on local storage: its
-            # disk goes to the shared storage first, which also unlinks it.
+            # A machine made before #1371 is a linked clone, and Proxmox
+            # refuses to migrate one on local storage: its disk goes to the
+            # shared storage first, which also unlinks it.
             # A retry finds it there already and goes straight to migrating.
             transit = content_storage("images")
             entry = storage_entry(transit)
@@ -3729,8 +3731,10 @@ def create(m):
             cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
             if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
                 raise ValueError("expected an immutable template on this node's guest storage")
-            run("qm", "clone", template["vmid"], vmid, "--full", "0", "--name", m["name"], "--description", marker,
-                "--pool", TENANT_POOL, timeout=600)
+            # A full clone (#1371): a linked clone shares the template's
+            # blocks, and Proxmox refuses to migrate it on local storage.
+            run("qm", "clone", template["vmid"], vmid, "--full", "1", "--name", m["name"], "--description", marker,
+                "--pool", TENANT_POOL, "--storage", storage_id(), timeout=1800)
         if m.get("branch_of"):
             # Only the boot disk and the cloud-init drive come along; a retry
             # after the copy prunes too.

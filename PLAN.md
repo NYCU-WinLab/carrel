@@ -1400,11 +1400,14 @@ migration. The files stay on each node's `local` storage, never on shared storag
 hold keys, member commands and the readiness token. Deletion removes them on every node.
 `machine_reset_access` is the one action that stores new bytes.
 
-Machines are linked clones of their node's base template (7.2), and Proxmox refuses to migrate a
-linked clone on local storage. `machine_migrate` (admin) therefore moves a machine in three steps,
-online when it runs: move its disks to the shared storage (`qm disk move`), migrate it (the disks
-are shared, so only memory moves), and move the disks to the target node's guest storage. The
-first move also detaches the disk from the template. Each step is bandwidth-limited, because the
+Machines are full clones of their node's base template (7.2, #1371): a full clone costs about
+5 seconds more at creation and the template's written blocks in space, and it migrates directly
+(`qm migrate --with-local-disks`, online when it runs). Machines made before #1371 are linked
+clones, and Proxmox refuses to migrate a linked clone on local storage, so `machine_migrate`
+(admin) moves one of them in three steps: move its disks to the shared storage (`qm disk move`),
+migrate it (the disks are shared, so only memory moves), and move the disks to the target node's
+guest storage. The first move also detaches the disk from the template, so the machine migrates
+directly from then on. Each step is bandwidth-limited, because the
 nodes reach the NAS over the link corosync uses (13.14). The record's `node` changes only after
 Proxmox reports the machine on the target, and the source's cloud-init files go last.
 `node_drain` marks a node unschedulable (kept in the database's `site` table, outside any

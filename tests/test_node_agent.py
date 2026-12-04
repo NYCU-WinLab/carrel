@@ -192,7 +192,7 @@ def test_template_preparation_preserves_requested_package_install(monkeypatch, p
 
 
 @pytest.mark.parametrize("immutable", [True, False])
-def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutable):
+def test_clone_requires_immutable_template(monkeypatch, tmp_path, immutable):
     machine = dict(MACHINE)
     module = load("node-agent.py")
     (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
@@ -220,7 +220,9 @@ def test_linked_clone_requires_immutable_template(monkeypatch, tmp_path, immutab
     if immutable:
         assert module.create(machine)["state"] == "running"
         clone = next(c for c in calls if c[:2] == ("qm", "clone"))
-        assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "0"
+        assert clone[2] == 9010 and clone[clone.index("--full") + 1] == "1"
+        # A full clone on the guest storage migrates without the NFS hop (#1371).
+        assert clone[clone.index("--storage") + 1] == "local-zfs"
         assert clone[clone.index("--pool") + 1] == "carrel-tenants"
         assert calls.index(("ensure_pool",)) < calls.index(clone)
         # qm clone dropped the reconcile's firewall file: it is back before the first start.
@@ -501,9 +503,9 @@ def test_migrate_reports_a_cleanup_failure_after_cutover_as_a_warning(monkeypatc
         module.migrate({"machine": vm, "target": "carrel02"})
 
 
-def test_migrate_sends_a_thin_linked_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
-    # A thin pool clone has no base- prefix (issue #1027): no NFS hop, and
-    # qm migrate copies the full disk with --with-local-disks.
+def test_migrate_sends_a_full_or_thin_clone_straight_to_qm_migrate(monkeypatch, tmp_path):
+    # A full clone (#1371) or a thin pool clone (#1027) has no base- prefix:
+    # no NFS hop, and qm migrate copies the disk with --with-local-disks.
     module = load("node-agent.py")
     vm = dict(MACHINE, vmid=10101, kind="vm")
     nodes = tmp_path / "nodes"

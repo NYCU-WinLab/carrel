@@ -190,7 +190,7 @@ updates the catalog's installed-environment metadata, and retains rollback copie
 minimal template is required before activating 0.9.0; it never falls back to a development image.
 Keep previous generations for rollback. Existing template IDs are never overwritten.
 Each node keeps its own `templates.json` and imports the same prepared image at VMIDs from its own
-block of 20 (PLAN 6.1), because a linked clone works only on the node that holds its template.
+block of 20 (PLAN 6.1), because a clone copies the template from the node's own guest storage.
 `build-templates.py` refuses a VMID that exists on another node. The guest storage id is `storage`
 in `/etc/carrel/node.json`, a ZFS pool or an LVM thin pool (`local-lvm`, what the
 Proxmox installer makes on a disk without ZFS). Set it before `configure-reader.py` and template import. `configure-reader.py` creates the read-only
@@ -208,7 +208,7 @@ lists every key and its default). The
 first node terminates TLS and publishes ports on that address. The control plane issues carrel's
 own certificate (live pair `_origin` under `certificate_dir`) through DNS-01. A DNS record points at
 the public address only after the gateway confirmed it holds the matching certificate.
-New VM disks are linked clones on the guest storage; guest writes remain isolated. Requested extra packages still
+New VM disks are full clones on the guest storage (#1371), so a machine migrates without the shared storage hop. Requested extra packages still
 refresh APT and install during initialization. Daily unattended security updates stay enabled.
 Without a prepared manifest, the original templates retain their first-boot package installation.
 
