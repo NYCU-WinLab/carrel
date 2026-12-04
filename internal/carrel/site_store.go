@@ -275,17 +275,29 @@ func (p *Platform) loadRestoreHold() {
 	}
 }
 
-// releaseRestoreHold lifts the hold and gives back the row it removed, for
-// a reconcile that fails to put back. A reconcile_run the archive caught
-// never gets here: the installer ends it (#1237).
+// releaseRestoreHold lifts the hold for a reconcile_run with restore_done:
+// the reconcile sees the sites again, but the row stays until
+// commitRestoreRelease, so a crash in the pass restarts held and a redeem
+// still waits (#1246). A reconcile_run the archive caught never gets here:
+// the installer ends it (#1237).
 func (p *Platform) releaseRestoreHold() (D, bool) {
 	hold := p.Store.SiteGet(restoreHoldKind, restoreHoldID)
 	if hold == nil && !p.privateSitesHeld.Load() {
 		return nil, false
 	}
-	p.Store.SiteRemove(restoreHoldKind, restoreHoldID)
 	p.privateSitesHeld.Store(false)
 	return hold, true
+}
+
+// commitRestoreRelease ends the hold once every node took the release.
+func (p *Platform) commitRestoreRelease() {
+	p.Store.SiteRemove(restoreHoldKind, restoreHoldID)
+}
+
+// restoreHeld says whether the hold is in force or a release of it is still
+// unconfirmed: the row is the authority for certificates.
+func (p *Platform) restoreHeld() bool {
+	return p.privateSitesHeld.Load() || p.Store.SiteGet(restoreHoldKind, restoreHoldID) != nil
 }
 
 // reapplyRestoreHold puts a lifted hold back as it was.

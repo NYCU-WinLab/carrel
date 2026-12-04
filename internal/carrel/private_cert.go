@@ -214,10 +214,15 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 		return nil, 0
 	}
 	id := integer(r["site_id"])
+	// The hold first, then the rows: a row read before a hold check could
+	// be the archive's, from before a revocation (#1246).
+	if p.restoreHeld() {
+		return pairingRefused, 403
+	}
 	// The rows, not the cache: approval reloads the cache only after it
 	// commits, and a fetch in between must not read the site as missing.
 	v, ok := privateSiteOf(p.Store.queryPairedSites(), id)
-	if !ok || v.State != siteActive || p.privateSitesHeld.Load() || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
+	if !ok || v.State != siteActive || len(v.Nodes) != 1 || v.Nodes[0].Name != str(r["node"]) {
 		return pairingRefused, 403
 	}
 	ca := p.privateSiteCA()
@@ -228,10 +233,12 @@ func (p *Platform) privateSiteCertificate(token, keySHA256 string, now time.Time
 	if err != nil {
 		return D{"ok": false, "error": D{"code": "backend_unavailable", "message": "The certificate could not be signed; retry later"}}, 503
 	}
-	// Read the site again after the hold check (#1246): a redeem that read
-	// the archived active row under the hold, then resumed after an admin
-	// revoked the site and lifted the hold, must not hand out a certificate.
-	if again, ok := privateSiteOf(p.Store.queryPairedSites(), id); !ok || again.State != siteActive || p.privateSitesHeld.Load() ||
+	// Again after signing, hold first (#1246): a revocation or a hold put
+	// back while this redeem signed must not hand out a certificate.
+	if p.restoreHeld() {
+		return pairingRefused, 403
+	}
+	if again, ok := privateSiteOf(p.Store.queryPairedSites(), id); !ok || again.State != siteActive ||
 		len(again.Nodes) != 1 || again.Nodes[0].Name != v.Nodes[0].Name {
 		return pairingRefused, 403
 	}

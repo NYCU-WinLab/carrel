@@ -2,6 +2,8 @@ package carrel
 
 import (
 	"log/slog"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -142,19 +144,32 @@ func (e *Execution) Admin(tool string, a, w D) D {
 				// peers; one that fails leaves them held, for a retry.
 				defer func() {
 					if problem := recover(); problem != nil {
-						e.holdAgain(hold)
+						if _, failed := e.holdAgain(hold); failed != nil {
+							slog.Warn("private_sites_withdraw_failed", "error", describe(failed))
+						}
 						panic(problem)
 					}
 				}()
 			}
 		}
 		r := e.Reconcile()
-		var withdraw any
-		if released && len(arr(r["unreachable_nodes"])) > 0 {
-			// A node that missed the release would keep the sites held while
-			// the others serve them (#1246): hold them all again.
-			withdraw = e.holdAgain(hold)
-			released = false
+		var missed []string
+		var withdrawn D
+		var withdrawFailure any
+		if released {
+			// A node that missed the release, or an exit node that could not
+			// apply the sites, would serve them half (#1246): hold them all
+			// again, and end the hold only after a clean pass.
+			for _, n := range arr(r["unreachable_nodes"]) {
+				missed = append(missed, str(n))
+			}
+			missed = append(missed, siteApplyFailures(r)...)
+			if len(missed) > 0 {
+				withdrawn, withdrawFailure = e.holdAgain(hold)
+				released = false
+			} else {
+				e.P.commitRestoreRelease()
+			}
 		}
 		e.RefreshStorage()
 		out := D{"dry_run": false, "result": r, "cloud_init_collected": e.CollectCloudInit(), "disk_volumes_collected": e.CollectDiskVolumes()}
@@ -162,11 +177,14 @@ func (e *Execution) Admin(tool string, a, w D) D {
 			out["private_sites_released"] = true
 		} else if e.P.privateSitesHeld.Load() {
 			out["private_sites_held"] = true
-			if boolean(a["restore_done"]) {
-				out["next_action"] = "Some nodes did not take the release; bring them back, then run reconcile_run with restore_done again"
-			}
-			if withdraw != nil {
-				out["private_sites_withdraw_error"] = describe(withdraw)
+			if len(missed) > 0 {
+				out["release_missed_nodes"] = missed
+				out["next_action"] = "Bring back or fix the nodes in release_missed_nodes, then run reconcile_run with restore_done again"
+				if withdrawFailure != nil {
+					out["private_sites_withdraw_error"] = describe(withdrawFailure)
+				} else if left := siteApplyFailures(withdrawn); len(left) > 0 {
+					out["private_sites_withdraw_error"] = "the exit node could not withdraw the sites: " + strings.Join(left, ", ")
+				}
 			}
 		}
 		if gone := e.SweepDeletedMachines(); len(gone) > 0 {
@@ -439,11 +457,26 @@ func (e *Execution) suspendTenant(t D) {
 }
 
 // holdAgain puts a lifted restore hold back after a reconcile_run with
-// restore_done that did not reach every node, and reconciles once more with
-// the hold set, so the nodes that took the release drop the sites' peers
-// again (#1246). It returns that reconcile's failure, if any: the hold stays
-// either way, and the next reconcile withdraws the peers.
-func (e *Execution) holdAgain(hold D) any {
+// restore_done that a node missed, and reconciles once more with the hold
+// set, so the nodes that took the release drop the sites' peers again
+// (#1246). It returns that pass and its failure: the hold stays either way,
+// and the next reconcile withdraws the peers.
+func (e *Execution) holdAgain(hold D) (D, any) {
 	e.P.reapplyRestoreHold(hold)
-	return attempt(func() { e.Reconcile() })
+	var r D
+	failure := attempt(func() { r = e.Reconcile() })
+	return r, failure
+}
+
+// siteApplyFailures names the nodes whose reconcile reply says the
+// private-site star could not be applied (node-agent.py "sites").
+func siteApplyFailures(r D) []string {
+	out := []string{}
+	for name, node := range obj(r["nodes"]) {
+		if obj(obj(node)["sites"])["error"] != nil {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

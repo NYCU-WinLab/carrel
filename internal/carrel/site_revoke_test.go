@@ -124,8 +124,9 @@ func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
 		t.Fatal("a held site is hidden from site_revoke")
 	}
 	hold, ok := e.P.releaseRestoreHold()
-	if _, again := e.P.releaseRestoreHold(); !ok || again || e.S.SiteGet(restoreHoldKind, restoreHoldID) != nil {
-		t.Fatal("the hold did not lift once")
+	// The row stays until the release is confirmed; a second release finds it.
+	if !ok || e.S.SiteGet(restoreHoldKind, restoreHoldID) == nil || !e.P.restoreHeld() {
+		t.Fatal("the hold did not lift, or its row went before a confirmed pass")
 	}
 	// A reconcile that fails puts the same hold back.
 	e.P.reapplyRestoreHold(hold)
@@ -133,6 +134,10 @@ func TestARestoreHoldsPrivateSitesUntilReleased(t *testing.T) {
 		t.Fatal("the hold did not come back as it was")
 	}
 	e.P.releaseRestoreHold()
+	e.P.commitRestoreRelease()
+	if _, again := e.P.releaseRestoreHold(); again || e.P.restoreHeld() {
+		t.Fatal("a confirmed release left the hold")
+	}
 	if len(e.P.privateSites(siteActive)) != 1 || len(e.sitePeers()) != 1 || st.State != siteActive {
 		t.Fatal("the released site has no peer")
 	}
