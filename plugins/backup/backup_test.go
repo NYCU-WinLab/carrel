@@ -530,3 +530,28 @@ func TestComparableSeesMediaAndMissingDisks(t *testing.T) {
 		}
 	}
 }
+
+// Finished runs older than runKeep are pruned; a run still going stays (#1249).
+func TestOldFinishedRunsArePruned(t *testing.T) {
+	dir := t.TempDir()
+	runs := store{dir: dir}
+	for _, r := range []*run{{Key: "old-done", Done: true}, {Key: "old-going"}, {Key: "new-done", Done: true}} {
+		if err := runs.save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-runKeep - time.Hour)
+	for _, key := range []string{"old-done", "old-going"} {
+		if err := os.Chtimes(runs.path(key), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := runs.prune(time.Now().Add(-runKeep)); err != nil || n != 1 {
+		t.Fatalf("pruned %d: %v", n, err)
+	}
+	for key, want := range map[string]bool{"old-done": false, "old-going": true, "new-done": true} {
+		if r, _ := runs.load(key); (r != nil) != want {
+			t.Fatalf("%s kept %v", key, r != nil)
+		}
+	}
+}
