@@ -246,6 +246,40 @@ def test_a_failed_reload_is_tried_again(guest, tmp_path, monkeypatch):
     assert not (etc / "carrel" / ".reload").exists()
 
 
+def test_a_revoke_ends_the_sessions_it_no_longer_allows(guest, tmp_path):
+    module, _, _, calls = guest
+    authority = ca(tmp_path)
+    rules = [{"role": "shop", "ip": "10.200.1.10"}]
+    module.apply_database({"database_ca": authority, "database": {"name": "shop", "rules": rules}})
+    ends = [c for c in calls if "pg_terminate_backend" in c[-1]]
+    assert len(ends) == 1
+    assert ends[0][-1].endswith("not in (('shop', 'shop', '10.200.1.10'))")
+    for part in ("not r.rolsuper", "s.client_dn is not null", "a.datname = 'shop'"):
+        assert part in ends[0][-1]
+    # No rule left: every carrel session ends.
+    calls.clear()
+    module.apply_database({"database_ca": authority, "database": {"name": "shop", "rules": []}})
+    ends = [c for c in calls if "pg_terminate_backend" in c[-1]]
+    assert len(ends) == 1 and " not in " not in ends[0][-1]
+
+
+def test_sessions_are_not_ended_before_postgres_reads_the_revoke(guest, tmp_path, monkeypatch):
+    module, etc, _, _ = guest
+    authority = ca(tmp_path)
+    calls = []
+
+    def run(args, **kw):
+        calls.append(args)
+        return SimpleNamespace(
+            returncode=1 if args[:2] == ["systemctl", "reload"] else 0, stdout="", stderr=""
+        )
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    module.apply_database({"database_ca": authority, "database": {"name": "shop", "rules": []}})
+    assert (etc / "carrel" / ".reload").exists()
+    assert not [c for c in calls if "pg_terminate_backend" in c[-1]]
+
+
 def test_a_new_ca_asks_for_new_certificates(guest, tmp_path):
     module, _, _, _ = guest
     authority = ca(tmp_path)
