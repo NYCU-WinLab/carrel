@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/NYCU-WinLab/carrel/compare/freeze-v0.4.0...freeze-v0.4.1) (2026-12-04)
+
+
+### Bug fixes
+
+* **freeze:** name a disabled storage when the thaw's backup list fails ([#1263](https://github.com/NYCU-WinLab/carrel/issues/1263)) ([#1319](https://github.com/NYCU-WinLab/carrel/issues/1319)) ([16bcd58](https://github.com/NYCU-WinLab/carrel/commit/16bcd58bc3993da97aaeb066f6d05330b70ed1e7))
+
 ## [0.4.0](https://github.com/NYCU-WinLab/carrel/compare/freeze-v0.3.0...freeze-v0.4.0) (2026-12-02)
 
 
