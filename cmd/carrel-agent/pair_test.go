@@ -291,27 +291,48 @@ func TestTrustedDirRefusesDotDot(t *testing.T) {
 }
 
 // An ancestor of another non-root user is refused; root's and the user's own
-// are kept. The check takes the running user, so the test needs no chown.
+// are kept. The owner is set in a fake FileInfo, so every case runs as any
+// user and needs no chown.
 func TestCheckDirAncestorOwners(t *testing.T) {
+	const me = 1000
+	for _, c := range []struct {
+		owner uint32
+		ok    bool
+	}{{me, true}, {0, true}, {me + 1, false}} {
+		info := fakeDir{st: syscall.Stat_t{Uid: c.owner}, mode: os.ModeDir | 0o755}
+		if err := checkDir("/x", info, false, me); (err == nil) != c.ok {
+			t.Fatalf("ancestor owned by %d: got %v, want ok=%v", c.owner, err, c.ok)
+		}
+	}
+}
+
+type fakeDir struct {
+	st   syscall.Stat_t
+	mode os.FileMode
+}
+
+func (f fakeDir) Name() string       { return "x" }
+func (f fakeDir) Size() int64        { return 0 }
+func (f fakeDir) Mode() os.FileMode  { return f.mode }
+func (f fakeDir) ModTime() time.Time { return time.Time{} }
+func (f fakeDir) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeDir) Sys() any           { return &f.st }
+
+// pair refuses a -config with link/.. before filepath.Dir cleans it away.
+func TestPairRefusesDotDotInConfig(t *testing.T) {
 	dir := ownDir(t)
-	info, err := os.Lstat(dir)
-	if err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "link"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st := info.Sys().(*syscall.Stat_t)
-	own := int(st.Uid)
-	if err := checkDir(dir, info, false, own); err != nil {
-		t.Fatalf("own ancestor refused: %v", err)
+	// Bounded: without the refusal pair would retry the dead URL forever.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := pair(ctx, pairing{Config: dir + "/link/../agent.json", URL: "https://127.0.0.1:1", Pin: strings.Repeat("ab", 32), Node: "pve", Token: "cpt_x"})
+	if err == nil || !strings.Contains(err.Error(), "must not contain ..") {
+		t.Fatalf("a -config with .. was not refused: %v", err)
 	}
-	if err := checkDir(dir, info, false, own+1); err == nil {
-		t.Fatal("an ancestor of another non-root user was trusted")
-	}
-	if own != 0 {
-		return
-	}
-	// Running as root: every owner but root is another user.
-	if err := checkDir(dir, info, false, 12345); err != nil {
-		t.Fatalf("a root-owned ancestor was refused: %v", err)
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatalf("pair wrote files: %v", entries)
 	}
 }
 
@@ -331,7 +352,8 @@ func TestPairFinishRefusesAMovedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := pairing{Config: filepath.Join(mustReal(t, link), "agent.json"), Token: "cpt_x"}
-	// Pairing started with link -> real; the link now points at other.
+	// Pairing saved real as the directory; real is now moved away and
+	// replaced by a link to other.
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}

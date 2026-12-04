@@ -911,8 +911,9 @@ The agent then renews its certificate by sending its redeem again.
 `-pair` only trusts a directory it can check by mode. The configuration directory must belong to the
 running user and no group or other user may write it, and each directory above it must belong to
 root or that user and be writable by no one else (or sticky). A `-config` path with `..` is
-refused; give the full path. The check reads mode bits only, so a POSIX ACL that grants write
-passes it: do not put an ACL write grant on `/etc/carrel` or its parents. A `/etc/carrel` of
+refused; give the full path. The check reads mode bits only. An effective ACL write grant shows in
+the group bits and is refused, but a default ACL is not checked: do not put an ACL write grant on
+`/etc/carrel` or its parents. A `/etc/carrel` of
 mode 0775 (some packages, or a umask of 002) now fails `-pair` with a clear error; run
 `chmod 0755 /etc/carrel` first.
 
