@@ -1277,6 +1277,54 @@ names, then roll back again, or start carrel to stay on the newer release. A
 rollback with `--database` puts back a copy from before the upgrade, which holds the core rows, and
 skips the move back.
 
+## Move tenants to a public-suffix base domain
+
+Let's Encrypt counts 50 new certificates per registered domain per 7 days. While tenants live under
+`winlab.tw`, every tenant wildcard shares that one count with the lab's other sites, so carrel stops
+at 30 (`certificate_budget`, PLAN 6.4). A base domain that is on the Public Suffix List (PSL) makes
+each `<slug>.<base>` its own registered domain with its own count. Do the steps in this order.
+
+1. **Register the domain.** Choose it with the maintainer; the choice is tracked on #1370. Use a
+   domain that carries nothing else, because tenants get every name under it.
+2. **Submit the PSL pull request** to `publicsuffix/list` for the base domain, then wait until the
+   list has shipped. Let's Encrypt reads the list on its own schedule, so a merged pull request is
+   not yet in effect. Do not set the flag in step 4 before the list is live: carrel would count
+   per tenant while Let's Encrypt still counts per base domain.
+3. **Create the Cloudflare zone** for the base domain and a token that covers only that zone
+   (DNS edit, no other zone). This is a different token from the `winlab.tw` one, so the old token
+   can be retired after the move.
+4. **Set the config** in `config.json` (keys in `internal/carrel/config.go`):
+
+   ```json
+   {
+     "domain": "<base domain>",
+     "domain_is_public_suffix": true,
+     "cloudflare_zone": "<zone id of the base domain>",
+     "cloudflare_token": "<the narrow token>"
+   }
+   ```
+
+   `domain` is the zone tenants get `*.<slug>.<domain>` in. `origin` must be a host under `domain`
+   (config validation refuses any other), so set `origin` to `https://carrel.<base domain>` and
+   move the carrel name, its certificate and the OIDC redirect URIs with it. Restart carrel after
+   the edit.
+5. **Existing tenants.** A tenant that already has a certificate keeps serving
+   `*.<slug>.winlab.tw` from the pair it holds. Carrel does not issue a second pair at once: the
+   pair is renewed when a third of its lifetime is left, and that renewal is issued for
+   `*.<slug>.<base domain>`. Until then the old names work and the new ones are not served; after
+   it the old names stop (Caddy routes only the names of the held pair). Tell members the date
+   range before the first renewals fall due, and have them point their own DNS records and
+   clients at the new names. A tenant with no certificate yet is issued under the new domain on its
+   first `domain_add`. Renewals of existing tenants skip the budget check, and each one is a first
+   certificate for a new registered domain, so they cannot exhaust the 50 per tenant limit.
+6. **Check `ready_at` stays empty.** Run `domain_add` for a tenant and for a second tenant right
+   after it. Both return `ready` and neither returns `queued` with a `ready_at`. If one is
+   `queued`, the flag is off or the config was not reloaded: check `domain_is_public_suffix` and
+   `domain`. With the flag set, 30 certificates for one tenant do not queue another tenant.
+
+The old zone's records for tenants stay in Cloudflare until the old pair is gone; remove them by
+hand after the last old name has stopped.
+
 ## Import sources
 
 `machine_import` needs two Proxmox API tokens, both with privilege separation. Staging (#902)
