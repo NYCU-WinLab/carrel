@@ -322,3 +322,27 @@ func TestUnreachableProjectsNeedAPrefix(t *testing.T) {
 		t.Fatalf("with a prefix: %d", n)
 	}
 }
+
+// A client that may not view every group makes the pass change nothing:
+// the user's list may be partial (#1229).
+func TestCheckAlumniStopsWithoutFullView(t *testing.T) {
+	p, _ := fixture(t)
+	e := p.execution(context.Background())
+	k := alumniLookup{
+		member: func(string) (KeycloakMember, error) {
+			return KeycloakMember{State: MemberEnabled, Groups: []string{"/lab-member/alumni"}}, nil
+		},
+		project:  func(string) (bool, []KeycloakMember, error) { return false, nil, nil },
+		fullView: func() error { return errors.New("no view-users") },
+	}
+	e.CheckAlumni(time.Now(), k)
+	if s, _ := graceOf(p, "alice"); s != nil {
+		t.Fatal("a grace started without a full view", s)
+	}
+	p.lastAlumni = time.Time{}
+	k.fullView = func() error { return nil }
+	e.CheckAlumni(time.Now(), k)
+	if s, _ := graceOf(p, "alice"); s == nil {
+		t.Fatal("no grace with a full view")
+	}
+}

@@ -69,6 +69,9 @@ func (e *Execution) projectState(found bool, members []KeycloakMember) (reason s
 type alumniLookup struct {
 	member  func(sub string) (KeycloakMember, error)
 	project func(path string) (found bool, members []KeycloakMember, err error)
+	// fullView fails unless the client sees every group of a user (#1229).
+	// Nil skips the check.
+	fullView func() error
 }
 
 // CheckAlumni asks Keycloak about each active tenant, at most once per
@@ -84,6 +87,13 @@ func (e *Execution) CheckAlumni(now time.Time, k alumniLookup) {
 		return
 	}
 	e.P.lastAlumni = now
+	if k.fullView != nil {
+		if err := k.fullView(); err != nil {
+			// Nothing changes this pass: a partial group list is no answer.
+			slog.Warn("alumni_check_unknown", "type", "maintenance", "error", err.Error())
+			return
+		}
+	}
 	// As tenant_list shows it: a setting of 0 or less is the default.
 	days := e.P.Config.AlumniGraceDays
 	if days <= 0 {
@@ -154,5 +164,5 @@ func (e *Execution) checkAlumniNow() {
 		slog.Warn("alumni_check_unknown", "type", "maintenance", "error", err.Error())
 		return
 	}
-	e.CheckAlumni(time.Now(), alumniLookup{member: admin.member, project: admin.project})
+	e.CheckAlumni(time.Now(), alumniLookup{member: admin.member, project: admin.project, fullView: admin.fullView})
 }

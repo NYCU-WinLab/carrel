@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -320,5 +321,28 @@ func TestKeycloakMemberProxy404IsUnknown(t *testing.T) {
 	m, err := (&Execution{P: p, Ctx: context.Background()}).keycloakMember("sub-1")
 	if err == nil || m.State != MemberUnknown {
 		t.Fatalf("got %+v, %v", m, err)
+	}
+}
+
+// The alumni pass needs a client that views every user and group: the
+// realm-management roles come from the token (#1229).
+func TestKeycloakFullView(t *testing.T) {
+	token := func(claims string) string {
+		return "h." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".s"
+	}
+	for _, c := range []struct {
+		token string
+		ok    bool
+	}{
+		{token(`{"resource_access":{"realm-management":{"roles":["view-users","query-groups"]}}}`), true},
+		{token(`{"resource_access":{"realm-management":{"roles":["realm-admin"]}}}`), true},
+		{token(`{"resource_access":{"realm-management":{"roles":["query-users"]}}}`), false},
+		{token(`{"resource_access":{"account":{"roles":["view-users"]}}}`), false},
+		{token(`{}`), false},
+		{"tok", false},
+	} {
+		if err := (keycloakAdmin{roles: tokenRoles(c.token)}).fullView(); (err == nil) != c.ok {
+			t.Errorf("%s: %v", c.token, err)
+		}
 	}
 }
