@@ -1700,8 +1700,10 @@ table bridge carrel_nd {{
 
 
 def v6_iface(v6):
-    """The tunnel as ifupdown2 sees it, so an ifreload keeps its VRF, address and route.
-    The key and peer stay with wg syncconf: a reload never deletes the link."""
+    """The tunnel as ifupdown2 sees it, so an ifreload keeps its VRF, address and
+    the site block's unreachable route. The key and peer stay with wg syncconf: a
+    reload never deletes the link. The default route is v6_watchdog's alone: a
+    reload must not bring back one it withdrew for a stale handshake (#350)."""
     gateway = ipaddress.IPv6Network(v6["prefix"]).network_address + 1
     return f"""# Written by the Carrel node agent: the site IPv6 tunnel (issue #142).
 auto {V6_DEV}
@@ -1710,7 +1712,6 @@ iface {V6_DEV}
     vrf vrf_tenants
     mtu {v6["mtu"]}
     address {gateway}/128
-    post-up ip -6 route replace vrf vrf_tenants default dev {V6_DEV}
     post-up ip -6 route replace vrf vrf_tenants unreachable {v6["prefix"]} proto {V6_PROTO}
 """
 
