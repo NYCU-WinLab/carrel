@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.39.1](https://github.com/NYCU-WinLab/carrel/compare/v0.39.0...v0.39.1) (2026-12-05)
+
+
+### Bug fixes
+
+* clean up leftovers of a failed or interrupted data-disk branch ([#1471](https://github.com/NYCU-WinLab/carrel/issues/1471)) ([df4c43e](https://github.com/NYCU-WinLab/carrel/commit/df4c43e6b0dae58329a2c55867a462f6ef2f1653))
+* **deploy:** remove the unpacked release when the deploy ends ([#1472](https://github.com/NYCU-WinLab/carrel/issues/1472)) ([c78c850](https://github.com/NYCU-WinLab/carrel/commit/c78c850cedf8658003c1047698a824fa0eaf6112))
+* show data_disk_gb in machine summaries ([#1475](https://github.com/NYCU-WinLab/carrel/issues/1475)) ([8269058](https://github.com/NYCU-WinLab/carrel/commit/82690586ce0b55e9b4201e496a9b93ce9c9327e1))
+
 ## [0.39.0](https://github.com/NYCU-WinLab/carrel/compare/v0.38.0...v0.39.0) (2026-12-05)
 
 
