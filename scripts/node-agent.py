@@ -3712,6 +3712,18 @@ def data_branch(m):
     return bool(m.get("branch_of") and m["branch_of"].get("data_disk"))
 
 
+def snapshot_storage():
+    """Refuse a data-disk branch where the parent's disk cannot be read at one point in time.
+
+    Only a ZFS snapshot gives that. Reading a live volume for minutes while Postgres writes
+    mixes old and new blocks, which no WAL replay repairs, and the branch would still boot.
+    """
+    definition = storage_definition(storage_id())
+    if definition["type"] != "zfspool":
+        raise ValueError("a branch of a database with a data disk needs ZFS guest storage on the node")
+    return definition
+
+
 def clone_template(m, vmid, marker, template):
     cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
     if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
@@ -3760,7 +3772,9 @@ def branch_copy(m):
     # create reads this as the record of its own half-made guest.
     saved = {"marker": marker, "complete": False, "template": vm_template(m["image"])}
     if data_branch(m):
-        # Refused before anything is made: there must be a data disk to copy.
+        # Refused before anything is made: there must be a data disk to copy,
+        # on storage that can snapshot it.
+        snapshot_storage()
         branch_data_volume(source)
         # A new machine of its own, pinned like any other (#1375).
         saved["pin"] = True
@@ -3798,12 +3812,17 @@ def branch_data_copy(m):
     """Copy only the parent database's data disk into a new volume on the
     branch's VMID, without its boot disk (#1376).
 
-    On ZFS a temporary snapshot gives one consistent point (Postgres recovers
-    it from its WAL like after a power cut) and the parent is never locked;
-    elsewhere the live volume is read the same way. The copy is always a full
-    copy, never a clone with an origin, because Proxmox refuses to migrate
-    that. The manifest records `data_copied`: a copy cut off midway is
-    refused, and the branch is deleted and made again.
+    A temporary ZFS snapshot gives one consistent point (Postgres recovers
+    it from its WAL like after a power cut) and the parent is never locked.
+    Other storage is refused: a live volume read for minutes is not one point
+    in time. The copy is always a full copy, never a clone with an origin,
+    because Proxmox refuses to migrate that.
+
+    The manifest records `data_volume` before anything is allocated and
+    `data_copied` once the copy is attached. A copy that fails frees its
+    volume and forgets it, so it can be tried again. A copy cut off with the
+    process (no cleanup ran) is refused: the branch is deleted, which frees
+    the volume, and made again.
 
     Precondition: the branch VM exists and has no data disk of its own:
     `branch_copy` makes it from the template for a parent with a data disk
@@ -3840,31 +3859,43 @@ def branch_data_copy(m):
         raise ValueError("the data copy did not finish; delete the branch and make it again")
     source = branch_source(m)
     parent_volume, gib = branch_data_volume(source)
+    definition = snapshot_storage()
     storage = storage_id()
     name = f"vm-{vmid}-disk-1"
     volume = f"{storage}:{name}"
+    before = saved
     # Recorded before anything is allocated: a cut-off copy is then known.
     saved = {**saved, "data_volume": volume}
     write(manifest, json.dumps(saved), 0o600)
-    definition = storage_definition(storage)
     snapshot = clone = None
+    allocated = False
     try:
-        read = run("pvesm", "path", parent_volume).strip()
-        if definition["type"] == "zfspool":
-            dataset = f"{definition['pool']}/{parent_volume.split(':', 1)[1]}"
-            snapshot = f"{dataset}@carrel-branch-{vmid}"
-            run("zfs", "snapshot", snapshot)
-            # A snapshot has no block device of its own; a short-lived clone
-            # of it does. It is destroyed below, so the copy keeps no origin.
-            clone = f"{definition['pool']}/carrel-branch-{vmid}-src"
-            run("zfs", "clone", snapshot, clone)
-            # udev makes the /dev/zvol link after zfs clone returns.
-            run("udevadm", "settle", timeout=30)
-            read = f"/dev/zvol/{clone}"
+        dataset = f"{definition['pool']}/{parent_volume.split(':', 1)[1]}"
+        snapshot = f"{dataset}@carrel-branch-{vmid}"
+        run("zfs", "snapshot", snapshot)
+        # A snapshot has no block device of its own; a short-lived clone
+        # of it does. It is destroyed below, so the copy keeps no origin.
+        clone = f"{definition['pool']}/carrel-branch-{vmid}-src"
+        run("zfs", "clone", snapshot, clone)
+        # udev makes the /dev/zvol link after zfs clone returns.
+        run("udevadm", "settle", timeout=30)
         run("pvesm", "alloc", storage, vmid, name, f"{gib}G")
+        allocated = True
         # -f raw: the tenant writes these bytes; a probed qcow2 header with a
         # backing file would make this root process read host files.
-        run("qemu-img", "convert", "-f", "raw", "-O", "raw", "-n", read, run("pvesm", "path", volume).strip(), timeout=7200)
+        run("qemu-img", "convert", "-f", "raw", "-O", "raw", "-n", f"/dev/zvol/{clone}",
+            run("pvesm", "path", volume).strip(), timeout=7200)
+    except BaseException:
+        # The half copy holds the tenant's data and belongs to no config, so
+        # nothing else would ever free it. Freed, the copy can start again;
+        # if the free fails, the record stays and delete frees the volume.
+        if allocated:
+            with contextlib.suppress(Exception):
+                run("pvesm", "free", volume)
+                write(manifest, json.dumps(before), 0o600)
+        else:
+            write(manifest, json.dumps(before), 0o600)
+        raise
     finally:
         # Clone first: a snapshot with a clone cannot be destroyed.
         if clone:
@@ -4192,6 +4223,26 @@ def power_action(m, cfg, op):
     }
 
 
+def free_data_copy(vmid):
+    """Free a branch's data copy that was allocated but never attached (#1378).
+
+    `qm destroy` removes only the disks its config names. A copy cut off before
+    the attach is in the manifest alone; left behind, it keeps the tenant's
+    data outside every record and blocks the next branch on this VMID.
+    """
+    manifest = STATE / f"create-{vmid}.json"
+    try:
+        volume = json.loads(manifest.read_text()).get("data_volume")
+    except (OSError, ValueError):
+        return
+    storage = storage_id()
+    # Only this VMID's own volume on the guest storage, and only if it is still there.
+    if not isinstance(volume, str) or not re.fullmatch(re.escape(storage) + rf":vm-{int(vmid)}-disk-\d+", volume):
+        return
+    if volume in run("pvesm", "list", storage, "--vmid", vmid).split():
+        run("pvesm", "free", volume)
+
+
 def action(req):
     if req["action"] != "delete":
         return action_locked(req)
@@ -4226,6 +4277,7 @@ def action_locked(req):
         if "running" in run(cmd, "status", vmid):
             run(cmd, "stop", vmid)
         run(cmd, "destroy", vmid, "--purge", "1")
+        free_data_copy(vmid)
         Path(f"/etc/pve/firewall/{vmid}.fw").unlink(missing_ok=True)
         Path(f"/var/lib/vz/snippets/carrel-{vmid}-user.json").unlink(missing_ok=True)
         Path(f"/var/lib/vz/snippets/carrel-{vmid}-network.json").unlink(missing_ok=True)

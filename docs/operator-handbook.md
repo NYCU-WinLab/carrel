@@ -1818,17 +1818,23 @@ first boot formats the data disk, moves the cluster onto it and writes `/home/us
 A branch (`database.branch_of`) of such a machine never copies the parent's boot disk:
 
 1. `branch_copy` on the node clones the template into the branch's VMID, as for any new VM.
-2. `branch_data_copy` snapshots the parent's data disk, makes a full copy and attaches it as the
-   branch's `scsi1`. The parent keeps running. The copy is full, not a snapshot clone, because Proxmox
-   cannot migrate a linked disk on local storage (#1371). So the 100 GiB limit stays and now counts
-   the data disk.
+2. `branch_data_copy` takes a ZFS snapshot of the parent's data disk, makes a full copy of it and
+   attaches the copy as the branch's `scsi1`. The parent keeps running. The copy is full, not a
+   snapshot clone, because Proxmox cannot migrate a linked disk on local storage (#1371). So the
+   100 GiB limit stays and now counts the data disk.
 3. `create` configures the VM. It refuses to start a branch whose `scsi1` is not the recorded copy,
    and it never adds an empty data disk to a branch.
 4. First boot mounts the copy by its label, gives the role a new password and writes the branch's
    own `database.env`. It never makes a filesystem and never copies a cluster onto the disk.
 
 Both node steps run before the machine's create job, with carrel's writer released. A copy that fails
-leaves the record in `error`; the member deletes the branch and makes it again.
+leaves the record in `error`; the member deletes the branch and makes it again. The failed copy frees
+its own volume. A copy cut off with the node agent (a crash or a reboot) cannot, so `machine_delete`
+frees a data copy that the branch's config does not name.
+
+A data-disk branch needs ZFS guest storage on the node: only a snapshot gives the copy one point in
+time. On an LVM thin pool the branch is refused before anything is made ("needs ZFS guest storage").
+A database on such a node can still be created; it cannot be branched.
 
 When the first boot of a branch fails, `cloud-init status --long` in the guest names the reason:
 
