@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.35.0](https://github.com/NYCU-WinLab/carrel/compare/v0.34.0...v0.35.0) (2026-12-05)
+
+
+### Features
+
+* **node-agent:** pin the instance id of new vms ([#1438](https://github.com/NYCU-WinLab/carrel/issues/1438)) ([7667ffb](https://github.com/NYCU-WinLab/carrel/commit/7667ffbfcfebd325f0db21d5cf2b760c31c1879a)), closes [#1375](https://github.com/NYCU-WinLab/carrel/issues/1375)
+
+
+### Bug fixes
+
+* **certificates:** back off tenant and grant certificate renewal after a failure ([#1436](https://github.com/NYCU-WinLab/carrel/issues/1436)) ([133f4a7](https://github.com/NYCU-WinLab/carrel/commit/133f4a742c4ccbda9a48dc111929feb60d76b2d0)), closes [#1435](https://github.com/NYCU-WinLab/carrel/issues/1435)
+* **network:** return frag-needed to lab guests on other nodes ([#1433](https://github.com/NYCU-WinLab/carrel/issues/1433)) ([e36c924](https://github.com/NYCU-WinLab/carrel/commit/e36c924534e3c2420d47df4a53b48a2c7addddc5))
+
 ## [0.34.0](https://github.com/NYCU-WinLab/carrel/compare/v0.33.0...v0.34.0) (2026-12-04)
 
 

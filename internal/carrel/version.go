@@ -2,7 +2,7 @@ package carrel
 
 import "runtime/debug"
 
-const Version = "0.34.0" // x-release-please-version
+const Version = "0.35.0" // x-release-please-version
 
 // Release is "true" only in binaries the release workflow builds (-ldflags -X);
 // every other build reports itself as a development build.
