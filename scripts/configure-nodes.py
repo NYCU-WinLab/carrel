@@ -51,7 +51,6 @@ PROGRAMS = ["node-agent.py", "guest-report.py", "guest-access.py"]
 SERVICE_KEY = "/etc/carrel/service_key"
 GATEWAY = {"name": "carrel-gateway", "target": "carrel-gateway", "host": "10.200.0.2", "identity": SERVICE_KEY}
 GATEWAY_SYNC = "/usr/local/lib/carrel/gateway-sync.py"
-JUMP = {"name": "carrel-jump", "target": "carrel-jump", "host": "10.200.0.4", "identity": SERVICE_KEY}
 # The backup target is outside the cluster; its address stays in the hand-written
 # part of ssh_config, and only its key is managed here.
 BACKUP = {"target": "carrel-backup", "identity": SERVICE_KEY}
@@ -104,23 +103,28 @@ def drop_host(text, alias):
     return lines
 
 
-JUMP_SYNC = "/usr/local/lib/carrel/jump-sync.py"
-JUMP_CERT = "/usr/local/lib/carrel/jump-cert.py"
 JUMP_ACCESS = "/usr/local/lib/carrel/jump-access.py"
+# What the pushed path left in CT 102 before the login-time check replaced it (#1369): its two
+# helpers, the keys file and the certificate map the control plane sent, and their generation
+# records. jump() removes them, so no key or grant revoked after the push stopped stays in a
+# file that sshd or a helper reads.
+JUMP_SYNC = "/usr/local/lib/carrel/jump-sync.py"
+JUMP_RETIRED = (JUMP_SYNC, "/usr/local/lib/carrel/jump-cert.py", "/etc/carrel-jump/jump", "/etc/carrel-jump/certs.json",
+                "/var/lib/carrel-jump/keys.gen", "/var/lib/carrel-jump/certs.gen", "/var/lib/carrel-jump/lock")
 # Where the jump host's sshd asks the control plane (CT 100) at each login (#1369), and the
 # shared token for it: one file in CT 100 that config.json names, one copy in CT 102.
 JUMP_ACCESS_URL = "http://10.200.0.3:8080/internal/jump-access"
 JUMP_ACCESS_TOKEN = "/etc/carrel/jump-access-token"
 JUMP_ACCESS_DIR = "/etc/carrel-jump"
 # Login-time check on the jump host, for the users `jump` and `ca`: jump-access.py asks the
-# control plane which authorized_keys lines fit the offered key or certificate. The pushed
-# files (/etc/carrel-jump/jump, certs.json via jump-cert.py) stay and sshd still reads the
-# keys file, so a control plane that is down or rolled back loses nothing and the old path
-# is one config revert away. The script and its folder belong to root, as sshd requires of
-# an AuthorizedKeysCommand. The Match block keeps the command off other users (root), and
-# a Match ends with its drop-in file, so nothing read after it is scoped to them.
+# control plane which authorized_keys lines fit the offered key or certificate. It is the only
+# source: `AuthorizedKeysFile none` keeps sshd from reading a keys file for these users, and
+# the jump host holds no pushed copy. The script and its folder belong to root, as sshd
+# requires of an AuthorizedKeysCommand. The Match block keeps both settings off other users
+# (root), and a Match ends with its drop-in file, so nothing read after it is scoped to them.
 JUMP_CERT_SSHD = f"""# Managed by carrel configure-nodes.py: login-time access check.
 Match User jump,ca
+    AuthorizedKeysFile none
     AuthorizedKeysCommand {JUMP_ACCESS} %u %t %k
     AuthorizedKeysCommandUser nobody
 """
@@ -899,13 +903,12 @@ def jump_access_token():
               "chown carrel:carrel $f; chmod 600 $f; cat $f").strip()
 
 
-def jump(token, *keys):
-    """Install jump-sync.py in CT 102 as the forced command for CT 100's keys (issue #98), as gateway() does."""
+def jump(token):
+    """Install jump-access.py in CT 102 as sshd's login-time check (#1369) and remove what the
+    pushed path left there."""
     run("pct", "exec", "102", "--", "install", "-d", "-m", "755", "/usr/local/lib/carrel")
-    run("pct", "push", "102", JUMP_SYNC, JUMP_SYNC, "--perms", "755")
-    run("pct", "push", "102", JUMP_CERT, JUMP_CERT, "--perms", "755")
     run("pct", "push", "102", JUMP_ACCESS, JUMP_ACCESS, "--perms", "755")
-    run("pct", "exec", "102", "--", "chown", "root:root", JUMP_SYNC, JUMP_CERT, JUMP_ACCESS)
+    run("pct", "exec", "102", "--", "chown", "root:root", JUMP_ACCESS)
     # The helper runs as nobody: the folder and the url stay root's, the token and the
     # outage cache belong to nobody alone (jump-access.py accepts files owned by root or by
     # the user it runs as, never writable by others).
@@ -921,14 +924,16 @@ def jump(token, *keys):
     run("pct", "exec", "102", "--", "sh", "-c",
         "id ca >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent ca")
     run("pct", "exec", "102", "--", "sh", "-c", jump_cert_apply(JUMP_CERT_SSHD_PATH), input=JUMP_CERT_SSHD)
+    # After sshd asks at login only: the pushed files go, then the control plane's
+    # forced-command lines, which nothing calls any more.
+    run("pct", "exec", "102", "--", "rm", "-f", *JUMP_RETIRED)
     current = run("pct", "exec", "102", "--", "sh", "-c", "cat /root/.ssh/authorized_keys 2>/dev/null || true")
     kept = [x for x in current.splitlines() if JUMP_SYNC not in x]
-    lines = [f'from="10.200.0.3",restrict,command="{JUMP_SYNC}" {key}' for key in keys]
-    run("pct", "exec", "102", "--", "sh", "-c",
-        "umask 077 && mkdir -p /root/.ssh && cat > /root/.ssh/authorized_keys.carrel-next"
-        " && mv /root/.ssh/authorized_keys.carrel-next /root/.ssh/authorized_keys",
-        input="\n".join([*kept, *lines]) + "\n")
-    return " ".join(run("pct", "exec", "102", "--", "cat", "/etc/ssh/ssh_host_ed25519_key.pub").split()[:2])
+    if len(kept) != len(current.splitlines()):
+        run("pct", "exec", "102", "--", "sh", "-c",
+            "umask 077 && mkdir -p /root/.ssh && cat > /root/.ssh/authorized_keys.carrel-next"
+            " && mv /root/.ssh/authorized_keys.carrel-next /root/.ssh/authorized_keys",
+            input="".join(x + "\n" for x in kept))
 
 
 # Every node takes SSH keys only (issue #56): no passwords, root by key.
@@ -1152,7 +1157,7 @@ def retire_node_key(restored=False):
     if not has_node_key():
         return {"node_key": "absent"}
     key = " ".join(ct("cat", NODE_KEY + ".pub").split()[:2])
-    infra = [GATEWAY, *([JUMP] if site.get("ssh_jump") else [])]
+    infra = [GATEWAY]
 
     def answers(config):
         for host in infra:
@@ -1178,9 +1183,9 @@ def retire_node_key(restored=False):
         ct("rm", "-f", probe)
     if failed:
         raise SystemExit(f"{failed} did not answer with the service key alone; the node key is kept")
-    # 2. The gateway and the jump host drop their node-key lines, and still
-    # answer; if one does not, both get their lines back.
-    containers = [("101", GATEWAY_SYNC), *([("102", JUMP_SYNC)] if site.get("ssh_jump") else [])]
+    # 2. The gateway drops its node-key line, and still answers; if it does
+    # not, it gets the line back.
+    containers = [("101", GATEWAY_SYNC)]
     before = {c: run("pct", "exec", c, "--", "sh", "-c", "cat /root/.ssh/authorized_keys 2>/dev/null || true")
               for c, _ in containers}
     for c, script in containers:
@@ -1226,8 +1231,8 @@ def main():
         raise SystemExit("pairing_listener needs agent_nodes, for the agent CA, and public, for its address")
     if agents and not Path("/usr/local/lib/carrel/carrel-agent").exists():
         raise SystemExit("install the node programs here first (carrel-agent missing)")
-    infra = [GATEWAY, JUMP] if site.get("ssh_jump") else [GATEWAY]
-    for program in [*PROGRAMS, "gateway-sync.py", *(["jump-sync.py", "jump-cert.py", "jump-access.py"] if site.get("ssh_jump") else [])]:
+    infra = [GATEWAY]
+    for program in [*PROGRAMS, "gateway-sync.py", *(["jump-access.py"] if site.get("ssh_jump") else [])]:
         if not Path("/usr/local/lib/carrel", program).exists():
             raise SystemExit(f"install the node programs here first ({program} missing)")
     # A wrong backup_target stops the run before anything changes.
@@ -1269,7 +1274,8 @@ def main():
     keys = [service, *([key] if key else [])]
     gateway_key = gateway(*keys)
     jump_token = jump_access_token() if site.get("ssh_jump") else None
-    jump_key = jump(jump_token, *keys) if jump_token else None
+    if jump_token:
+        jump(jump_token)
     # 4. CT 100: targets, pinned host keys, the node list.
     entries = []
     for n in nodes:
@@ -1279,8 +1285,6 @@ def main():
             host_key = run("ssh", *peer(n), "root@" + n["address"], "cat /etc/ssh/ssh_host_ed25519_key.pub")
         entries.append((n["host"], " ".join(host_key.split()[:2])))
     entries.append((GATEWAY["host"], gateway_key))
-    if jump_key:
-        entries.append((JUMP["host"], jump_key))
     if backup_key:
         entries.append(backup_key)
     current = ct("sh", "-c", "cat /etc/carrel/known_hosts 2>/dev/null || true")
@@ -1317,10 +1321,6 @@ def main():
     status = json.loads(ct("ssh", "-F", "/etc/carrel/ssh_config", GATEWAY["target"], input='{"op":"status"}'))
     if not status.get("ok"):
         raise SystemExit("the gateway did not answer through carrel-gateway")
-    if jump_key:
-        status = json.loads(ct("ssh", "-F", "/etc/carrel/ssh_config", JUMP["target"], input='{"op":"status"}'))
-        if not status.get("ok"):
-            raise SystemExit("the jump host did not answer through carrel-jump")
     # 6. ksmtuned off on every node; a second run changes nothing.
     for n in nodes:
         ksm_off(n, n is me)
@@ -1332,8 +1332,7 @@ def main():
         for n in nodes:
             # A new login by key still works after the reload, here too.
             run("ssh", *peer(n), "root@" + n["address"], "true")
-    print(json.dumps({"nodes": report, "gateway": GATEWAY["target"], "agent_nodes": sorted(agents),
-                      **({"jump": JUMP["target"]} if jump_key else {})}))
+    print(json.dumps({"nodes": report, "gateway": GATEWAY["target"], "agent_nodes": sorted(agents)}))
 
 
 if __name__ == "__main__":

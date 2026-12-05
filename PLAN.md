@@ -1903,7 +1903,8 @@ milestone item against this table, the order of work and the decisions still ope
 `ssh <target>` with a JSON request on stdin, and a forced command runs `node-agent.py` as root
 with a closed set of ops (about 40: reads such as `inventory` and `status`, writes such as
 `create`, `action` and `reconcile`). A call goes to the machine's node, or to the first exit node;
-the gateway and the jump host have their own sync scripts. Go has no other path to a host.
+the gateway has its own sync script. Go has no other path to a host. The jump host is not
+called at all: its sshd asks the control plane at each login (#1369).
 Constraints the agent has to keep, found in the code (2026-11-25):
 
 | Constraint | Where | What the agent has to do |
@@ -1913,7 +1914,7 @@ Constraints the agent has to keep, found in the code (2026-11-25):
 | Reconcile is per node: every node writes its own nft files and units; only the first exit node runs fetch, DHCP and the guest firewall files | `network.go`, `node-agent.py` | run on every node, not one per site |
 | The node keeps `desired.json` but nothing replays it at boot; private DHCP namespaces live in `/run` and come back only with the next reconcile | `node-agent.py` | store the desired state with a revision, replay it at boot, report the revision applied |
 | The control plane dials into the site network: readiness probes to machine addresses, guest reports to 10.200.0.3, the gateway's `/gateway/ask` | `lifecycle.go`, `server.go`, `gateway.go` | stays for a lab site, where the control plane sits in the site network; a private site needs the agent to proxy these |
-| The jump host drops its lab certificate map after 30 minutes without the control plane | `jump-cert.py` | accepted: a site without the control plane loses new lab certificates, not machines |
+| The jump host asks the control plane at each login and keeps each answer for 30 minutes; it holds no pushed keys or certificate map | `jump-access.py` | accepted: a site without the control plane loses new jump logins after 30 minutes, not machines |
 
 **Design.**
 
@@ -1952,7 +1953,7 @@ Constraints the agent has to keep, found in the code (2026-11-25):
    new key from the next deploy.
    The release archive ships `carrel-agent` with the other node programs (#565).
 
-Console streams, the gateway sync, the jump host sync and the off-site backup also use the
+Console streams, the gateway sync and the off-site backup also use the
 control plane's SSH key today. They move off it in their own issue (#606) before the key goes
 (#604).
 

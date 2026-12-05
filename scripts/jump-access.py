@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
 """The SSH jump host's AuthorizedKeysCommand: ask the control plane at each login (issue #1369).
 
-sshd runs it as `jump-access.py <user> %t %k` (user, key type, base64 key), the
-arguments jump-cert.py takes. It posts them to POST /internal/jump-access with
-the bearer token from a root-owned file and prints the authorized_keys line the
-control plane answers. Every printed line must match what jump-sync.py accepts
-for the jump user (LINE, which holds TARGET), or, for the `ca` user, the
-certificate line of jump-cert.py with port 22 targets of tenant machines only.
+sshd runs it as `jump-access.py <user> %t %k` (user, key type, base64 key). It
+posts them to POST /internal/jump-access with the bearer token from a
+root-owned file and prints the authorized_keys line the control plane answers.
+Every printed line must forward only to tenant machines. For the `jump` user
+that is LINE: port 22 (issue #98), or a port a machine without SSH declares
+(issue #94), which its firewall admits. For the `ca` user it is CERT_LINE: the
+lab CA, the certificate's principals and port 22 targets of tenant machines.
 
 While the control plane cannot be reached (an error, a timeout of 5 s, a bad
 status or a malformed answer) the last good answer for that key is used for up
-to MAX_AGE (30 minutes, the limit jump-cert.py has) and then nothing is
-printed, so the login is refused. For `ca` alone, an outage with no cached
-answer prints the line jump-cert.py makes from the still pushed certs.json
-(its own 30 minute age limit applies), so certificate logins keep working
-before CT 102 can reach the control plane and after a rollback to a control
-plane without /internal/jump-access. A good answer replaces the cache entry and an
-empty one removes it, so a revoked key is gone at the next call and a key the
-control plane does not know leaves no file behind. Each store first removes
-entries older than MAX_AGE (never read again) and writes no new entry once
-MAX_ENTRIES are kept, so offered certificates the control plane answers (it
-does not check their signer; sshd does, later) cannot fill the disk; an outage
-then only loses the fallback for new keys. Anything else prints nothing.
+to MAX_AGE (30 minutes) and then nothing is printed, so the login is refused.
+A key with no cached answer is refused during an outage: the jump host keeps
+no pushed copy of the keys or the certificate map. A good answer replaces the
+cache entry and an empty one removes it, so a revoked key is gone at the next
+call and a key the control plane does not know leaves no file behind. Each
+store first removes entries older than MAX_AGE (never read again) and writes
+no new entry once MAX_ENTRIES are kept, so offered certificates the control
+plane answers (it does not check their signer; sshd does, later) cannot fill
+the disk; an outage then only loses the fallback for new keys. Anything else
+prints nothing.
+
+`jump-access.py --check`, run as the same user, asks for a key nobody has and
+exits 0 when the control plane answers, else 1 with the reason. The deploy
+runs it before it stops the old release (install-control.py), and an operator
+can run it to see why logins are refused.
 """
 
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -49,19 +52,22 @@ TYPE = re.compile(
 BLOB = re.compile(r"[A-Za-z0-9+/]{1,16384}={0,2}", re.ASCII)
 
 
-def _load(name):
-    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), Path(__file__).with_name(name + ".py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-SYNC = _load("jump-sync")
-SSH_TARGET = r'permitopen="' + SYNC.ADDRESS + r':22"'
+# A tenant machine's address, and a forward to any port of one.
+ADDRESS = r"10\.(?:200|[1-9]|1[1-9]|[2-9]\d)\.(?:[1-9]|[1-9]\d|1\d\d|2[0-4]\d|25[0-4])\.(?:[1-9]\d|10\d)"
+TARGET = r'permitopen="' + ADDRESS + r':(?:[1-9]\d{0,3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d\d|655[0-2]\d|6553[0-5])"'
+LINE = re.compile(
+    r'restrict,port-forwarding,command="/usr/sbin/nologin",' + TARGET + "(?:," + TARGET + ")*"
+    r" (?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,3}",
+    re.ASCII,
+)
+# The lab CA's public key, with no comment; a principal as Carrel names it.
+CA = r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}"
+PRINCIPAL = r"[a-z0-9][a-z0-9._-]{0,63}|project:[a-z0-9][a-z0-9-]{0,62}"
+SSH_TARGET = r'permitopen="' + ADDRESS + r':22"'
 CERT_LINE = re.compile(
-    r'cert-authority,principals="(?:' + SYNC.PRINCIPAL.pattern + r")(?:,(?:" + SYNC.PRINCIPAL.pattern + r'))*",'
+    r'cert-authority,principals="(?:' + PRINCIPAL + r")(?:,(?:" + PRINCIPAL + r'))*",'
     r'restrict,port-forwarding,command="/usr/sbin/nologin",' + SSH_TARGET + "(?:," + SSH_TARGET + ")*"
-    " " + SYNC.CA.pattern,
+    " " + CA,
     re.ASCII,
 )
 
@@ -72,7 +78,7 @@ def valid(user, text):
         return True
     if not text.endswith("\n"):
         return False
-    pattern = SYNC.LINE if user == "jump" else CERT_LINE
+    pattern = LINE if user == "jump" else CERT_LINE
     return all(pattern.fullmatch(line) for line in text[:-1].split("\n"))
 
 
@@ -164,18 +170,6 @@ def cached(user, path):
     return text if valid(user, text) else None
 
 
-def pushed(user, key_type, blob):
-    """The line jump-cert.py makes from the pushed certs.json, for `ca` during an outage."""
-    if user != "ca":
-        return ""
-    try:
-        line = _load("jump-cert").line(user, key_type, blob)
-    except Exception:  # noqa: BLE001 (a failure admits nothing)
-        return ""
-    text = line + "\n" if line else ""
-    return text if text and valid(user, text) else ""
-
-
 def answer(user, key_type, blob):
     if user not in USERS or not TYPE.fullmatch(key_type) or not BLOB.fullmatch(blob):
         return ""
@@ -185,7 +179,7 @@ def answer(user, key_type, blob):
     except Exception:  # noqa: BLE001 (an unreadable setting counts as an outage)
         text = None
     if text is None:
-        return cached(user, path) or pushed(user, key_type, blob)
+        return cached(user, path) or ""
     if text:
         store(path, text)
     else:
@@ -193,7 +187,22 @@ def answer(user, key_type, blob):
     return text
 
 
+def check():
+    """0 when the control plane answers a login check from here, else 1 and why on stderr."""
+    try:
+        text = ask("jump", "ssh-ed25519", "AAAA")
+    except Exception as error:  # noqa: BLE001 (any unreadable setting is the answer)
+        print(f"cannot use {URL_FILE} and {TOKEN_FILE}: {type(error).__name__}", file=sys.stderr)
+        return 1
+    if text is None:
+        print(f"no usable answer from {trusted(URL_FILE)}", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        sys.exit(check())
     try:
         found = answer(*sys.argv[1:4]) if len(sys.argv) == 4 else ""
     except Exception:  # noqa: BLE001 (a failure admits nothing)

@@ -15,10 +15,9 @@ import (
 )
 
 // The jump host's sshd helper asks this endpoint at each login instead of
-// reading a pushed map (#1369). It is read-only and answers with lines the
-// push sends today, built by the same two functions, from the store at call
-// time: nothing is stored or counted here, so a revoked grant is gone on the
-// next call.
+// reading a pushed map (#1369). It is read-only and answers from the store at
+// call time: nothing is stored or counted here, so a revoked grant is gone on
+// the next call.
 
 // jumpAccessToken is the shared token, or "" when none is configured.
 func (p *Platform) jumpAccessToken() string {
@@ -61,12 +60,12 @@ func (e *Execution) JumpAccess(body D, token, source string) string {
 	return ""
 }
 
-// jumpCertLine is the one line jump-cert.py prints for a user certificate: the
+// jumpCertLine is the one line the jump host's sshd gets for a user certificate: the
 // lab CA, the certificate's principals that open a machine, and permitopen for
 // every machine one of them opens. sshd itself checks the signature, the
-// validity period and that a principal matches. Only certificates are answered (the type
-// filter of jump-cert.py); its address filter is not repeated here because jump-access.py
-// refuses any line that does not target a tenant machine's port 22.
+// validity period and that a principal matches. Only certificates are answered. No address
+// filter is applied here because jump-access.py refuses any line that does not target a tenant
+// machine's port 22.
 func (e *Execution) jumpCertLine(kind, blob string) string {
 	if !strings.HasSuffix(kind, "-cert-v01@openssh.com") {
 		return ""
