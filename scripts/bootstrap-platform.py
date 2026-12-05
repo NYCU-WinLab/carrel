@@ -264,7 +264,6 @@ JUMP_SSHD = """# Managed by carrel (issue #98). The jump user forwards to port 2
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin forced-commands-only
-AuthorizedKeysFile .ssh/authorized_keys /etc/carrel-jump/%u
 PermitTTY no
 X11Forwarding no
 AllowAgentForwarding no
@@ -350,7 +349,7 @@ def jump(vmid, site):
     run("pct", "exec", str(vmid), "--", "sh", "-c",
         "id jump >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent jump; "
         "id ca >/dev/null 2>&1 || useradd --system --shell /usr/sbin/nologin --home-dir /nonexistent ca; "
-        "install -d -m 755 /etc/carrel-jump; touch /etc/carrel-jump/jump; chmod 644 /etc/carrel-jump/jump")
+        "install -d -m 755 /etc/carrel-jump")
     conf = Path("/tmp/carrel-jump-sshd.conf")
     conf.write_text(jump_sshd(site))
     run("pct", "push", str(vmid), str(conf), "/etc/ssh/sshd_config.d/carrel-jump.conf", "--perms", "644")

@@ -60,8 +60,6 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
         "guest-report.py",
         "guest-access.py",
         "gateway-sync.py",
-        "jump-sync.py",
-        "jump-cert.py",
         "jump-access.py",
         "firewall-drift.py",
         "install-network.py",
@@ -144,6 +142,27 @@ def test_a_release_deploy_installs_the_checked_archive(tmp_path, monkeypatch):
     assert all("carrel-v0.11.0-linux-amd64" in p for p in copied[1:-1])
 
 
+RETIRED_HELPERS = {"jump-sync.py", "jump-cert.py"}
+
+
+def test_an_older_release_still_gets_the_jump_push_helpers_its_installer_installs(tmp_path, monkeypatch):
+    # #1396: this checkout ships no jump-sync.py or jump-cert.py, but the installer of 0.38.0 and
+    # older installs both, so a deploy of such a release from here must stage them.
+    name = "carrel-v0.11.0-linux-amd64"
+    extra = {f"{name}/scripts/{helper}": b"old helper" for helper in RETIRED_HELPERS}
+    calls = deploy_release(tmp_path, monkeypatch, extra=extra)
+    copied = next(c for c in calls if c[0] == "scp")
+    assert RETIRED_HELPERS <= {Path(p).name for p in copied[1:-1]}
+    hashes = json.loads((tmp_path / name / "dist/hashes.json").read_text())
+    assert RETIRED_HELPERS <= set(hashes)
+
+
+def test_a_release_without_the_jump_push_helpers_stages_none(tmp_path, monkeypatch):
+    calls = deploy_release(tmp_path, monkeypatch)
+    copied = next(c for c in calls if c[0] == "scp")
+    assert not RETIRED_HELPERS & {Path(p).name for p in copied[1:-1]}
+
+
 def test_a_release_archive_that_does_not_match_its_checksum_is_refused(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="SHA256SUMS"):
         deploy_release(tmp_path, monkeypatch, sums="0" * 64)
@@ -166,8 +185,12 @@ class Node:
 
     restoring = False
     config_refused = False
+    carrel_stopped = False
+    jump_reachable = True
+    jump_configured = True
+    jump_answers = True
 
-    def __init__(self, module, monkeypatch, tmp_path, fail_on=None, jump=False, clear_fails=False, key=True):
+    def __init__(self, module, monkeypatch, tmp_path, fail_on=None, jump=False, key=True):
         self.calls, self.fail_on, self.key = [], fail_on, key
         self.agent_stdout, self.journal = '{"agent": "absent"}', ""
         self.lib = tmp_path / "lib"
@@ -186,9 +209,7 @@ class Node:
         monkeypatch.setattr(
             module, "capture", lambda *a: '{"version": "1.0.0"}' if a[-1] == "-version" else "carrel.test\n"
         )
-        monkeypatch.setattr(
-            module.subprocess, "run", lambda args, **kw: self.subprocess_run(args, clear_fails)
-        )
+        monkeypatch.setattr(module.subprocess, "run", lambda args, **kw: self.subprocess_run(args))
         monkeypatch.setattr(module, "templates_for", lambda stage, node, storage: {"debian-13-minimal": {}})
         monkeypatch.setattr(module, "healthy", lambda version, host: {"version": version})
         (tmp_path / "node.json").write_text('{"storage": "local-zfs"}')
@@ -197,21 +218,30 @@ class Node:
         monkeypatch.setattr(module, "SITE", tmp_path / "site.json")
         monkeypatch.setattr(module, "TEMPLATES", tmp_path / "templates.json")
 
-    def subprocess_run(self, args, clear_fails):
+    def subprocess_run(self, args):
         self.calls.append(tuple(args))
-        failed = clear_fails and tuple(args[:5]) == ("pct", "exec", "102", "--", "rm")
-        failed = failed or (not self.key and tuple(args[:5]) == ("pct", "exec", "100", "--", "test"))
+        failed = not self.key and tuple(args[:5]) == ("pct", "exec", "100", "--", "test")
         # The restore marker (#1237) is there only when a test puts it there.
         failed = failed or (args[-1] == "/var/lib/carrel/restore-in-progress" and not self.restoring)
         failed = failed or (args[-1] == "-check-config" and self.config_refused)
+        failed = failed or (args[-3:] == ["is-active", "--quiet", "carrel"] and self.carrel_stopped)
+        probe = list(args[:3]) == ["pct", "exec", "102"] and args[-2] == "-c"
+        failed = failed or (probe and not self.jump_reachable)
+        failed = failed or (args[-1] == "--check" and not self.jump_answers)
         stdout = (
-            self.agent_stdout
+            ("configured\n" if self.jump_configured else "new\n")
+            if probe
+            else self.agent_stdout
             if "--agent-service" in args
             else self.journal
             if args[0] == "journalctl"
             else ""
         )
         stderr = "domain is required" if failed and args[-1] == "-check-config" else ""
+        stderr = (
+            "no usable answer from http://10.200.0.3:8080" if failed and args[-1] == "--check" else stderr
+        )
+        stderr = "CT 102 not running" if failed and probe else stderr
         return SimpleNamespace(returncode=1 if failed else 0, stdout=stdout, stderr=stderr)
 
     def run(self, *args, **kwargs):
@@ -242,8 +272,6 @@ def staged(tmp_path, tamper=False):
         "guest-report.py",
         "guest-access.py",
         "gateway-sync.py",
-        "jump-sync.py",
-        "jump-cert.py",
         "jump-access.py",
     ):
         (stage / name).write_text("new " + name)
@@ -391,39 +419,27 @@ def test_a_deploy_that_fails_before_configuring_does_not_retire_the_key(tmp_path
     assert not any("--retire-node-key" in c for c in node.calls)
 
 
-@pytest.mark.parametrize("jump", [True, False])
-def test_a_rollback_clears_the_jump_generations(tmp_path, monkeypatch, jump):
-    """The restored binary may predate "gen"; jump-sync.py must accept its writes (issue #388)."""
-    module = load("install-control.py")
-    node = Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate", jump=jump)
-    with pytest.raises(RuntimeError):
-        module.host(staged(tmp_path), "1.0.0")
-    clear = ("pct", "exec", "102", "--", "rm", "-f", *module.JUMP_GENS)
-    assert (clear in node.calls) is jump
-    if jump:
-        stopped = ("pct", "exec", "100", "--", "systemctl", "stop", "carrel")
-        stop = max(i for i, c in enumerate(node.calls) if c == stopped)
-        start = node.calls.index(("pct", "exec", "100", "--", "systemctl", "start", "carrel"))
-        assert stop < node.calls.index(clear) < start
-
-
-def test_a_rollback_that_cannot_clear_the_jump_generations_warns_and_starts_carrel(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("fails", [True, False])
+def test_the_installer_leaves_the_jump_host_and_an_older_releases_jump_scripts_alone(
+    tmp_path, monkeypatch, fails
 ):
+    """#1396: nothing is pushed to the jump host any more, so a rollback has no generation to
+    clear in CT 102. The node's own copies of jump-sync.py and jump-cert.py stay where an older
+    release's configure-nodes.py finds them when it is rolled back to."""
     module = load("install-control.py")
-    node = Node(
-        module,
-        monkeypatch,
-        tmp_path,
-        fail_on=lambda args: args[-1] == "activate",
-        jump=True,
-        clear_fails=True,
-    )
-    with pytest.raises(RuntimeError):
+    fail_on = (lambda args: args[-1] == "activate") if fails else None
+    node = Node(module, monkeypatch, tmp_path, fail_on=fail_on, jump=True)
+    if fails:
+        with pytest.raises(RuntimeError):
+            module.host(staged(tmp_path), "1.0.0")
+    else:
         module.host(staged(tmp_path), "1.0.0")
-    err = capsys.readouterr().err
-    assert "rm -f /var/lib/carrel-jump/keys.gen /var/lib/carrel-jump/certs.gen" in err
-    assert ("pct", "exec", "100", "--", "systemctl", "start", "carrel") in node.calls
+    # In CT 102 it only asks (check_jump, warn_jump) and removes the copy it asked with.
+    changes = {c for c in node.calls if c[:3] == ("pct", "exec", "102") and c[4] not in ("sh", "runuser")}
+    assert changes == {("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK)}
+    for name in ("jump-sync.py", "jump-cert.py"):
+        assert (node.lib / name).read_text() == "old " + name
+    assert not hasattr(module, "JUMP_GENS")
 
 
 def frozen_node(module, monkeypatch, tmp_path, flag=True, refuse=False, probe_fails=False):
@@ -492,21 +508,6 @@ def test_a_binary_without_the_move_back_has_nothing_to_move(tmp_path, monkeypatc
     with pytest.raises(RuntimeError):
         module.host(staged(tmp_path), "1.0.0")
     assert MOVE_BACK not in node.calls and START in node.calls
-
-
-def test_a_rollback_that_clears_the_jump_generations_does_not_warn(tmp_path, monkeypatch, capsys):
-    module = load("install-control.py")
-    Node(module, monkeypatch, tmp_path, fail_on=lambda args: args[-1] == "activate", jump=True)
-    with pytest.raises(RuntimeError):
-        module.host(staged(tmp_path), "1.0.0")
-    assert "WARNING" not in capsys.readouterr().err
-
-
-def test_a_successful_upgrade_keeps_the_jump_generations(tmp_path, monkeypatch):
-    module = load("install-control.py")
-    node = Node(module, monkeypatch, tmp_path, jump=True)
-    module.host(staged(tmp_path), "1.0.0")
-    assert not any(c[:3] == ("pct", "exec", "102") for c in node.calls)
 
 
 def test_activation_writes_the_units_and_records_the_templates(tmp_path, monkeypatch):
@@ -686,12 +687,12 @@ def test_the_agent_starts_or_stops_only_after_the_health_check(tmp_path, monkeyp
     )
     real = node.subprocess_run
 
-    def record(args, clear_fails):
+    def record(args):
         if "--agent-service" in args:
             order.append("agent")
-        return real(args, clear_fails)
+        return real(args)
 
-    monkeypatch.setattr(module.subprocess, "run", lambda args, **kw: record(args, False))
+    monkeypatch.setattr(module.subprocess, "run", lambda args, **kw: record(args))
     module.host(staged(tmp_path), "1.0.0")
     assert order == ["health", "agent"]
 
@@ -715,13 +716,13 @@ def test_a_pushed_peer_agent_must_reach_the_control_plane(tmp_path, monkeypatch)
     real = node.subprocess_run
     checks = []
 
-    def record(args, clear_fails):
+    def record(args):
         if "--agent-check" in args:
             checks.append(args)
             return SimpleNamespace(returncode=1, stdout='{"not_connected": ["carrel02"]}')
-        return real(args, clear_fails)
+        return real(args)
 
-    monkeypatch.setattr(module.subprocess, "run", lambda args, **kw: record(args, False))
+    monkeypatch.setattr(module.subprocess, "run", lambda args, **kw: record(args))
     with pytest.raises(SystemExit, match="carrel02"):
         module.host(staged(tmp_path), "1.0.0")
     assert checks and checks[0][-2] == "--agent-check"
@@ -1171,6 +1172,143 @@ def test_the_new_binary_checks_the_config_before_carrel_stops(tmp_path, monkeypa
         i for i, c in enumerate(node.calls) if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")
     )
     assert check < stop
+
+
+JUMP_ASK = ("pct", "exec", "102", "--", "runuser", "-u", "nobody", "--", "python3")
+
+
+def test_a_jump_host_that_cannot_ask_the_control_plane_stops_the_deploy_before_carrel_stops(
+    tmp_path, monkeypatch
+):
+    # #1396: no pushed keys are left to fall back on, so a deploy must not find this out late.
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    node.jump_answers = False
+    (node.lib / "release.json").write_text('{"version": "0.9.0"}')
+    with pytest.raises(SystemExit, match="no usable answer from http://10.200.0.3:8080.*was not stopped"):
+        module.host(staged(tmp_path), "1.0.0")
+    assert [c for c in node.calls if c[:5] == ("pct", "exec", "100", "--", "systemctl")] == [
+        ("pct", "exec", "100", "--", "systemctl", "is-active", "--quiet", "carrel")
+    ]
+    assert not any("configure-nodes.py" in " ".join(c) for c in node.calls)
+    # It asked with the staged helper, as nobody, and took the copy away again.
+    stage = tmp_path / "go-upgrade-20261020-000000"
+    assert (
+        "pct",
+        "push",
+        "102",
+        str(stage / "jump-access.py"),
+        module.JUMP_CHECK,
+        "--perms",
+        "755",
+    ) in node.calls
+    assert (*JUMP_ASK, module.JUMP_CHECK, "--check") in node.calls
+    assert ("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK) in node.calls
+    assert json.loads((node.lib / "release.json").read_text())["version"] == "0.9.0"
+    assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
+
+
+def started(node):
+    return next(i for i, c in enumerate(node.calls) if c[-3:] == ("enable", "--now", "carrel"))
+
+
+def test_the_jump_host_asks_before_carrel_stops_and_again_once_it_serves(tmp_path, monkeypatch, capsys):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    module.host(staged(tmp_path), "1.0.0")
+    asks = [i for i, c in enumerate(node.calls) if c == (*JUMP_ASK, module.JUMP_CHECK, "--check")]
+    stop = next(
+        i for i, c in enumerate(node.calls) if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")
+    )
+    assert len(asks) == 2 and asks[0] < stop and asks[1] > started(node)
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_a_jump_host_that_cannot_run_a_command_stops_the_deploy_before_carrel_stops(tmp_path, monkeypatch):
+    # A stopped CT 102 is not a jump host "no deploy has configured yet": the check is not skipped.
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    node.jump_reachable = False
+    with pytest.raises(
+        SystemExit, match="Cannot run a command in the jump host.*CT 102 not running.*was not stopped"
+    ):
+        module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")]
+    assert not [c for c in node.calls if c[-1] == "--check"]
+    assert not any("configure-nodes.py" in " ".join(c) for c in node.calls)
+
+
+@pytest.mark.parametrize("why", ["restore", "carrel stopped", "jump host not configured yet"])
+def test_a_jump_host_the_preflight_cannot_ask_is_asked_once_the_release_serves(
+    tmp_path, monkeypatch, capsys, why
+):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    node.restoring = why == "restore"
+    node.carrel_stopped = why == "carrel stopped"
+    node.jump_configured = why != "jump host not configured yet"
+    node.jump_answers = False
+    # No answer after the start is a warning: the release already serves.
+    module.host(staged(tmp_path), "1.0.0")
+    asks = [i for i, c in enumerate(node.calls) if c[-1] == "--check"]
+    assert len(asks) == 1 and asks[0] > started(node)
+    assert ("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK) in node.calls
+    err = capsys.readouterr().err
+    assert "WARNING: the jump host (CT 102) gets no answer" in err
+    assert "no usable answer from http://10.200.0.3:8080" in err
+
+
+def test_a_site_without_a_jump_host_is_never_asked(tmp_path, monkeypatch, capsys):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=False)
+    node.jump_answers = False
+    module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[-1] == "--check" or module.JUMP_CHECK in c]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("error", ["CalledProcessError", "TimeoutExpired"])
+def test_a_check_that_cannot_run_after_the_start_only_warns(tmp_path, monkeypatch, capsys, error):
+    module = load("install-control.py")
+    Node(module, monkeypatch, tmp_path, jump=True)
+
+    def refuse(*args, **kwargs):
+        assert kwargs["timeout"] == module.JUMP_WAIT
+        raise getattr(module.subprocess, error)(1, "pct")
+
+    monkeypatch.setattr(module, "run", refuse)
+    module.warn_jump(tmp_path)
+    assert f"the check did not run: {error}" in capsys.readouterr().err
+
+
+def test_a_jump_host_that_hangs_stops_the_deploy_before_carrel_stops(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    answer = node.subprocess_run
+
+    def hang(args):
+        if list(args[:3]) == ["pct", "exec", "102"] and args[-1] == "--check":
+            raise module.subprocess.TimeoutExpired(args, module.JUMP_WAIT)
+        return answer(args)
+
+    node.subprocess_run = hang
+    with pytest.raises(SystemExit, match="did not finish a command in 60 seconds.*was not stopped"):
+        module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")]
+
+
+def test_the_jump_host_is_asked_last_so_it_holds_nothing_up(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    module.host(staged(tmp_path), "1.0.0")
+    last_ask = max(i for i, c in enumerate(node.calls) if c[-1] == "--check")
+    after = [
+        c
+        for c in node.calls[last_ask + 1 :]
+        if c != ("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK)
+    ]
+    assert after == []
+    assert any("--retire-node-key" in c for c in node.calls[:last_ask])
 
 
 def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):

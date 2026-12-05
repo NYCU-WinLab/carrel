@@ -626,11 +626,9 @@ func (e *Execution) Reconcile() D {
 		}
 		result = D{}
 	}
-	var gatewayDone sync.WaitGroup
 	var buildFailure any
-	var jump any
 	if homeOK {
-		e.homeFollowUps(state, &gatewayDone, &buildFailure, &jump, result)
+		e.homeFollowUps(state, &buildFailure, result)
 	}
 	// Followers only of the sites whose first node took this state.
 	var rest []nodeRef
@@ -683,15 +681,11 @@ func (e *Execution) Reconcile() D {
 		}
 		result["unreachable_sites"], result["unreachable_nodes"] = names, unreachable
 	}
-	gatewayDone.Wait()
 	if homeFailure != nil {
 		panic(homeFailure)
 	}
 	if buildFailure != nil {
 		panic(buildFailure)
-	}
-	if jump != nil {
-		result["jump"] = jump
 	}
 	return result
 }
@@ -712,33 +706,21 @@ func siteDown(failure any) bool {
 }
 
 // homeFollowUps runs what follows the home site's first node: its IPv6
-// record, the gateway (after the first node, whose guest firewalls admit
-// it) and the jump host, beside the other nodes.
-func (e *Execution) homeFollowUps(state D, gatewayDone *sync.WaitGroup, buildFailure, jump *any, result D) {
+// record and the gateway (after the first node, whose guest firewalls admit
+// it), beside the other nodes.
+func (e *Execution) homeFollowUps(state D, buildFailure *any, result D) {
 	e.recordIPv6(result["node"])
 	// The gateway goes after the first node, whose guest firewalls admit it,
 	// and together with the other nodes.
 	// The build reads the store, so it stays under the writer. A build failure
-	// (an expired or missing pair) panics only after the other nodes and the
-	// jump host have their state, as before. The send runs off the lock
+	// (an expired or missing pair) panics only after the other nodes have
+	// their state, as before. The send runs off the lock
 	// (#800): Reconcile does not report delivery failures; the maintenance
 	// pass retries them.
 	var g gatewaySync
 	*buildFailure = attempt(func() { g = e.BuildGatewaySync(state) })
 	if *buildFailure == nil {
 		e.P.gateway.Submit(g)
-	}
-	if e.jumpEnabled() && !e.deferJump {
-		// Store reads stay on this goroutine; only the request runs beside.
-		// jumpMu is taken before the read and released after the send, so an
-		// older map cannot follow a newer one (syncJumpNow).
-		keys, certs, gen := e.lockJumpState()
-		gatewayDone.Add(1)
-		go func() {
-			defer gatewayDone.Done()
-			defer e.P.jumpMu.Unlock()
-			*jump = e.syncJumpResending(keys, certs, gen)
-		}()
 	}
 }
 

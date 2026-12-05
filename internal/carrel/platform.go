@@ -124,42 +124,8 @@ type Platform struct {
 	fnLogs        serviceLogs
 	appLogs       serviceLogs
 	reportMu      sync.Mutex
-	// jumpMu makes a jump sync read the store and send under one lock.
-	jumpMu sync.Mutex
-	// jumpGen is the last generation number sent; read and set under jumpMu.
-	jumpGen int64
-	// jumpClockGen is the last generation lockJumpState took from the clock
-	// fallback (raised above jumpSentGen) because jumpGen+1 was out of range;
-	// read and set under jumpMu.
-	jumpClockGen int64
-	// jumpSentGen is the highest generation SyncJump sent below maxJumpGen-1
-	// and at most maxJumpGenAhead above the clock at send time or the last
-	// recorded send, whichever is higher, so the clock fallback never goes
-	// below a write that may still land on the jump host; read and set under
-	// jumpMu.
-	jumpSentGen int64
-	// jumpBaseGen is the highest generation lockJumpState took within
-	// maxJumpGenAhead of the clock or the last such number. Resends above a
-	// held value do not move it, so it bounds a held value without following
-	// refusals; read and set under jumpMu.
-	jumpBaseGen int64
-	// jumpQueueMu guards the background jump sync: one worker, one pending ask.
-	jumpQueueMu sync.Mutex
-	jumpPending bool
-	jumpRunning bool
-	jumpClosed  bool
-	// jumpRetry makes the worker resend with backoff until one sync reports
-	// "synced"; Start sets it. jumpWake ends a backoff wait early when a new
-	// ask arrives. Both are guarded by jumpQueueMu.
-	jumpRetry bool
-	jumpWake  chan struct{}
-	// jumpBackoff and jumpBackoffMax bound the retry wait (tests shorten them).
-	jumpBackoff    time.Duration
-	jumpBackoffMax time.Duration
-	// jumpLast is the outcome of the last background SyncJump ("" before any).
-	jumpLast string
-	reports  map[int]chan struct{}
-	events   eventHub
+	reports       map[int]chan struct{}
+	events        eventHub
 	// maintainKick wakes the maintenance loop before its 5 minutes are up,
 	// so a preview's domain is published at once (#645).
 	maintainKick chan struct{}
@@ -188,9 +154,6 @@ type Execution struct {
 	Op                  D
 	publicationPrepared bool
 	placement           nodeRef
-	// deferJump leaves the jump push out of Reconcile; the caller sends it
-	// with syncJumpNow after it releases the writer.
-	deferJump bool
 }
 
 func NewPlatform(s *Store, b Backend, c Config) *Platform {

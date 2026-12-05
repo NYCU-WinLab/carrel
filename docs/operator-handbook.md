@@ -505,10 +505,12 @@ backup host yet; carrel sends them again every hour.
 The `request_approve` result carries `site_marks_offsite` (`status`, `sent_at`, `next_site_id`,
 `next_octet`, `error`): the last copy attempt, so an admin sees a lagging copy without the log.
 
-While the control plane is down, names over HTTPS, public ports, guests' DNS and outbound traffic,
-and the jump host for saved keys (with the machines it last knew) keep working. Jump access with a
-lab certificate stops after 30 minutes without a refresh. MCP and every change stop, and node
-agents retry until it is back.
+While the control plane is down, names over HTTPS, public ports, guests' DNS and outbound traffic
+keep working. The jump host asks the control plane at each login (#1369): a key or certificate it
+got an answer for in the last 30 minutes keeps working for that long, and every other jump login is
+refused until the control plane is back. That includes the minute or so a deploy stops carrel.
+Connections that are already open stay. MCP and every change stop, and node agents retry until it
+is back.
 
 A backup lists the SSH target of a node that did not answer, or whose files exceeded 256 KiB, as
 `missing_nodes`, and the service logs a warning. `carrel -backup` asks the running control service to make the backup, over the
@@ -522,10 +524,10 @@ itself and logs `backup_without_server`; an agent node it cannot reach over SSH 
 
 CT 100 has up to 2 SSH keys. `node_key` reaches `node-agent.py` on nodes that still use SSH, and
 exists only while one does (see "The node key" below).
-`service_key` reaches the 3 forced commands outside the nodes: `gateway-sync.py` in CT 101,
-`jump-sync.py` in CT 102 and `backup-target.py` on the backup host. `configure-nodes.py` makes
-`service_key` and installs it in CT 101 and CT 102 beside `node_key` while that exists, so a failed
-deploy that puts back the older `ssh_config` still reaches them. It does not reach
+`service_key` reaches the 2 forced commands outside the nodes: `gateway-sync.py` in CT 101 and
+`backup-target.py` on the backup host. `configure-nodes.py` makes `service_key` and installs it in
+CT 101 beside `node_key` while that exists, so a failed deploy that puts back the older
+`ssh_config` still reaches it. Nothing connects to the jump host in CT 102 (#1395). It does not reach
 the backup host. There, ssh offers `node_key` first, so a backup that lands does not prove the
 `service_key` line works. Move the backup host in this order:
 
@@ -714,7 +716,7 @@ its transport, `config.json` loses the listener keys, and the agent stops after 
 check. The CA, the token and the certificate files stay, so moving back needs no new ones.
 
 The node key. While any node uses SSH, the deploy keeps `/etc/carrel/node_key` in CT 100, its
-`node-agent.py` line in the cluster-wide `authorized_keys`, and its lines in CT 101 and CT 102.
+`node-agent.py` line in the cluster-wide `authorized_keys`, and its line in CT 101.
 Once every node is in `agent_nodes` and on the agent in `config.json`, the deploy removes them
 last, after the control plane is healthy and every agent has connected
 (`configure-nodes.py --retire-node-key`, which prints `{"node_key": "removed"}`). It changes
@@ -1481,7 +1483,7 @@ machines made with it, and carrel-keys and the jump host follow the tenant's sav
 A member or key that loses access keeps it for at most 24 hours. This is the accepted limit
 (#358, #282): a lab certificate stays valid until it expires, on the jump host and on the
 machine, and nothing checks a revocation list. A saved key removed with `ssh_key_remove` stops
-working on the jump host at its next sync, and on a machine that runs carrel-keys at its next
+working on the jump host at the next login, and on a machine that runs carrel-keys at its next
 pull. A machine without carrel-keys keeps the keys it was created with. To end access at once,
 remove the key from the machine itself or stop the machine.
 
@@ -1586,65 +1588,83 @@ The jump host takes the same certificates on its own user, `ca`, so a member nee
 `ssh -J ca@carrel.winlab.tw user@<address>` (`ssh_jump_certificate` in `machine_get`). `jump@` keeps
 taking only keys. A separate user, because the client offers the certificate from `step ssh login`
 before its keys and sshd uses the first line that matches: on `jump@` a certificate line would shut a
-member out of service ports and teammates' machines that their keys open. Carrel sends the jump host
-a map from each principal to port 22 of the machines whose principals file names it (`op: certs` to
-`scripts/jump-sync.py`, kept in `/etc/carrel-jump/certs.json`), with every reconcile and right after
-`machine_access`, so `ca@` reaches exactly the machines that let the certificate log in. sshd runs
-`scripts/jump-cert.py` as its `AuthorizedKeysCommand`: for a user certificate offered to `ca` it
-prints one line that forwards to every machine any of the certificate's principals opens. One line,
-because sshd uses only the first line that matches. sshd still checks the signature, the validity
-period and the principal itself. `configure-nodes.py` installs the script, the user and the sshd
-file; a jump host without them keeps taking keys, and the reconcile reports `keys_only`. Without a CA
-the map goes as null and the jump host drops it; a map no control plane has refreshed for 30 minutes
-(Carrel rolled back or stopped) admits no certificate.
+member out of service ports and teammates' machines that their keys open.
 
-Login-time check (#1369, #1394): `configure-nodes.py` also points sshd at `scripts/jump-access.py` for
-both `jump` and `ca` (`Match User jump,ca`, `AuthorizedKeysCommandUser nobody`). At each login the helper posts
-the offered key or certificate to `POST /internal/jump-access` on CT 100 and prints the lines the control plane
-answers, so a revoked grant is gone at the next login. The pushed files stay as they were, and sshd still reads
-the keys file beside the command, so this step only adds a second source and the old path keeps working. Rollback
-is one config revert: do not delete `/etc/ssh/sshd_config.d/carrel-jump-certs.conf` in CT 102 (it is the only
-`AuthorizedKeysCommand` for `ca`), but put back the previous drop-in, `Match User ca` with
-`AuthorizedKeysCommand /usr/local/lib/carrel/jump-cert.py %u %t %k` and `AuthorizedKeysCommandUser nobody`, then
-run `sshd -t` and restart `ssh`. The helper keeps the last good answer for 30 minutes during a control plane outage.
-For `ca` with no cached answer it prints the line `jump-cert.py` makes from the pushed `certs.json`, so certificate
-logins keep working while CT 102 cannot reach the control plane, or after a rollback to a control plane without
-`/internal/jump-access`.
+sshd asks the control plane at each login (#1369). `configure-nodes.py` points it at
+`scripts/jump-access.py` for `jump` and `ca` (`Match User jump,ca`, `AuthorizedKeysCommandUser nobody`,
+`AuthorizedKeysFile none`), and installs the script, the `ca` user and the sshd file. The helper posts
+the offered key or certificate to `POST /internal/jump-access` on CT 100 and prints the lines the
+control plane answers:
 
-Deploy steps for the check, in order, from the first exit node:
+- A key offered to `jump`: the saved key's line, with the machines and ports it opens.
+- A user certificate offered to `ca`: one line that forwards to port 22 of every machine whose
+  principals file names one of the certificate's principals, so `ca@` reaches exactly the machines
+  that let the certificate log in. One line, because sshd uses only the first line that matches.
 
-1. Re-run `scripts/bootstrap-platform.py --firewall` (or the site's firewall step) first, so CT 102's firewall gets
-   `OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080`, and the infra nft rules let `10.200.0.4` reach
-   `10.200.0.3:8080`. Until then the helper cannot reach the control plane: keys fall back to the pushed files and
-   certificates to `certs.json`.
+sshd still checks the certificate's signature, validity period and principal itself. The helper
+refuses any answer that is not a forward to a tenant machine (port 22 only for `ca`). Without
+`ssh_user_ca` the control plane answers no certificate. A revoked key or grant is gone at the next
+login; a connection that is already open stays.
+
+Nothing is pushed to the jump host (#1395, #1396). It keeps no keys file and no certificate map, and
+the control plane no longer logs in to CT 102. The helper keeps the last good answer for each key
+for 30 minutes. A member who logged in shortly before a control plane outage keeps access for that
+long; a key with no kept answer is refused until the control plane is back.
+
+The deploy asks before it stops the control plane. `install-control.py` runs the new helper in CT 102
+as `nobody` with `--check` while the old release still serves. When the control plane does not answer,
+or CT 102 cannot run a command within 60 seconds, the deploy stops there and the old release keeps
+serving. As its last step the deploy asks again and prints a warning when there is no answer. That is the first
+check on a first install, on a restore, and for a jump host this deploy configured. To ask by hand, in
+CT 102:
+
+```sh
+runuser -u nobody -- python3 /usr/local/lib/carrel/jump-access.py --check; echo $?
+```
+
+`0` means the control plane answered. `1` prints the reason: the url or token file is missing or
+writable by others, or the control plane gave no usable answer.
+
+What the jump host needs, in order, from the first exit node:
+
+1. Run `scripts/bootstrap-platform.py --firewall` (or the site's firewall step), so CT 102's firewall has
+   `OUT ACCEPT -dest 10.200.0.3 -p tcp -dport 8080` and the infra nft rules let `10.200.0.4` reach
+   `10.200.0.3:8080`. Until then the helper cannot reach the control plane and every jump login is refused.
 2. Run `scripts/deploy-go.py` (it ships `jump-access.py`; its install runs `configure-nodes.py` and then starts
    carrel). The run makes the shared token once in CT 100 (`/etc/carrel/jump-access-token`, `carrel` only, mode
    0600), names it as `jump_access_token_file` in `config.json`, and installs the same value in CT 102 as
    `/etc/carrel-jump/access-token` (owned by `nobody`, mode 0600, because the helper runs as `nobody`) with
    `access-url` beside it. The token is never printed.
-3. In CT 102, check `sshd -T -C user=jump,host=h,addr=10.200.0.3 | grep authorizedkeyscommand` and the same for
-   `user=ca`, then log in once by key and once by certificate.
+3. In CT 102, check `sshd -T -C user=jump,host=h,addr=10.200.0.3 | grep authorizedkeys` and the same for
+   `user=ca`: the command is `jump-access.py %u %t %k` and the keys file is `none`. Then log in once by key
+   and once by certificate.
 
-The control plane's `ca` answer is the same line `jump-cert.py` prints, and `jump-access.py` refuses any answer that
-is not a tenant machine's port 22 line with the lab's principals, so the control plane does not repeat
-`jump-cert.py`'s address filter.
+Upgrading from a release that pushed (0.38.0 or older). Deploy 0.35.0 or newer first and check a
+login: from 0.35.0 the jump host asks at login and the pushed files are only a second source. The first
+deploy of a release without the push then removes, in CT 102, `jump-sync.py`, `jump-cert.py`,
+`/etc/carrel-jump/jump`, `/etc/carrel-jump/certs.json`, the generation files under
+`/var/lib/carrel-jump`, and the control plane's forced-command lines in root's `authorized_keys`.
+`configure-nodes.py` does this after sshd has the new file. A site bootstrapped earlier keeps
+`AuthorizedKeysFile .ssh/authorized_keys /etc/carrel-jump/%u` in `carrel-jump.conf`; the `Match` block
+overrides it for both users, so a line left in a keys file admits nobody.
 
-Repairing a damaged jump sidecar: `jump-sync.py` keeps the last accepted generation of each write in
-`/var/lib/carrel-jump/keys.gen` (the `sync` op) and `/var/lib/carrel-jump/certs.gen` (the `certs` op),
-each one decimal integer and a newline. A file that is not an integer in [0, 2^53) makes that write
-fail with `adapter_internal` ("unreadable generation file") on purpose, so a damaged file cannot
-reset the stale-write guard. To repair it, on the jump host as root, write a valid integer into the
-file and never delete it, because a missing file drops the guard. Use the last known good value, or
-the current clock in microseconds, which is never below what Carrel sends and always in range:
-`echo $(( $(date +%s) * 1000000 )) > /var/lib/carrel-jump/keys.gen` (same for `certs.gen`). Do not
-pick a value above the clock, or the jump host refuses Carrel's writes as stale until the clock
-catches up. No control plane restart is needed: the next reconcile sends a generation in range and
-the writes are accepted again. Check with `{"op": "status"}` or the next reconcile result.
+Going back to a release that pushed:
 
-Carrel spots one kind of damage itself. A refusal whose held value is more than 24 hours above
-both the clock and the last generation Carrel took is logged as `jump_sync_held_damaged`. Carrel
-does not resend above it, because that would climb to the top of the range. The writes stay
-`stale` or `keys_only` until the file is repaired as above.
+- `install-control.py rollback` puts the older binary back and runs the older release's
+  `configure-nodes.py`. That installs `jump-sync.py` and `jump-cert.py` in CT 102 again, from the copies
+  the node keeps in `/usr/local/lib/carrel` (a deploy never removes them), and the older control plane
+  pushes once they are there. Until then it logs `jump_sync_failed` (6 lines in the staging run), and
+  logins keep working through the login-time check.
+- After a failed deploy, the installer restores the older binary alone. That control plane logs
+  `jump_sync_failed` and answers `jump: unavailable`, because CT 102 no longer takes its push. Logins keep
+  working through the login-time check. Deploy again, or run the older stage's `configure-nodes.py`
+  (`/var/lib/carrel/go-upgrade-<stamp>/configure-nodes.py`) and restart carrel.
+- `bootstrap-platform.py` of this release writes `carrel-jump.conf` without the
+  `AuthorizedKeysFile ... /etc/carrel-jump/%u` line. Where it has run, an older release's pushed keys
+  file is not read after going back, and logins use the login-time check alone. Run the older release's
+  `bootstrap-platform.py` to get the line back.
+- `deploy-go.py --release` from a newer checkout still stages `jump-sync.py` and `jump-cert.py` when the
+  release archive has them, so 0.38.0 and older install as before.
 
 ## Telemetry
 

@@ -162,7 +162,6 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 	// go in it too: each machine gets its own alert, naming who did it.
 	slog.Warn(resetNotice(n, str(m["name"]), str(w["username"]), len(keys), restart), "event", "machine_access_reset", "tenant", n, "vmid", m["vmid"], "machine", m["name"], "actor", w["username"], "keys_added", len(keys), "restart", restart)
 	// The jump host admits a machine's keys.
-	e.syncJumpNow()
 	if restart {
 		if powerState(obj(e.Call(D{"op": "status", "machine": m}))) == "running" {
 			if attempt(func() { e.PowerMachine(m, D{"action": "shutdown"}, t) }) != nil {

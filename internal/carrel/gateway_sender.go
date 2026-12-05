@@ -23,7 +23,7 @@ type gatewaySenderStatus struct {
 }
 
 // gatewaySender sends gateway configs in generation order, off the writer
-// lock. It has its own mutex, like jumpMu and jumpGen in jump.go. Latest wins:
+// lock. It has its own mutex. Latest wins:
 // a config still queued or being retried is dropped when a newer one arrives.
 type gatewaySender struct {
 	send func(gatewaySync) error

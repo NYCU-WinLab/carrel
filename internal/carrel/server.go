@@ -354,24 +354,14 @@ func (p *Platform) Start() {
 		defer p.wg.Done()
 		p.deliverWebhooks(p.ctx)
 	}()
-	// Push the jump state once at start, so a revoke committed around the last
-	// shutdown does not wait for a node to answer the first reconcile.
-	p.execution(p.ctx).syncJumpUntilSynced()
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
 		for {
 			p.writer.Lock()
-			// The jump push goes after the writer is released: it can wait on
-			// jumpMu behind a send to a jump host that is down.
-			pushJump := false
 			err := attempt(func() {
 				e := p.execution(p.ctx)
 				if e.maintenanceReconciles() {
-					// Before the alumni pass: a suspension it makes reconciles,
-					// and its jump push must wait for the writer's release too.
-					e.deferJump = true
-					pushJump = true
 					e.ExpireGrants()
 					e.checkAlumniNow()
 					// Daily backups go to the queue as operations (#572).
@@ -400,9 +390,6 @@ func (p *Platform) Start() {
 				e.S.PruneOperations()
 			})
 			p.writer.Unlock()
-			if pushJump {
-				p.execution(p.ctx).syncJumpNow()
-			}
 			if err != nil {
 				slog.Error("reconcile_failed", "type", "maintenance")
 			}
@@ -432,10 +419,6 @@ func (p *Platform) Close() {
 		p.domainTimer.Stop()
 	}
 	p.domainMu.Unlock()
-	// Closing the jump queue first means no handler can p.wg.Add(1) while Wait runs.
-	p.jumpQueueMu.Lock()
-	p.jumpClosed = true
-	p.jumpQueueMu.Unlock()
 	p.cancel()
 	p.wg.Wait()
 }

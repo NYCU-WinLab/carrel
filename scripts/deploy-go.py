@@ -33,8 +33,10 @@ BINARIES = ("carrel", "carrel-deployd", "carrel-fetch")
 OPTIONAL = ("carrel-agent",)
 # install-control.py runs the release; the rest are the node programs it installs.
 SCRIPTS = ("install-control.py", "node-agent.py", "configure-reader.py", "configure-nodes.py",
-           "guest-report.py", "guest-access.py", "gateway-sync.py", "jump-sync.py", "jump-cert.py",
-           "jump-access.py")
+           "guest-report.py", "guest-access.py", "gateway-sync.py", "jump-access.py")
+# The jump host's push helpers, gone with the push (#1396). The installer of 0.38.0 and older still
+# installs them, so they are staged when the release has them.
+RETIRED = ("jump-sync.py", "jump-cert.py")
 # The firewall check and the two installers it renders from; a release from before #1199 has none.
 FIREWALL_CHECK = ("firewall-drift.py", "install-network.py", "bootstrap-platform.py")
 # With --local: CT 100, its configuration and carrel's health endpoint there.
@@ -263,6 +265,7 @@ def main():
         artifacts, scripts = args.artifacts.resolve(), ROOT / "scripts"
         revision = run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True).stdout.strip()
     sources = [artifacts / name for name in BINARIES] + [scripts / name for name in SCRIPTS]
+    sources += [scripts / name for name in RETIRED if (scripts / name).is_file()]
     # A development build is this checkout, which has the agent.
     checked = all((scripts / name).is_file() for name in FIREWALL_CHECK)
     if checked:

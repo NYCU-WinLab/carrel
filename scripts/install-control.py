@@ -38,11 +38,10 @@ LIB = Path("/usr/local/lib/carrel")
 # On the node.
 NODE_JSON = Path("/etc/carrel/node.json")
 SITE = Path("/etc/carrel/site.json")
-# jump-sync.py's generation records in CT 102 (issue #388).
-JUMP_GENS = ["/var/lib/carrel-jump/keys.gen", "/var/lib/carrel-jump/certs.gen"]
 TEMPLATES = Path("/etc/carrel/templates.json")
-HELPERS = {"guest-report.py": "644", "guest-access.py": "644", "gateway-sync.py": "644", "jump-sync.py": "644", "jump-cert.py": "644",
-           "jump-access.py": "644"}
+# The new jump-access.py in CT 102 while the deploy asks with it (#1396).
+JUMP_CHECK = "/usr/local/lib/carrel/jump-access.check"
+HELPERS = {"guest-report.py": "644", "guest-access.py": "644", "gateway-sync.py": "644", "jump-access.py": "644"}
 # Node programs that run: node-agent.py behind SSH, carrel-agent on a node whose
 # transport is agent (PLAN 8.6; configure-nodes.py starts it).
 EXECUTABLES = {"node-agent.py": "755", "carrel-agent": "755"}
@@ -430,14 +429,6 @@ def origin_host():
     return capture("pct", "exec", CT, "--", "python3", "-c", code).strip()
 
 
-def jump_site():
-    try:
-        return bool(json.loads(SITE.read_text()).get("ssh_jump"))
-    except (OSError, ValueError):
-        # Unknown: clearing records that may not exist costs nothing.
-        return True
-
-
 def healthy(version, host_name):
     for _ in range(30):
         try:
@@ -539,14 +530,6 @@ def undo(stage, stamp, before, had_release, configured, activated, retire_key=Fa
                 path.unlink()
         except OSError as error:
             print(f"WARNING: could not restore {path}: {error}", file=sys.stderr)
-    # The restored binary may send no "gen", which jump-sync.py refuses once a
-    # generation is recorded; carrel is stopped, so no write races this.
-    if (configured or activated) and jump_site():
-        cleared = subprocess.run(["pct", "exec", "102", "--", "rm", "-f", *JUMP_GENS], check=False)
-        if cleared.returncode:
-            print("WARNING: could not remove the jump generations; until they are removed, jump sync and "
-                  "certs writes (including revokes) are refused if the restored carrel predates gen. "
-                  "Run in CT 102: rm -f " + " ".join(JUMP_GENS), file=sys.stderr)
     if retire_key:
         # config.json is back to what it was; with every node there on the
         # agent the key configure-nodes.py just authorized goes, and it keeps
@@ -599,6 +582,103 @@ def check_config(stage):
                          + (((checked.stderr or "") + (checked.stdout or "")).strip()[-600:] or f"exit {checked.returncode}"))
 
 
+def jump_host():
+    """True when the site file names a jump host."""
+    try:
+        return bool(json.loads(SITE.read_text()).get("ssh_jump"))
+    except (OSError, ValueError):
+        return False  # configure-nodes.py reads the same file and says what is wrong with it
+
+
+# A jump host that hangs must not hold a deploy: each command in CT 102 gets this long.
+JUMP_WAIT = 60
+
+
+def ask_jump(stage):
+    """Run the staged helper's --check in CT 102 as nobody, the user sshd runs it as."""
+    run("pct", "push", "102", stage / "jump-access.py", JUMP_CHECK, "--perms", "755", timeout=JUMP_WAIT)
+    try:
+        return subprocess.run(["pct", "exec", "102", "--", "runuser", "-u", "nobody", "--", "python3",
+                               JUMP_CHECK, "--check"], capture_output=True, text=True, check=False, timeout=JUMP_WAIT)
+    finally:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            subprocess.run(["pct", "exec", "102", "--", "rm", "-f", JUMP_CHECK], check=False, timeout=JUMP_WAIT)
+
+
+def why(done):
+    return (done.stderr or "").strip()[-300:] or f"exit {done.returncode}"
+
+
+def check_jump(stage):
+    """Have the jump host ask the running control plane, as its sshd does at each login (#1369).
+
+    The jump host keeps no pushed keys or certificate map (#1396): if CT 102 cannot reach
+    /internal/jump-access, every login through it is refused, and nothing shows that until a
+    member tries. So the deploy asks first, before carrel stops.
+
+    Skipped where there is nothing to ask or nothing to lose: a site without a jump host, a
+    restore, a stopped or absent carrel, and a jump host no deploy has configured yet. Those
+    are asked once the new release serves (warn_jump).
+    """
+    if not jump_host():
+        return
+
+    def ok(*args):
+        return subprocess.run(["pct", "exec", *args], capture_output=True, check=False).returncode == 0
+
+    if ok(CT, "--", "test", "-e", str(RESTORING)) or not ok(CT, "--", "systemctl", "is-active", "--quiet", "carrel"):
+        return
+    kept = "The control plane was not stopped and the running release keeps serving."
+    known = ("if test -e /etc/carrel-jump/access-token || test -e /usr/local/lib/carrel/jump-sync.py; "
+             "then echo configured; else echo new; fi")
+    stuck = SystemExit(f"The jump host (CT 102) did not finish a command in {JUMP_WAIT} seconds. This release keeps "
+                       "no pushed keys on the jump host, so the deploy must see it ask the control plane first. "
+                       f"{kept} Check CT 102, then deploy again.")
+    try:
+        probe = subprocess.run(["pct", "exec", "102", "--", "sh", "-c", known], capture_output=True, text=True,
+                               check=False, timeout=JUMP_WAIT)
+    except subprocess.TimeoutExpired:
+        raise stuck from None
+    state = (probe.stdout or "").strip()
+    if probe.returncode or state not in ("configured", "new"):
+        # A jump host that cannot run a command is not one "no deploy has configured yet".
+        raise SystemExit(f"Cannot run a command in the jump host (CT 102): {why(probe)}. This release keeps no "
+                         "pushed keys on the jump host, so the deploy must see it ask the control plane first. "
+                         f"{kept} Start CT 102 (pct start 102), then deploy again.")
+    if state == "new":
+        return
+    try:
+        checked = ask_jump(stage)
+    except subprocess.TimeoutExpired:
+        raise stuck from None
+    if checked.returncode:
+        raise SystemExit("The jump host (CT 102) got no answer from the control plane's /internal/jump-access ("
+                         f"{why(checked)}). This release keeps no pushed keys on the jump host, so every login "
+                         f"through it would be refused. {kept} Check that the running release is "
+                         "0.35.0 or newer, that bootstrap-platform.py --firewall has run (CT 102 must reach "
+                         "10.200.0.3:8080), and that /etc/carrel-jump/access-url and access-token exist in CT 102; "
+                         "then deploy again.")
+
+
+def warn_jump(stage):
+    """Ask again at the end of the deploy, and only say what it found.
+
+    This is the first check for a first install, a restore and a jump host this deploy configured.
+    The release is already serving and its agents are up, so a failure here is a warning: putting
+    the older release back would not bring the logins back either.
+    """
+    if not jump_host():
+        return
+    try:
+        problem = why(checked) if (checked := ask_jump(stage)).returncode else ""
+    except (subprocess.SubprocessError, OSError) as error:
+        problem = f"the check did not run: {type(error).__name__}"
+    if problem:
+        print(f"WARNING: the jump host (CT 102) gets no answer from the control plane ({problem}). Every login "
+              "through the jump host is refused until it does. See 'SSH jump host' in docs/operator-handbook.md.",
+              file=sys.stderr)
+
+
 def install(stage, version):
     stamp = stage.name.removeprefix("go-upgrade-")
     for name, expected in json.loads((stage / "hashes.json").read_text()).items():
@@ -620,6 +700,7 @@ def install(stage, version):
     host_name = origin_host()
     ct_command("preflight")
     check_config(stage)
+    check_jump(stage)
     # A first install has no units yet; stopping them is then a no-op.
     for unit in ("carrel-backup.timer", "carrel-backup.service", "carrel"):
         subprocess.run(["pct", "exec", CT, "--", "systemctl", "stop", unit], capture_output=True, check=False)
@@ -693,6 +774,8 @@ def install(stage, version):
     print(retired.stdout.strip())
     for old in sorted(p for p in stage.parent.glob("go-upgrade-*") if p != stage)[: -(KEEP - 1)]:
         shutil.rmtree(old)
+    # After everything the site needs: a jump host that does not answer holds nothing up.
+    warn_jump(stage)
 
 
 def agents(stage):

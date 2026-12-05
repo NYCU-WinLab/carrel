@@ -97,18 +97,8 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-const jumpTarget = "carrel-jump"
-
-// jumpTimeout bounds every request to the jump host. A variable so tests can shorten it.
-var jumpTimeout = 30 * time.Second
-
 // callTimeout bounds one call, whatever carries it.
 func callTimeout(request D, target string) time.Duration {
-	if target == jumpTarget {
-		// The jump helper only writes two small files; a hung jump host must
-		// not hold jumpMu for the node-sized timeouts.
-		return jumpTimeout
-	}
 	if request["op"] == "branch_copy" || request["op"] == "branch_data_copy" || request["op"] == "create" && (obj(request["machine"])["import_volume"] != nil || obj(request["machine"])["branch_of"] != nil) {
 		// A full copy of a database's disk (#644, #1376), up to the node's 2 hours.
 		// Hashing and importing up to 20 GB over NFS (PLAN 7.8).
