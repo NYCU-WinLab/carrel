@@ -1,9 +1,12 @@
 package carrel
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -161,6 +164,137 @@ func TestGatewaySenderRetryExhausted(t *testing.T) {
 	// The next Submit starts again.
 	s.Submit(testSync("b"))
 	waitSender(t, func() bool { return calls.Load() == 8 })
+}
+
+// senderLogs captures the default logger and returns the level of each
+// gateway_send_failed line so far.
+func senderLogs(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(lockedWriter{&mu, &buf}, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var levels []string
+		for _, line := range strings.Split(buf.String(), "\n") {
+			if !strings.Contains(line, "gateway_send_failed") {
+				continue
+			}
+			for _, f := range strings.Fields(line) {
+				if strings.HasPrefix(f, "level=") {
+					levels = append(levels, strings.TrimPrefix(f, "level="))
+				}
+			}
+		}
+		return levels
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (l lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+// #1458: four failed attempts at one config are one outage, so one ERROR.
+func TestGatewaySenderLogsOneErrorForOneOutage(t *testing.T) {
+	fastGatewayRetry(t)
+	levels := senderLogs(t)
+	var delivered atomic.Value
+	s := newGatewaySender(func(gatewaySync) error { return errors.New("down") }, &delivered)
+	idleAtEnd(t, s)
+	s.Submit(testSync("a"))
+	waitSender(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.running
+	})
+	if got := strings.Join(levels(), " "); got != "WARN WARN WARN ERROR" {
+		t.Fatalf("levels %q, want three WARN then one ERROR", got)
+	}
+}
+
+// A retry that delivers is no incident at all.
+func TestGatewaySenderLogsNoErrorWhenARetryDelivers(t *testing.T) {
+	fastGatewayRetry(t)
+	levels := senderLogs(t)
+	var delivered atomic.Value
+	var calls atomic.Int32
+	s := newGatewaySender(func(gatewaySync) error {
+		if calls.Add(1) < 3 {
+			return errors.New("down")
+		}
+		return nil
+	}, &delivered)
+	idleAtEnd(t, s)
+	gen := s.Submit(testSync("a"))
+	waitSender(t, func() bool { return s.Status().Delivered == gen })
+	if got := strings.Join(levels(), " "); got != "WARN WARN" {
+		t.Fatalf("levels %q, want two WARN", got)
+	}
+}
+
+// A send the shutdown itself cancelled is INFO and is not tried again.
+func TestGatewaySenderStopsQuietlyWhenTheProcessStops(t *testing.T) {
+	old := gatewayRetryDelays
+	gatewayRetryDelays = []time.Duration{time.Hour, time.Hour, time.Hour}
+	t.Cleanup(func() { gatewayRetryDelays = old })
+	levels := senderLogs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var delivered atomic.Value
+	var calls atomic.Int32
+	s := newGatewaySender(func(gatewaySync) error {
+		calls.Add(1)
+		cancel()
+		return errors.New("context canceled")
+	}, &delivered)
+	s.ctx = ctx
+	idleAtEnd(t, s)
+	s.Submit(testSync("a"))
+	waitSender(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.running
+	})
+	if got := strings.Join(levels(), " "); got != "INFO" || calls.Load() != 1 {
+		t.Fatalf("levels %q calls %d, want one INFO and one call", got, calls.Load())
+	}
+}
+
+// A stop during the wait for a retry ends the wait: nothing keeps the process alive.
+func TestGatewaySenderStopEndsTheWaitForARetry(t *testing.T) {
+	old := gatewayRetryDelays
+	gatewayRetryDelays = []time.Duration{time.Hour, time.Hour, time.Hour}
+	t.Cleanup(func() { gatewayRetryDelays = old })
+	levels := senderLogs(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var delivered atomic.Value
+	var calls atomic.Int32
+	s := newGatewaySender(func(gatewaySync) error {
+		calls.Add(1)
+		return errors.New("down")
+	}, &delivered)
+	s.ctx = ctx
+	idleAtEnd(t, s)
+	s.Submit(testSync("a"))
+	waitSender(t, func() bool { return calls.Load() == 1 && len(levels()) == 1 })
+	cancel()
+	waitSender(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.running
+	})
+	if got := strings.Join(levels(), " "); got != "WARN" || calls.Load() != 1 {
+		t.Fatalf("levels %q calls %d, want one WARN and one call", got, calls.Load())
+	}
 }
 
 func TestGatewaySenderNewerReplacesRetry(t *testing.T) {

@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -26,6 +27,9 @@ type gatewaySenderStatus struct {
 // a config still queued or being retried is dropped when a newer one arrives.
 type gatewaySender struct {
 	send func(gatewaySync) error
+	// ctx ends when the process stops; nil never ends. A send that fails after
+	// that is the shutdown itself, so it is not an incident and is not retried.
+	ctx context.Context
 	// delivered receives the fingerprints of the newest delivered config.
 	delivered *atomic.Value
 
@@ -102,8 +106,15 @@ func (s *gatewaySender) newer() bool {
 	return s.pending != nil
 }
 
+// stopping reports whether the process is shutting down.
+func (s *gatewaySender) stopping() bool { return s.ctx != nil && s.ctx.Err() != nil }
+
 // deliver tries g up to len(gatewayRetryDelays)+1 times. It gives up on g as
-// soon as a newer config is queued.
+// soon as a newer config is queued or the process stops.
+//
+// One outage is one ERROR (#1458): only the attempt that gives up on the
+// newest config is an incident. A failure a retry or a newer config still
+// covers is a WARN, and one during shutdown is INFO.
 func (s *gatewaySender) deliver(g gatewaySync, gen uint64) {
 	for attempt := 0; ; attempt++ {
 		err := s.send(g)
@@ -119,8 +130,16 @@ func (s *gatewaySender) deliver(g gatewaySync, gen uint64) {
 		}
 		replaced := s.pending != nil
 		s.mu.Unlock()
-		slog.Error("gateway_send_failed", "event", "gateway_send_failed", "generation", gen, "attempt", attempt+1, "error", err.Error())
-		if replaced || attempt >= len(gatewayRetryDelays) {
+		last := attempt >= len(gatewayRetryDelays)
+		level := slog.LevelWarn
+		switch {
+		case s.stopping():
+			level = slog.LevelInfo
+		case last && !replaced:
+			level = slog.LevelError
+		}
+		slog.Log(context.Background(), level, "gateway_send_failed", "event", "gateway_send_failed", "generation", gen, "attempt", attempt+1, "error", err.Error())
+		if replaced || last || s.stopping() {
 			return
 		}
 		if !s.pause(gatewayRetryDelays[attempt]) {
@@ -129,14 +148,21 @@ func (s *gatewaySender) deliver(g gatewaySync, gen uint64) {
 	}
 }
 
-// pause waits d and reports false when a newer config arrived meanwhile.
+// pause waits d and reports false when a newer config arrived meanwhile or the
+// process is stopping.
 func (s *gatewaySender) pause(d time.Duration) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
+	var stopped <-chan struct{}
+	if s.ctx != nil {
+		stopped = s.ctx.Done()
+	}
 	for {
 		select {
 		case <-t.C:
 			return !s.newer()
+		case <-stopped:
+			return false
 		case <-s.wake:
 			if s.newer() {
 				return false
