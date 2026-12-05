@@ -133,6 +133,7 @@ def archive(tmp_path, tag="v0.26.0"):
         "dist/carrel-agent",
         "scripts/node-agent.py",
         "scripts/guest-report.py",
+        "scripts/guest-access.py",
         "scripts/configure-reader.py",
     ):
         (top / rel).parent.mkdir(parents=True, exist_ok=True)

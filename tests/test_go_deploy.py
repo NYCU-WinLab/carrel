@@ -58,6 +58,7 @@ def test_deploy_stages_the_release_and_runs_the_installer_on_the_host(tmp_path, 
         "configure-nodes.py",
         "configure-reader.py",
         "guest-report.py",
+        "guest-access.py",
         "gateway-sync.py",
         "jump-sync.py",
         "jump-cert.py",
@@ -171,7 +172,14 @@ class Node:
         self.agent_stdout, self.journal = '{"agent": "absent"}', ""
         self.lib = tmp_path / "lib"
         self.lib.mkdir()
-        for name in ("node-agent.py", "guest-report.py", "gateway-sync.py", "jump-sync.py", "jump-cert.py"):
+        for name in (
+            "node-agent.py",
+            "guest-report.py",
+            "guest-access.py",
+            "gateway-sync.py",
+            "jump-sync.py",
+            "jump-cert.py",
+        ):
             (self.lib / name).write_text("old " + name)
         monkeypatch.setattr(module, "LIB", self.lib)
         monkeypatch.setattr(module, "run", self.run)
@@ -232,6 +240,7 @@ def staged(tmp_path, tamper=False):
         "configure-reader.py",
         "configure-nodes.py",
         "guest-report.py",
+        "guest-access.py",
         "gateway-sync.py",
         "jump-sync.py",
         "jump-cert.py",

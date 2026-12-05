@@ -76,36 +76,6 @@ def collect(config):
     }
 
 
-# Who may log in with a lab certificate (machine_access): Carrel answers each
-# report with the whole list, and this file follows it. Only a list of plain
-# usernames and project groups is written; anything else keeps the file.
-PRINCIPALS = Path("/etc/ssh/principals/user")
-PRINCIPAL = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}|project:[a-z0-9][a-z0-9-]{0,62}")
-
-
-def current_principals():
-    try:
-        return [line for line in PRINCIPALS.read_text().splitlines() if line]
-    except (OSError, ValueError):
-        return None
-
-
-def apply_principals(wanted):
-    if (
-        not isinstance(wanted, list)
-        or not wanted
-        or len(wanted) > 51
-        or not all(isinstance(p, str) and PRINCIPAL.fullmatch(p) for p in wanted)
-    ):
-        return
-    if wanted == current_principals() or not PRINCIPALS.parent.is_dir():
-        return
-    staged = PRINCIPALS.with_name(".user.carrel")
-    staged.write_text("".join(p + "\n" for p in wanted))
-    os.chmod(staged, 0o644)
-    os.replace(staged, PRINCIPALS)
-
-
 # Database certificates (#644). A database machine trusts the carrel
 # database CA and keeps a server certificate and the rules of who may log in
 # with a client certificate; a machine let in keeps a client certificate per
@@ -373,7 +343,6 @@ def apply_database(answer):
 def main():
     config = json.loads(Path("/etc/carrel/guest.json").read_text())
     report = collect(config)
-    report["principals"] = current_principals()
     # The control plane grants database access only to a reporter that asks
     # for certificates (#1258).
     report["features"] = ["database_certificates"]
@@ -395,8 +364,6 @@ def main():
             answer = json.loads(response.read(1 << 16))
         except ValueError:
             return
-    if isinstance(answer, dict) and "principals" in answer:
-        apply_principals(answer["principals"])
     if isinstance(answer, dict):
         try:
             apply_database(answer)
