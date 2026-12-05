@@ -75,13 +75,8 @@ type Platform struct {
 	writer    sync.Mutex
 	// remembered is the digest of the plugin tools last written to the
 	// site table (rememberPluginTools).
-	rememberMu sync.Mutex
-	remembered string
-	// backfilling holds the VMIDs whose disk machine_ca_backfill is writing
-	// with the writer released. Dry runs read it without the writer, so it
-	// has its own lock: use markBackfill, isBackfilling and backfillVMIDs.
-	backfilling  map[int]bool
-	backfillMu   sync.Mutex
+	rememberMu   sync.Mutex
+	remembered   string
 	snapshotting sync.Mutex
 	originRetry  backoff
 	// renewals holds a backoff per certificate lineage (#1435).
@@ -200,7 +195,7 @@ type Execution struct {
 
 func NewPlatform(s *Store, b Backend, c Config) *Platform {
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &Platform{Store: s, Backend: b, Config: c, HTTP: &http.Client{Timeout: 20 * time.Second}, ctx: ctx, cancel: cancel, reports: map[int]chan struct{}{}, backfilling: map[int]bool{}, netboxKick: make(chan struct{}, 1), maintainKick: make(chan struct{}, 1), domainKick: make(chan struct{}, 1)}
+	p := &Platform{Store: s, Backend: b, Config: c, HTTP: &http.Client{Timeout: 20 * time.Second}, ctx: ctx, cancel: cancel, reports: map[int]chan struct{}{}, netboxKick: make(chan struct{}, 1), maintainKick: make(chan struct{}, 1), domainKick: make(chan struct{}, 1)}
 	// One site per process: the zone and the public name are fixed at start.
 	// LoadConfig requires domain; a config built in code without one keeps
 	// the zone already set.

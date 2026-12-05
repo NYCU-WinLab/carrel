@@ -1879,7 +1879,7 @@ are usable.
 | DNS and certificates | none (used by public entry and by the control plane's own name) | control plane module, off where the site configures no DNS provider (feature `site_names`) | a DNS provider account and an ACME directory |
 | Apps | `app_*`, `runner_*` | control plane module | nothing; publishing an app needs public entry |
 | NetBox sync | none (background) | control plane module | a NetBox |
-| Lab identity | `machine_ca_backfill`, portal keys, the alumni schedule | control plane module | the lab SSH user CA, the portal, a Keycloak group |
+| Lab identity | portal keys, the alumni schedule | control plane module | the lab SSH user CA, the portal, a Keycloak group |
 | Import from another host | `machine_import`, `source_add` | control plane module | a source Proxmox host |
 | Snapshot | `snapshot_create`, `_list`, `_delete`, `_rollback` | plugin | ZFS or LVM-thin |
 | Freeze | `machine_freeze`, `machine_thaw` | plugin | backup storage |

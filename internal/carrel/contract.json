@@ -3105,76 +3105,6 @@
       }
     },
     {
-      "name": "machine_ca_backfill",
-      "description": "Admin: make stopped VMs created before the lab SSH user CA trust it. Per VM, the node writes the CA files into the disk, and only then the record gets ssh_user_ca, ca_principals and ca_sync pull; a failure leaves the record unchanged, so running it again retries. VMs that already trust the CA, CTs, running VMs, VMs with a queued or running operation, ISO installs, VMs with service_ports and VMs with snapshots (a rollback would undo the backfill; delete them and run again) are skipped with a message. Give tenant and machine for one VM, tenant alone for all its VMs, or neither for every tenant. A personal tenant needs owner, the owner's portal username, and its VMs are skipped unless owner matches the tenant slug (alias_confirmed waives only this slug check). A personal tenant with no recorded username is skipped unless the Keycloak lookup succeeds and user:<sub> equals the tenant subject; a recorded username that differs from owner also refuses, and so does a tenant with more than one recorded username. A personal tenant with more than one recorded username is always skipped, whatever owner and alias_confirmed say. A project tenant uses project:<name>. dry_run lists what would change.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "tenant": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{0,31}$"
-          },
-          "machine": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 32
-          },
-          "owner": {
-            "type": "string",
-            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
-            "description": "Portal username of the owner of a personal tenant."
-          },
-          "alias_confirmed": {
-            "type": "boolean",
-            "default": false,
-            "description": "The administrator confirms that owner owns this personal tenant although its slug does not match, for a slug assigned by an administrator. It waives only the slug check: a recorded username that differs from owner still refuses, so does a tenant with more than one recorded username, and with no record the Keycloak sub must still match the tenant subject. Needs tenant and owner; only for a personal tenant, a project tenant is refused as invalid. The audit log records it."
-          },
-          "idempotency_key": {
-            "type": "string",
-            "minLength": 8,
-            "maxLength": 128,
-            "description": "Reuse to retry a lost submission with identical arguments."
-          },
-          "dry_run": {
-            "type": "boolean",
-            "default": false,
-            "description": "Preview only: lists each VM and what would happen, writes nothing."
-          },
-          "detail": {
-            "type": "string",
-            "enum": [
-              "summary",
-              "full"
-            ],
-            "default": "summary",
-            "description": "summary (default) or full."
-          }
-        },
-        "additionalProperties": false,
-        "if": {
-          "properties": {
-            "alias_confirmed": {
-              "const": true
-            }
-          },
-          "required": [
-            "alias_confirmed"
-          ]
-        },
-        "then": {
-          "required": [
-            "tenant",
-            "owner"
-          ]
-        }
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "openWorldHint": false
-      }
-    },
-    {
       "name": "machine_unfence",
       "description": "Admin: clear a machine's plugin fence. A plugin operation whose run may still be writing the guest's disk leaves the machine fenced: nothing else runs on it, and a retry of that operation is the usual way out. Use this when the retry cannot settle the run. carrel reads the node first and refuses while the guest holds a Proxmox lock or has an active task; a lock with no task is named with the unlock command to run after checking the guest. The fenced operation ends: operation_retry refuses it, and the action must be submitted again. confirm must equal the machine name. dry_run shows the node's answer without clearing the fence.",
       "inputSchema": {
@@ -6284,7 +6214,6 @@
   "admin_tools": [
     "domain_proxy",
     "domain_transfer",
-    "machine_ca_backfill",
     "machine_unfence",
     "plugin_record_forget",
     "machine_migrate",
@@ -6330,7 +6259,6 @@
     "machine_freeze",
     "machine_media",
     "machine_migrate",
-    "machine_ca_backfill",
     "machine_unfence",
     "plugin_record_forget",
     "machine_nic_attach",
@@ -6641,7 +6569,6 @@
     "admin": [
       "domain_proxy",
       "domain_transfer",
-      "machine_ca_backfill",
       "machine_unfence",
       "plugin_record_forget",
       "machine_migrate",

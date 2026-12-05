@@ -158,7 +158,7 @@ What to run is one of 2 things:
 | Freeze | The release's `freeze.tar.gz` under `plugins` in the site file, and `/etc/carrel/plugins/freeze.env` on each node | `scripts/configure-freeze-plugin.py` on each node, then `deploy-go.py --host` (see [The freeze plugin](#the-freeze-plugin)) | A PVE storage for backups, shared on a cluster; a Proxmox Backup Server also verifies them | `sites[].features.machine_freeze` is available |
 | NetBox | `netbox` in `config.json`, with `"enabled": true` | Restart carrel | NetBox 4.5 or later with the cluster, the owner and the `vmid` custom field (see [NetBox sync](#netbox-sync)) | `control_plane.netbox` is available, and `machine_get` shows `netbox.last_synced` |
 | Telemetry | `telemetry_url`, and `telemetry_token_file` for a collector that needs a token, in `config.json` | Restart carrel | An OTLP/HTTP collector (see [Telemetry](#telemetry)) | `control_plane.telemetry` is available, and the collector receives `service.name=carrel` |
-| Lab SSH user CA | `ssh_user_ca` in `config.json` | Restart carrel; `machine_ca_backfill` for machines made before | A user CA that signs your members' keys (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.ssh_user_ca` is available, and a new machine's `machine_get` shows `ssh_user_ca` |
+| Lab SSH user CA | `ssh_user_ca` in `config.json` | Restart carrel; a VM made before the CA takes it from `machine_reset_access` | A user CA that signs your members' keys (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.ssh_user_ca` is available, and a new machine's `machine_get` shows `ssh_user_ca` |
 | Portal keys | `portal_keys_url` and `portal_keys_token_file` in `config.json` | Restart carrel | A portal that serves members' SSH keys (see [Keys from the portal](#keys-from-the-portal)) | `control_plane.portal_keys` is available, and a machine made with no key trusts the member's portal key |
 | Alumni schedule | `keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` in `config.json` | Restart carrel | A confidential Keycloak client with the `view-users` role (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.alumni_schedule` is available, and the log has no `alumni_check_unknown` |
 | IPv6 | `ipv6` in the site file and `ipv6_prefix` in `config.json`, the same prefix | `deploy-go.py --host`, then restart carrel | A routed IPv6 prefix (/32 to /52) and a WireGuard peer that routes it | `sites[].features.ipv6` is available, and `machine_create` with `ipv6=true` works |
@@ -1512,40 +1512,38 @@ win over an image drop-in sorted after `40-`, such as `45-tenant-ssh-policy.conf
 must keep certificate login off should not be given `ssh_user_ca`. Who may log in is unchanged:
 the principals still come from Carrel at login.
 
-The node op `ca_backfill` writes the same files into an existing, stopped VM's disk. It attaches the
-disk with `qemu-nbd` and mounts the root partition on the node, so the node kernel parses a
-filesystem the tenant controls. The mount is read-write only (needed for the write) with
-`nodev,nosuid,noexec`, plus `errors=remount-ro` on ext4. Nodes must run a patched kernel before the
-maintenance-window run (#443).
+A VM made before the lab CA has no CA files. Its owner runs `machine_reset_access`, or recreates
+the machine. The reset writes the CA key, the 2 sshd drop-ins, `guest-access.py` and
+`/etc/carrel/guest.json` at the next boot, together with the keys. The answer then has
+`ca: installed`, and the machine record gets `ssh_user_ca`, `ca_principals` (the caller's
+principal, by the same rule as a new VM) and `ca_sync: pull`. A reset skips the CA for a VM that
+already has `ssh_user_ca` and for a caller without a portal username. A reset is only for a VM
+that Carrel configures through cloud-init, so a CT made before the CA is recreated.
 
-The admin tool `machine_ca_backfill` calls it per VM: it skips a VM that already has `ssh_user_ca`, a
-CT, a running VM, a VM with a queued or running operation, an ISO install, a VM with
-`service_ports` and a VM with snapshots (a rollback restores a pre-backfill disk that never pulls; delete
-the snapshots, then run it again); after the node op succeeds it saves
-`ssh_user_ca`, `ca_principals` and `ca_sync: pull`, so a failure leaves the record old and a second run
-retries. A personal tenant does not record its owner's portal username, so the call names it in `owner`,
-and a VM is skipped unless that username's slug is the tenant's slug. For a tenant whose slug an
-administrator assigned, `alias_confirmed: true` waives only that slug gate; it needs `tenant` and
-`owner`, is only for a personal tenant (a project tenant is refused as `invalid`), applies to every eligible VM of the tenant when `machine` is omitted, and is recorded in the
-audit log. A lossless recorded username (a saved key's `by`, or `ca_principals` of a live or frozen VM
-created with the CA) that contradicts `owner` still refuses, flag or not, and so does a tenant that records more
-than one distinct username (an administrator must resolve its records first). A personal tenant with no recorded
-username is skipped unless the Keycloak lookup succeeds and `user:<sub>` equals the tenant subject, flag or
-not; the lookup runs at most once per call and a failure is remembered for that call; a project tenant gets `project:<name>`. Give `tenant` and `machine` for one VM, `tenant` alone for all
-its VMs, or neither for every tenant; `dry_run` lists what would change.
+The old admin backfill tool and its node op, which mounted a stopped VM's disk on the node, are
+gone, so the node kernel no longer parses a filesystem the tenant controls. Existing guests keep
+the old principals path until their owners reset or recreate them: the `principals` answer, the
+carrel-keys puller and the principals file push stay while any machine created before the
+login-time helper exists.
 
-Maintenance window runbook for the backfill (#443). Prerequisite: `keycloak_url`, `keycloak_realm`,
-`keycloak_client_id` and `keycloak_client_secret_file` must be configured, and `keycloak_url` + `/realms/` +
-`keycloak_realm` must equal `issuer`. Without them every VM of a personal tenant with no username record is
-skipped (`sites/b09/config.example.json` has no such fields, add them).
+Check a reset on staging before a release that changes it. Reset a VM made without the CA, then:
+
+1. `machine_get` shows `ssh_user_ca`, `ca_principals` and `ca_sync` on the record.
+2. A lab certificate logs in as `user`.
+3. `machine_access` with `grant` lets a second member in, and `revoke` refuses the next login.
+4. The machine has a new `guest_reports` row after the boot.
+
+The alumni schedule and the portal username lookup need a Keycloak client. Prerequisite:
+`keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` must be
+configured, and `keycloak_url` + `/realms/` + `keycloak_realm` must equal `issuer`
+(`sites/b09/config.example.json` has no such fields, add them).
 
 The Keycloak client must be a separate one: the lookup uses the client credentials grant and then calls
 `GET /admin/realms/<realm>/users`, so it needs a confidential client with service accounts enabled, and its
 service account needs a narrow realm-management role (`view-users` or `query-users`). The checked-in
 `sites/b09/keycloak-client.json` (`carrel-mcp`) is public with service accounts disabled and cannot be reused.
-Provision the new client, put its secret in `keycloak_client_secret_file`, and before any downtime run a
-`dry_run` for one known tenant and confirm it reports `owner checked against Keycloak sub`. Startup validation
-passes without this, so a wrong client only shows up as skipped VMs.
+Provision the new client and put its secret in `keycloak_client_secret_file`. Startup validation
+passes without this, so a wrong client only shows up when the lookup runs.
 
 The alumni schedule (PLAN 10.3) uses the same client once an hour, and suspends a tenant whose grace has
 run out. A member has left when the account is disabled or gone, or is in `alumni_group` (default
@@ -1557,18 +1555,6 @@ admin API answers other calls, and any other failure changes nothing for that te
 deploy that carries the schedule, read the grace fields in `tenant_list`: a grace recorded more than
 `alumni_grace_days` ago suspends its tenant on the first pass if Keycloak still says it left. Bring one
 back with `tenant_resume`; its machines stay stopped.
-
-During the preflight `dry_run`, a running VM that passes the owner check still reports `skipped` with
-"stop it first". That is not an owner refusal; it only means the VM must be stopped before the real run.
-
-Read the `dry_run` messages before you stop any VM. Stop the VM, run `machine_ca_backfill` for it
-(use `dry_run` first; a VM with snapshots is skipped until an admin deletes them), start the VM, then check. Per VM, after start:
-
-1. `ssh_user_ca`, `ca_principals` and `ca_sync` are set on the machine record (`machine_get`).
-2. A lab certificate login with the principal succeeds.
-3. `machine_access` grants a second user and that user's login works; after a revoke the login fails
-   within about 15 seconds.
-4. The guest reports to carrel: the `guest_reports` row is fresh and comes from the new reporter.
 
 Never change the cloud-init instance id of a VM by hand: it reruns first boot and regenerates the host keys.
 A VM created after #1372 has a pinned id (`carrel-<uuid4>`) in its meta snippet
@@ -1584,7 +1570,7 @@ Staging check for the pinned id, on a new VM:
 3. Run `machine_reset_access`, then check again: first boot does run (`cloud-init status` shows a
    new run). The reset file keeps the host keys, so they stay the same.
 The `machine_access` message that tells owners to add files by hand applies only to a machine
-without `ca_sync`; once a VM is backfilled it has a puller and the message no longer applies.
+without `ca_sync`; a machine created with the CA has a puller and the message no longer applies.
 
 `machine_access` lets the tenant name other members who may log in with a certificate: grant and
 revoke take portal usernames, and the machine's principals file becomes its own principal followed
