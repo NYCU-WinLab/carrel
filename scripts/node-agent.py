@@ -2637,6 +2637,11 @@ GUEST_ACCESS = "/usr/lib/carrel/guest-access.py"
 GUEST_ACCESS_BEFORE = "/usr/local/lib/carrel/guest-access.py"
 
 
+# Replaces the file at $1 with stdin by rename, so a link there is replaced,
+# not followed. set -C: the new file is made new, never opened through a link.
+REPLACE_IN_PLACE = 'set -eC; t="$1.carrel-new"; rm -f "$t"; umask 022; cat > "$t"; chmod 755 "$t"; mv -f "$t" "$1"'
+
+
 def guest_access_helper():
     """The login-time helper a new guest runs (scripts/guest-access.py), as installed on this node."""
     return Path("/usr/local/lib/carrel/guest-access.py").read_text()
@@ -4485,12 +4490,9 @@ def action_locked(req):
         else:
             # Made by v0.36.0: its helper posts to a route that refused every
             # guest. Put the current one in its place, where its drop-in points.
-            staged = STATE / f"{vmid}-guest-access"
-            write(staged, guest_access_helper(), 0o600)
-            try:
-                run("pct", "push", vmid, staged, GUEST_ACCESS_BEFORE, "--perms", "755")
-            finally:
-                staged.unlink(missing_ok=True)
+            # Inside the CT and by rename, never through pct push: the CT's root
+            # may have made that path a link, and push would write where it points.
+            run("pct", "exec", vmid, "--", "sh", "-c", REPLACE_IN_PLACE, "sh", GUEST_ACCESS_BEFORE, input=guest_access_helper())
             return {"state": "applied"}
         staged = STATE / f"{vmid}-principals"
         write(staged, "".join(p + "\n" for p in lines))

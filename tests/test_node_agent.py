@@ -1725,8 +1725,12 @@ def test_a_ct_takes_principals_only_as_a_clean_list(monkeypatch):
     # A CT made by v0.36.0 has the helper under /usr/local/lib.
     calls.clear()
 
+    inputs = []
+
     def old_place(*a, **kw):
         calls.append(a)
+        if kw.get("input") is not None:
+            inputs.append(kw["input"])
         if "test" in a and module.GUEST_ACCESS in a:
             raise module.CommandFailure("test failed")
         return "status: running"
@@ -1738,9 +1742,25 @@ def test_a_ct_takes_principals_only_as_a_clean_list(monkeypatch):
     }
     # Its helper posts to the route v0.36.0 served, which refused every guest:
     # the current one replaces it in place, where its drop-in points.
-    pushes = [c for c in calls if c[:2] == ("pct", "push")]
-    assert len(pushes) == 1 and pushes[0][-3] == module.GUEST_ACCESS_BEFORE and pushes[0][-1] == "755"
-    assert not any(c[:2] == ("pct", "push") and "principals" in str(c) for c in calls)
+    replaced = [c for c in calls if "sh" in c and module.REPLACE_IN_PLACE in c]
+    assert len(replaced) == 1 and replaced[0][-1] == module.GUEST_ACCESS_BEFORE
+    assert inputs == ["helper"]
+    # Never pct push: a link the CT's root put there would be followed.
+    assert not any(c[:2] == ("pct", "push") for c in calls)
+
+
+def test_replace_in_place_replaces_a_link_instead_of_writing_through_it(tmp_path):
+    module = load("node-agent.py")
+    shared = tmp_path / "shared"
+    shared.write_text("keep")
+    target = tmp_path / "guest-access.py"
+    target.symlink_to(shared)
+    subprocess.run(
+        ["sh", "-c", module.REPLACE_IN_PLACE, "sh", str(target)], input="new", text=True, check=True
+    )
+    assert shared.read_text() == "keep"
+    assert not target.is_symlink() and target.read_text() == "new"
+    assert target.stat().st_mode & 0o777 == 0o755
 
 
 def test_the_guest_helper_sits_where_sshd_runs_it():
