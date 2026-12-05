@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -30,7 +31,7 @@ func (e *Execution) reconcilePrivateSites(sites []site, requests map[string]D) <
 			defer wg.Done()
 			defer e.P.privateSending.Delete(st.Name)
 			if failure := attempt(func() { bg.reconcileSite(st, requests[st.Name]) }); failure != nil {
-				slog.Warn("private_site_reconcile_failed", "site", st.Name, "node", st.first().Name, "error", failure)
+				logPrivateSiteFailure(bg.Ctx, "private_site_reconcile_failed", st.Name, st.first().Name, failure)
 			}
 		}()
 	}
@@ -57,7 +58,26 @@ func (e *Execution) reconcileSite(st site, request D) {
 	}
 	for _, n := range st.refs()[1:] {
 		if failure := attempt(func() { e.Call(merge(request, D{"first": false}), n.Target) }); failure != nil {
-			slog.Warn("private_site_follower_failed", "site", st.Name, "node", n.Name, "error", failure)
+			logPrivateSiteFailure(e.Ctx, "private_site_follower_failed", st.Name, n.Name, failure)
 		}
 	}
+}
+
+// logPrivateSiteFailure logs a failed send to a private site. The owner's
+// host is not the lab's, so an unreachable or slow one (adapter_timeout,
+// adapter_process_failed) is INFO, and so is any failure once the process
+// is stopping. Other failures stay WARN. The backend code is in the line.
+func logPrivateSiteFailure(ctx context.Context, msg, site, node string, failure any) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	code := ""
+	if f, ok := failure.(Failure); ok {
+		code = str(obj(f.Result["error"])["backend_code"])
+	}
+	level := slog.LevelWarn
+	if code == "adapter_timeout" || code == "adapter_process_failed" {
+		level = slog.LevelInfo
+	}
+	slog.Log(ctx, levelUnlessStopping(ctx, level), msg, "site", site, "node", node, "backend_code", code, "error", failure)
 }
