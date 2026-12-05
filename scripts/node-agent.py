@@ -4499,12 +4499,15 @@ def action_locked(req):
             if len(ca_req) != 2:
                 raise ValueError("ssh_user_ca and readiness_token go together")
             cm = {**m, **ca_req}
-            *key_files, dropin = ca_files(cm)
+            files = ca_files(cm)
+            key_files = [f for f in files if not f[0].startswith("/etc/ssh/sshd_config.d/")]
+            dropins = [f for f in files if f[0].startswith("/etc/ssh/sshd_config.d/")]
             extra = [
                 *({"path": f, "content": c, "permissions": "0644"} for f, c in key_files),
                 {"path": GUEST_ACCESS, "content": guest_access_helper(), "permissions": "0755"},
                 {"path": "/etc/carrel/guest.json", "content": guest_config(cm), "permissions": "0600"},
-                {"path": dropin[0], "content": dropin[1], "permissions": "0644"},
+                # The drop-ins turn trust on: last.
+                *({"path": f, "content": c, "permissions": "0644"} for f, c in dropins),
             ]
         write(path, reset_user_data(path.read_text(), new_keys, req.get("reset_id"), pinned, extra or None), 0o600)
         if pinned:
