@@ -55,6 +55,8 @@ def test_cloud_init_matches_all_managed_macs_without_configuring_raw_nics(monkey
         lambda path: (
             root / "scripts/guest-report.py"
             if path == "/usr/local/lib/carrel/guest-report.py"
+            else root / "scripts/guest-access.py"
+            if path == "/usr/local/lib/carrel/guest-access.py"
             else Path(path)
         ),
     )
@@ -1622,6 +1624,8 @@ def cloud_config(module, monkeypatch, m):
         lambda path: (
             root / "scripts/guest-report.py"
             if path == "/usr/local/lib/carrel/guest-report.py"
+            else root / "scripts/guest-access.py"
+            if path == "/usr/local/lib/carrel/guest-access.py"
             else Path(path)
         ),
     )
@@ -1637,9 +1641,15 @@ def test_a_vm_trusts_the_lab_ca_for_its_creator_before_sshd_starts(monkeypatch, 
     files = {f["path"]: f for f in config["write_files"]}
     assert files["/etc/ssh/ssh_user_ca.pub"]["content"] == USER_CA + "\n"
     assert files["/etc/ssh/sshd_config.d/50-carrel-user-ca.conf"]["content"] == (
-        "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/principals/%u\n"
+        "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
+        "AuthorizedPrincipalsCommand /usr/local/lib/carrel/guest-access.py principals %u\n"
+        "AuthorizedPrincipalsCommandUser root\n"
     )
-    assert files["/etc/ssh/principals/user"]["content"] == "alice\n"
+    # No principals file: sshd asks Carrel at login.
+    assert "/etc/ssh/principals/user" not in files
+    helper = Path(__file__).parents[1] / "scripts/guest-access.py"
+    assert files["/usr/local/lib/carrel/guest-access.py"]["content"] == helper.read_text()
+    assert files["/usr/local/lib/carrel/guest-access.py"]["permissions"] == "0755"
     assert all(files[p]["permissions"] == "0644" for p in files if p.startswith("/etc/ssh/"))
     # Keys stay: the CA is in addition to them.
     assert config["users"][0]["ssh_authorized_keys"] == [KEY]
@@ -1658,42 +1668,36 @@ def test_a_vm_without_a_lab_ca_gets_no_ca_files(monkeypatch):
     [
         {"ssh_user_ca": USER_CA + " comment", "ca_principals": ["alice"]},
         {"ssh_user_ca": USER_CA + "\nssh-ed25519 AAAA", "ca_principals": ["alice"]},
-        {"ssh_user_ca": USER_CA, "ca_principals": []},
-        {"ssh_user_ca": USER_CA, "ca_principals": ["alice\nroot"]},
-        {"ssh_user_ca": USER_CA, "ca_principals": ["../root"]},
-        {"ssh_user_ca": USER_CA, "ca_principals": ["project:"]},
-        {"ssh_user_ca": USER_CA, "ca_principals": ["project:Demo"]},
-        {"ssh_user_ca": USER_CA, "ca_principals": ["project:demo\nroot"]},
-        {"ssh_user_ca": USER_CA, "ca_principals": ["svc:demo"]},
     ],
 )
-def test_ca_files_refuse_anything_but_one_key_and_plain_usernames(bad):
+def test_ca_files_refuse_anything_but_one_key(bad):
     module = load("node-agent.py")
     with pytest.raises(ValueError):
-        module.ca_files({**MACHINE, **bad}, "user")
+        module.ca_files({**MACHINE, **bad})
 
 
-def test_a_ct_gets_the_ca_files_for_root():
+def test_ca_files_are_the_key_and_the_command_drop_in_last():
     module = load("node-agent.py")
-    files = dict(
-        module.ca_files({**MACHINE, "kind": "ct", "ssh_user_ca": USER_CA, "ca_principals": ["alice"]}, "root")
-    )
-    assert files["/etc/ssh/principals/root"] == "alice\n"
-
-
-def test_a_project_machine_admits_the_project_group():
-    module = load("node-agent.py")
-    files = dict(
-        module.ca_files({**MACHINE, "ssh_user_ca": USER_CA, "ca_principals": ["project:iii-edge-ai"]}, "user")
-    )
-    assert files["/etc/ssh/principals/user"] == "project:iii-edge-ai\n"
+    files = module.ca_files({**MACHINE, "ssh_user_ca": USER_CA, "ca_principals": ["project:iii-edge-ai"]})
+    assert [path for path, _ in files] == [
+        "/etc/ssh/ssh_user_ca.pub",
+        "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
+    ]
+    assert not any("principals/" in path or "iii-edge-ai" in content for path, content in files)
 
 
 def test_a_ct_takes_principals_only_as_a_clean_list(monkeypatch):
     module = load("node-agent.py")
     calls = []
     monkeypatch.setattr(module, "owned", lambda m, **kw: {})
-    monkeypatch.setattr(module, "run", lambda *a, **kw: calls.append(a) or "status: running")
+
+    def fake_run(*a, **kw):
+        calls.append(a)
+        if "test" in a:  # no guest-access.py: an old CT keeps its principals file
+            raise module.CommandFailure("test failed")
+        return "status: running"
+
+    monkeypatch.setattr(module, "run", fake_run)
     monkeypatch.setattr(module, "write", lambda *a, **kw: None)
     ct = {**MACHINE, "kind": "ct"}
     assert module.action({"machine": ct, "action": "principals", "principals": ["alice", "bob"]}) == {
@@ -1705,6 +1709,13 @@ def test_a_ct_takes_principals_only_as_a_clean_list(monkeypatch):
             module.action({"machine": ct, "action": "principals", "principals": bad})
     with pytest.raises(ValueError):
         module.action({"machine": MACHINE, "action": "principals", "principals": ["alice"]})
+    # A CT with guest-access.py asks Carrel at login: nothing to push.
+    calls.clear()
+    monkeypatch.setattr(module, "run", lambda *a, **kw: calls.append(a) or "status: running")
+    assert module.action({"machine": ct, "action": "principals", "principals": ["alice"]}) == {
+        "state": "applied"
+    }
+    assert not any(c[:2] == ("pct", "push") for c in calls)
 
 
 def test_guest_sets_prune_removes_only_sets_of_guests_that_left():
@@ -1788,7 +1799,11 @@ def backfill_setup(
         module,
         "Path",
         lambda p: (
-            root / "scripts/guest-report.py" if p == "/usr/local/lib/carrel/guest-report.py" else real_path(p)
+            root / "scripts/guest-report.py"
+            if p == "/usr/local/lib/carrel/guest-report.py"
+            else root / "scripts/guest-access.py"
+            if p == "/usr/local/lib/carrel/guest-access.py"
+            else real_path(p)
         ),
     )
 
@@ -1866,7 +1881,9 @@ def test_ca_backfill_writes_the_ca_files_and_reporter_and_is_idempotent(monkeypa
     }
     assert first[Path("etc/ssh/ssh_user_ca.pub")] == (CA + "\n", 0o644)
     assert first[Path("etc/ssh/sshd_config.d/50-carrel-user-ca.conf")][1] == 0o644
-    assert first[Path("etc/ssh/principals/user")] == ("alice\nproject:lab\n", 0o644)
+    assert not Path("etc/ssh/principals/user") in first
+    helper = Path(__file__).parents[1] / "scripts/guest-access.py"
+    assert first[Path("usr/local/lib/carrel/guest-access.py")] == (helper.read_text(), 0o755)
     reporter = Path(__file__).parents[1] / "scripts/guest-report.py"
     assert first[Path("usr/local/lib/carrel/guest-report.py")] == (reporter.read_text(), 0o755)
     assert len(first) == 5  # the four written files and the fixture os-release
@@ -1931,7 +1948,8 @@ def test_ca_backfill_does_not_follow_a_guest_symlink_out_of_the_disk(monkeypatch
     module, guest, _ = backfill_setup(monkeypatch, tmp_path)
     outside = tmp_path / "host-etc"
     outside.mkdir()
-    (guest / "etc/ssh/principals").symlink_to(outside)
+    (guest / "usr/local/lib").mkdir(parents=True)
+    (guest / "usr/local/lib/carrel").symlink_to(outside)
     with pytest.raises(OSError):
         module.ca_backfill(dict(MACHINE, ssh_user_ca=CA, ca_principals=["alice"]))
     assert list(outside.iterdir()) == []
@@ -2147,7 +2165,7 @@ def test_ca_backfill_fails_on_btrfs_without_a_root_subvolume(monkeypatch, tmp_pa
     assert len([c for c in calls if c[0] == "mount"]) == 1
 
 
-def test_ca_backfill_writes_the_principals_first_and_the_sshd_dropin_last(monkeypatch, tmp_path):
+def test_ca_backfill_writes_the_dropin_last(monkeypatch, tmp_path):
     module, _guest, _calls = backfill_setup(monkeypatch, tmp_path)
     order = []
     real = module.guest_write
@@ -2155,19 +2173,19 @@ def test_ca_backfill_writes_the_principals_first_and_the_sshd_dropin_last(monkey
         module, "guest_write", lambda root, path, *a: (order.append(path), real(root, path, *a))
     )
     module.ca_backfill(dict(MACHINE, ssh_user_ca=CA, ca_principals=["alice"]))
-    assert order[0] == "/etc/ssh/principals/user"
+    assert "/etc/ssh/principals/user" not in order
+    assert "/usr/local/lib/carrel/guest-access.py" in order
     assert order[-1] == "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf"
     assert order.index("/etc/ssh/ssh_user_ca.pub") < len(order) - 1
 
 
-def test_ca_backfill_does_not_write_the_dropin_when_the_principals_write_fails(monkeypatch, tmp_path):
+def test_ca_backfill_does_not_write_the_dropin_when_a_write_fails(monkeypatch, tmp_path):
     module, guest, _calls = backfill_setup(monkeypatch, tmp_path)
-    (guest / "etc/ssh/principals").mkdir(parents=True)
-    (guest / "etc/ssh/principals/user").mkdir()
+    (guest / "usr/local/lib/carrel").mkdir(parents=True)
+    (guest / "usr/local/lib/carrel/guest-access.py").mkdir()
     with pytest.raises(OSError):
         module.ca_backfill(dict(MACHINE, ssh_user_ca=CA, ca_principals=["alice"]))
     assert not (guest / "etc/ssh/sshd_config.d/50-carrel-user-ca.conf").exists()
-    assert not (guest / "etc/ssh/ssh_user_ca.pub").exists()
 
 
 def test_guest_write_keeps_writing_after_a_short_write(monkeypatch, tmp_path):
@@ -2443,6 +2461,8 @@ def created_user_file(monkeypatch, module, root):
         lambda path: (
             root / "scripts/guest-report.py"
             if path == "/usr/local/lib/carrel/guest-report.py"
+            else root / "scripts/guest-access.py"
+            if path == "/usr/local/lib/carrel/guest-access.py"
             else Path(path)
         ),
     )

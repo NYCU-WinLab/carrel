@@ -2628,23 +2628,40 @@ def keys(values):
 CA_PRINCIPAL = r"[a-z0-9][a-z0-9._-]{0,63}|project:[a-z0-9][a-z0-9-]{0,62}"
 
 
-def ca_files(m, user):
-    """The lab SSH user CA files for a new guest: the login user's principals
-    file, the CA key and the sshd drop-in. The drop-in is last: it is the only
-    file that turns trust on. Empty when Carrel has no CA set."""
-    ca, principals = m.get("ssh_user_ca"), m.get("ca_principals") or []
+GUEST_ACCESS = "/usr/local/lib/carrel/guest-access.py"
+
+
+def guest_access_helper():
+    """The login-time helper a new guest runs (scripts/guest-access.py)."""
+    return Path(GUEST_ACCESS).read_text()
+
+
+def ca_files(m):
+    """The lab SSH user CA files for a new guest: the CA key and the sshd
+    drop-in. Who may log in is not written: sshd asks guest-access.py at each
+    login. The drop-in is last: it is the only file that turns trust on. Empty
+    when Carrel has no CA set."""
+    ca = m.get("ssh_user_ca")
     if not ca:
         return []
     if not re.fullmatch(r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}", ca):
         raise ValueError("invalid SSH user CA")
-    if not principals or any(not re.fullmatch(CA_PRINCIPAL, str(p)) for p in principals):
-        raise ValueError("invalid certificate principal")
     return [
-        ("/etc/ssh/principals/" + user, "".join(str(p) + "\n" for p in principals)),
         ("/etc/ssh/ssh_user_ca.pub", ca + "\n"),
-        ("/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
-         "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\nAuthorizedPrincipalsFile /etc/ssh/principals/%u\n"),
+        (
+            "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
+            (
+                "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
+                f"AuthorizedPrincipalsCommand {GUEST_ACCESS} principals %u\n"
+                "AuthorizedPrincipalsCommandUser root\n"
+            ),
+        ),
     ]
+
+
+def guest_config(m):
+    """/etc/carrel/guest.json for a guest that has none yet: what the helper needs to ask Carrel."""
+    return json.dumps({"vmid": m["vmid"], "token": m["readiness_token"], "health_checks": m.get("health_checks", []), **report_base(m)})
 
 
 GUEST_BLOCKED_RPCS = "guest-exec,guest-exec-status,guest-file-open,guest-file-close,guest-file-read,guest-file-write,guest-file-seek,guest-file-flush,guest-set-user-password"
@@ -2707,7 +2724,8 @@ def cloud_init(m, *, prepared=False, environment="development", pin=False):
             {"path": "/etc/qemu/qemu-ga.conf", "content": "[general]\nblock-rpcs=" + blocked + "\n"},
             {"path": "/etc/sysctl.d/90-carrel.conf", "content": "vm.swappiness=10\n"},
             # Written before sshd first starts, so the first login can use a certificate.
-            *({"path": path, "content": content, "permissions": "0644"} for path, content in ca_files(m, "user")),
+            *({"path": path, "content": content, "permissions": "0644"} for path, content in ca_files(m)),
+            *([{"path": GUEST_ACCESS, "content": guest_access_helper(), "permissions": "0755"}] if ca_files(m) else []),
         ],
         "runcmd": [
             ["systemctl", "enable", "--now", "qemu-guest-agent", "fstrim.timer"],
@@ -3969,13 +3987,18 @@ def create(m):
         run("pct", "exec", vmid, "--", "sh", "-c", ct_mtu_command(guest_mtu(m)))
         if command := mirror_command(m["image"]):
             run("pct", "exec", vmid, "--", "sh", "-c", command)
-        if files := ca_files(m, "root"):
-            run("pct", "exec", vmid, "--", "mkdir", "-p", "/etc/ssh/principals", "/etc/ssh/sshd_config.d")
-            for i, (path, content) in enumerate(files):
+        if files := ca_files(m):
+            run("pct", "exec", vmid, "--", "mkdir", "-p", "/etc/ssh/sshd_config.d", "/etc/carrel", "/usr/local/lib/carrel", "/var/lib/carrel")
+            # The helper and its config go first; the drop-in, last in files, turns trust on.
+            files = [(GUEST_ACCESS, guest_access_helper(), "0755"), ("/etc/carrel/guest.json", guest_config(m), "0600"),
+                     *((path, content, "0644") for path, content in files)]
+            for i, (path, content, perms) in enumerate(files):
                 staged = STATE / f"{vmid}-ca-{i}"
-                write(staged, content)
-                run("pct", "push", vmid, staged, path, "--perms", "0644")
-                staged.unlink(missing_ok=True)
+                write(staged, content, 0o600)
+                try:
+                    run("pct", "push", vmid, staged, path, "--perms", perms)
+                finally:
+                    staged.unlink(missing_ok=True)
             # Ubuntu 24.04 starts sshd from ssh.socket on the first login, so
             # /run/sshd, which sshd -t needs, may not exist yet.
             run("pct", "exec", vmid, "--", "sh", "-c", "mkdir -p -m 0755 /run/sshd && sshd -t")
@@ -4207,11 +4230,12 @@ def ca_backfill_locked(m):
         raise ValueError("no root disk")
     if power_status(m) != "stopped":
         raise ValueError("stop the machine first")
-    files = ca_files(m, "user")
+    files = ca_files(m)
     if not files:
         raise ValueError("no SSH user CA is set")
     # the sshd drop-in stays last: any failure before it leaves sshd unchanged
     files.insert(-1, ("/usr/local/lib/carrel/guest-report.py", Path("/usr/local/lib/carrel/guest-report.py").read_text()))
+    files.insert(-1, (GUEST_ACCESS, guest_access_helper()))
     source = run("pvesm", "path", volume)
     device = free_nbd()
     # mount over a child of the 0700 temp dir: the mount hides the child's own
@@ -4441,6 +4465,12 @@ def action_locked(req):
             raise ValueError("invalid certificate principal")
         if "running" not in run("pct", "status", vmid):
             raise ValueError("the CT is not running")
+        # A CT made with guest-access.py asks Carrel at login and has no file.
+        try:
+            run("pct", "exec", vmid, "--", "test", "-x", GUEST_ACCESS)
+            return {"state": "applied"}
+        except CommandFailure:
+            pass
         staged = STATE / f"{vmid}-principals"
         write(staged, "".join(p + "\n" for p in lines))
         try:

@@ -41,7 +41,7 @@ SITE = Path("/etc/carrel/site.json")
 # jump-sync.py's generation records in CT 102 (issue #388).
 JUMP_GENS = ["/var/lib/carrel-jump/keys.gen", "/var/lib/carrel-jump/certs.gen"]
 TEMPLATES = Path("/etc/carrel/templates.json")
-HELPERS = {"guest-report.py": "644", "gateway-sync.py": "644", "jump-sync.py": "644", "jump-cert.py": "644",
+HELPERS = {"guest-report.py": "644", "guest-access.py": "644", "gateway-sync.py": "644", "jump-sync.py": "644", "jump-cert.py": "644",
            "jump-access.py": "644"}
 # Node programs that run: node-agent.py behind SSH, carrel-agent on a node whose
 # transport is agent (PLAN 8.6; configure-nodes.py starts it).

@@ -29,12 +29,20 @@ func TestAPrivateAgentRelaysItsGuestsReports(t *testing.T) {
 	if r := e.S.guestReport("10110"); r.InitializationStatus != "complete" {
 		t.Fatal("the report was not stored", r)
 	}
+	// guest-access.py on a private guest asks through the same relay (#1387).
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/sites/v1/agent/guest/access?node=s1-pve1", strings.NewReader(`{"source":"10.1.1.10","body":{"vmid":10110,"token":"TOKEN-alice"}}`)))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"principals":`) || !strings.Contains(w.Body.String(), `"keys":`) {
+		t.Fatal("an access relay", w.Code, w.Body.String())
+	}
 	for _, c := range []struct{ node, kind, source, body string }{
 		{"s1-pve1", "status", "10.1.1.11", report},                                         // not a machine there
 		{"s1-pve1", "status", "10.200.2.10", strings.ReplaceAll(report, "10110", "10210")}, // bob's lab guest
 		{"pve1", "status", "10.200.1.11", report},                                          // a lab node
 		{"s1-pve1", "other", "10.1.1.10", report},                                          // an unknown kind
 		{"s1-pve1", "status", "10.1.1.10", strings.ReplaceAll(report, "TOKEN-alice", "TOKEN-bob")},
+		{"s1-pve1", "access", "10.1.1.11", `{"vmid":10110,"token":"TOKEN-alice"}`}, // not a machine there
+		{"s1-pve1", "access", "10.1.1.10", `{"vmid":10110,"token":"TOKEN-bob"}`},
 	} {
 		if code := post(c.node, c.kind, c.source, c.body); code != 403 {
 			t.Error(c.node, c.kind, c.source, code)

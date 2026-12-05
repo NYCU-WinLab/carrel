@@ -225,7 +225,7 @@ if [[ -n $private && -n $agent_archive ]]; then
 	agent_version=${agent_version#v} # the version as the lab's release.json holds it
 	run install -d -m 755 "$lib" /var/lib/carrel
 	run install -m 755 "$unpacked/dist/carrel-agent" "$lib/carrel-agent"
-	for program in node-agent.py guest-report.py; do
+	for program in node-agent.py guest-report.py guest-access.py; do
 		run install -m 755 "$unpacked/scripts/$program" "$lib/$program"
 	done
 	run sh -c "printf '{\"version\": \"%s\"}\n' '$agent_version' > $lib/release.json"

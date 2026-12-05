@@ -44,7 +44,7 @@ import time
 from pathlib import Path
 
 SITE = Path("/etc/carrel/site.json")
-PROGRAMS = ["node-agent.py", "guest-report.py"]
+PROGRAMS = ["node-agent.py", "guest-report.py", "guest-access.py"]
 # The control plane reaches the gateway, the jump host and the off-site backup
 # with its service key, never with the node key, so the node key can go once
 # every node uses the agent (#606, #604).

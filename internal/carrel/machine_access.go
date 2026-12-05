@@ -68,7 +68,8 @@ func (e *Execution) caAccess(m D) D {
 		// Only a report made after the last change counts: an older one may
 		// show a list the VM has since replaced.
 		r := e.S.guestReport(m["vmid"])
-		if equal(r.Principals, want) && r.ReportedAt != nil && *r.ReportedAt > num(m["ca_changed_at"]) {
+		// A guest that asks Carrel at login (guest-access.py) reports no list: it has no file to differ.
+		if (r.Principals == nil || equal(r.Principals, want)) && r.ReportedAt != nil && *r.ReportedAt > num(m["ca_changed_at"]) {
 			out["applied"] = "applied"
 		} else {
 			out["applied"] = "pending"

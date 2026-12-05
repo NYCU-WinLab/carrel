@@ -1613,7 +1613,7 @@
             "agentToken": []
           }
         ],
-        "summary": "A private site's agent relays one guest request: kind status (a readiness report) or keys (a key pull), with the guest address it saw",
+        "summary": "A private site's agent relays one guest request: kind status (a readiness report), keys (a key pull) or access (guest-access.py at login), with the guest address it saw",
         "parameters": [
           {
             "name": "kind",
@@ -1623,7 +1623,8 @@
               "type": "string",
               "enum": [
                 "status",
-                "keys"
+                "keys",
+                "access"
               ]
             }
           },

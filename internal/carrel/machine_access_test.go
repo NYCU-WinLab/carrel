@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func caMachine(p *Platform, name string, vmid int, kind, sync string) D {
@@ -47,6 +48,18 @@ func TestMachineAccessOnAVM(t *testing.T) {
 	if a := accessOf(t, app.Call(ctx, "machine_access", D{"machine": "box"}, alice)); a["applied"] != "applied" {
 		t.Fatalf("applied: %s", encoded(a))
 	}
+	// A guest that asks at login reports no list and is applied by its next report.
+	accessOf(t, app.Call(ctx, "machine_access", D{"machine": "box", "grant": []any{"erin"}}, alice))
+	if a := accessOf(t, app.Call(ctx, "machine_access", D{"machine": "box"}, alice)); a["applied"] != "pending" {
+		t.Fatalf("pending: %s", encoded(a))
+	}
+	time.Sleep(20 * time.Millisecond)
+	e.GuestReport(report, str(m["ip"]))
+	if a := accessOf(t, app.Call(ctx, "machine_access", D{"machine": "box"}, alice)); a["applied"] != "applied" {
+		t.Fatalf("applied without a list: %s", encoded(a))
+	}
+	accessOf(t, app.Call(ctx, "machine_access", D{"machine": "box", "revoke": []any{"erin"}}, alice))
+	e.GuestReport(merge(report, D{"principals": []any{"alice", "bob", "carol"}}), str(m["ip"]))
 	// machine_get shows the same.
 	r := app.Call(ctx, "machine_get", D{"machine": "box"}, alice)
 	assertOK(t, r)
