@@ -1505,19 +1505,12 @@ access until their certificate expires (at most 24 hours). A VM gets `/etc/ssh/s
 for `root` at creation. ISO installs and images that serve their own ports get nothing. Existing
 machines are not changed. Without the setting nothing changes.
 
-Carrel also writes the same drop-in as `/etc/ssh/sshd_config.d/40-carrel-guest-access.conf`, to
-replace the one a v0.36.0 template baked in. sshd takes the first value it reads, so on a guest
-made with `ssh_user_ca` Carrel's CA settings (`TrustedUserCAKeys`, `AuthorizedPrincipalsCommand`)
-win over an image drop-in sorted after `40-`, such as `45-tenant-ssh-policy.conf`. An image that
-must keep certificate login off should not be given `ssh_user_ca`. Who may log in is unchanged:
-the principals still come from Carrel at login.
-
-A machine made before the lab CA has no CA files. `machine_ca_backfill` and the node op
-`ca_backfill`, which mounted a stopped VM's disk with `qemu-nbd` on the node, are gone, so the node
-kernel no longer parses a filesystem the tenant controls. The owner runs `machine_reset_access` on
-the VM, which installs the CA files on the next boot, or recreates the machine. Existing guests keep
-the old principals path until then: the `principals` answer, the carrel-keys puller and the
-principals file push stay while any machine created before the login-time helper exists.
+A machine made before the lab CA has no CA files: the old admin backfill tool and its node op,
+which mounted a stopped VM's disk with `qemu-nbd` on the node, are gone, so the node kernel no
+longer parses a filesystem the tenant controls. The owner runs `machine_reset_access` on the VM,
+which installs the CA files on the next boot, or recreates the machine. Existing guests keep the
+old principals path until then: the `principals` answer, the carrel-keys puller and the principals
+file push stay while any machine created before the login-time helper exists.
 
 The alumni schedule and the portal username lookup need a Keycloak client. Prerequisite:
 `keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` must be
