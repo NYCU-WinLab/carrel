@@ -59,7 +59,7 @@ def test_normal_answer(tmp_path, monkeypatch, capsys):
     serve(monkeypatch, GOOD, seen)
     assert run(module, capsys, "principals") == (0, "alice\nproject:demo\n")
     assert run(module, capsys, "keys") == (0, KEY + "\n")
-    assert seen[0] == ("http://10.1.1.1:8080/apps/v1/guest/access", {"vmid": 7, "token": "t"}, 5)
+    assert seen[0] == ("http://10.1.1.1:8080/internal/guest-access", {"vmid": 7, "token": "t"}, 5)
 
 
 def test_outage_inside_the_cache_window(tmp_path, monkeypatch, capsys):

@@ -2628,12 +2628,23 @@ def keys(values):
 CA_PRINCIPAL = r"[a-z0-9][a-z0-9._-]{0,63}|project:[a-z0-9][a-z0-9-]{0,62}"
 
 
-GUEST_ACCESS = "/usr/local/lib/carrel/guest-access.py"
+# Where the helper lives in a guest. sshd runs an AuthorizedPrincipalsCommand
+# only if every directory above it is root's, and an image may give /usr/local
+# to its user (a tarball unpacked with its owner kept), so it goes under
+# /usr/lib, which the distribution owns.
+GUEST_ACCESS = "/usr/lib/carrel/guest-access.py"
+# Before that it went under /usr/local/lib; a CT made then still has it there.
+GUEST_ACCESS_BEFORE = "/usr/local/lib/carrel/guest-access.py"
+
+
+# Replaces the file at $1 with stdin by rename, so a link there is replaced,
+# not followed. set -C: the new file is made new, never opened through a link.
+REPLACE_IN_PLACE = 'set -eC; t="$1.carrel-new"; rm -f "$t"; umask 022; cat > "$t"; chmod 755 "$t"; mv -f "$t" "$1"'
 
 
 def guest_access_helper():
-    """The login-time helper a new guest runs (scripts/guest-access.py)."""
-    return Path(GUEST_ACCESS).read_text()
+    """The login-time helper a new guest runs (scripts/guest-access.py), as installed on this node."""
+    return Path("/usr/local/lib/carrel/guest-access.py").read_text()
 
 
 def ca_files(m):
@@ -2646,16 +2657,17 @@ def ca_files(m):
         return []
     if not re.fullmatch(r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}", ca):
         raise ValueError("invalid SSH user CA")
+    dropin = (
+        "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
+        f"AuthorizedPrincipalsCommand {GUEST_ACCESS} principals %u\n"
+        "AuthorizedPrincipalsCommandUser root\n"
+    )
     return [
         ("/etc/ssh/ssh_user_ca.pub", ca + "\n"),
-        (
-            "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
-            (
-                "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
-                f"AuthorizedPrincipalsCommand {GUEST_ACCESS} principals %u\n"
-                "AuthorizedPrincipalsCommandUser root\n"
-            ),
-        ),
+        # A template prepared by v0.36.0 has this file, pointing at the old
+        # helper path, and sshd takes the first value it reads: overwrite it.
+        ("/etc/ssh/sshd_config.d/40-carrel-guest-access.conf", dropin),
+        ("/etc/ssh/sshd_config.d/50-carrel-user-ca.conf", dropin),
     ]
 
 
@@ -4019,7 +4031,7 @@ def create(m):
         if command := mirror_command(m["image"]):
             run("pct", "exec", vmid, "--", "sh", "-c", command)
         if files := ca_files(m):
-            run("pct", "exec", vmid, "--", "mkdir", "-p", "/etc/ssh/sshd_config.d", "/etc/carrel", "/usr/local/lib/carrel", "/var/lib/carrel")
+            run("pct", "exec", vmid, "--", "mkdir", "-p", "/etc/ssh/sshd_config.d", "/etc/carrel", "/usr/lib/carrel", "/var/lib/carrel")
             # The helper and its config go first; the drop-in, last in files, turns trust on.
             files = [(GUEST_ACCESS, guest_access_helper(), "0755"), ("/etc/carrel/guest.json", guest_config(m), "0600"),
                      *((path, content, "0644") for path, content in files)]
@@ -4264,9 +4276,9 @@ def ca_backfill_locked(m):
     files = ca_files(m)
     if not files:
         raise ValueError("no SSH user CA is set")
-    # the sshd drop-in stays last: any failure before it leaves sshd unchanged
-    files.insert(-1, ("/usr/local/lib/carrel/guest-report.py", Path("/usr/local/lib/carrel/guest-report.py").read_text()))
-    files.insert(-1, (GUEST_ACCESS, guest_access_helper()))
+    # the 2 sshd drop-ins stay last: any failure before them leaves sshd unchanged
+    files.insert(-2, ("/usr/local/lib/carrel/guest-report.py", Path("/usr/local/lib/carrel/guest-report.py").read_text()))
+    files.insert(-2, (GUEST_ACCESS, guest_access_helper()))
     source = run("pvesm", "path", volume)
     device = free_nbd()
     # mount over a child of the 0700 temp dir: the mount hides the child's own
@@ -4517,6 +4529,17 @@ def action_locked(req):
             return {"state": "applied"}
         except CommandFailure:
             pass
+        try:
+            run("pct", "exec", vmid, "--", "test", "-x", GUEST_ACCESS_BEFORE)
+        except CommandFailure:
+            pass
+        else:
+            # Made by v0.36.0: its helper posts to a route that refused every
+            # guest. Put the current one in its place, where its drop-in points.
+            # Inside the CT and by rename, never through pct push: the CT's root
+            # may have made that path a link, and push would write where it points.
+            run("pct", "exec", vmid, "--", "sh", "-c", REPLACE_IN_PLACE, "sh", GUEST_ACCESS_BEFORE, input=guest_access_helper())
+            return {"state": "applied"}
         staged = STATE / f"{vmid}-principals"
         write(staged, "".join(p + "\n" for p in lines))
         try:

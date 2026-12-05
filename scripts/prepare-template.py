@@ -24,7 +24,8 @@ MIN_FREE = 6 * 1024**3
 ENV = dict(os.environ)
 MIRROR = "deb.debian.org"
 HELPER = Path(__file__).with_name("guest-access.py")
-HELPER_PATH = "/usr/local/lib/carrel/guest-access.py"
+# Under /usr/lib: sshd refuses the command when a directory above it is not root's.
+HELPER_PATH = "/usr/lib/carrel/guest-access.py"
 # Certificate logins ask Carrel through the helper. The command runs as root:
 # the helper reads the readiness token in /etc/carrel/guest.json (0600) and
 # writes a root cache, so `nobody` could do neither and every login would fail
@@ -150,7 +151,8 @@ def main():
         if digest(node) != node_hash:
             raise RuntimeError("Node.js archive digest mismatch")
         extra = ["--copy-in", str(node) + ":/tmp", "--run-command",
-                 f"tar -xJf /tmp/{node_name} -C /usr/local --strip-components=1 && rm /tmp/{node_name}",
+                 # --no-same-owner: the archive's files belong to uid 1000, the guest's user.
+                 f"tar -xJf /tmp/{node_name} -C /usr/local --strip-components=1 --no-same-owner && rm /tmp/{node_name}",
                  "--run-command", "systemctl enable docker.service"]
         node_metadata = {"node_archive": node_name, "node_sha256": node_hash}
         verify += " && gcc --version && g++ --version && node --version && npm --version && docker --version && docker compose version && git --version"
@@ -164,9 +166,9 @@ def main():
         "--install", ",".join(packages),
         *extra,
         "--write", "/etc/qemu/qemu-ga.conf:[general]\nblock-rpcs=" + blocked + "\n",
-        "--mkdir", "/usr/local/lib/carrel",
-        "--copy-in", f"{HELPER}:/usr/local/lib/carrel",
-        "--run-command", f"chown root:root /usr/local/lib/carrel {HELPER_PATH} && chmod 0755 /usr/local/lib/carrel {HELPER_PATH}",
+        "--mkdir", "/usr/lib/carrel",
+        "--copy-in", f"{HELPER}:/usr/lib/carrel",
+        "--run-command", f"chown root:root /usr/lib/carrel {HELPER_PATH} && chmod 0755 /usr/lib/carrel {HELPER_PATH}",
         "--mkdir", "/etc/ssh/sshd_config.d",
         "--write", f"{SSHD_DROP_IN}:{SSHD_CONFIG}",
         "--write", "/etc/ssh/ssh_user_ca.pub:",

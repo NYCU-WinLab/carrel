@@ -22,6 +22,7 @@ func TestInternalPathsAreNotReachableThroughTheGateway(t *testing.T) {
 		{"POST", "/internal/guest-status"},
 		{"POST", "/internal/guest-keys"},
 		{"POST", "/internal/jump-access"},
+		{"POST", "/internal/guest-access"},
 	} {
 		req := httptest.NewRequest(c.method, "http://carrel.test"+c.path, strings.NewReader(`{}`))
 		req.RemoteAddr = "10.200.0.2:40000"

@@ -143,11 +143,11 @@ def test_minimal_preparation_does_not_fetch_development_tools(tmp_path, monkeypa
     custom = [c for c in calls if c[0] == "virt-customize" and "--copy-in" in c]
     assert len(custom) == 1
     args = [str(a) for a in custom[0]]
-    assert any(a.endswith("guest-access.py:/usr/local/lib/carrel") for a in args)
+    assert any(a.endswith("guest-access.py:/usr/lib/carrel") for a in args)
     dropin = next(a for a in args if a.startswith(module.SSHD_DROP_IN + ":"))
     text = dropin.split(":", 1)[1]
     assert "AuthorizedPrincipalsCommandUser root\n" in text
-    assert "AuthorizedPrincipalsCommand /usr/local/lib/carrel/guest-access.py principals %u\n" in text
+    assert "AuthorizedPrincipalsCommand /usr/lib/carrel/guest-access.py principals %u\n" in text
     # No keys command: it would trust every saved tenant key as any account.
     assert "AuthorizedKeysCommand" not in text
     assert "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n" in text
