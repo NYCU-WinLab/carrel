@@ -3719,6 +3719,13 @@ def create(m):
         saved = {"marker": marker, "complete": False}
         if m["kind"] == "vm" and not m.get("iso_volume") and not m.get("import_volume"):
             saved["template"] = vm_template(m["image"])
+        if m["kind"] == "vm" and not m.get("iso_volume"):
+            # Decided once, with the manifest, so a retry and a database
+            # branch are pinned too (#1375). A meta file left by an earlier
+            # VM with this VMID (freeze destroys without this cleanup) must
+            # not hand over its id.
+            saved["pin"] = True
+            (SNIPPETS / f"carrel-{vmid}-meta.json").unlink(missing_ok=True)
         if m.get("branch_of"):
             # Checked before anything is made: the parent must still be the
             # tenant's machine on this node.
@@ -3792,9 +3799,10 @@ def create(m):
             "--nameserver",
             nameserver(n),
             "--cicustom",
-            # No pin=True yet (#1375): migration, thaw (#1377) and reset_access
-            # (#1379) must carry the meta file first, or a pinned VM breaks.
-            cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development")),
+            # A pinned instance id (#1375): new user-data never reruns first
+            # boot. A guest whose manifest predates the pin keeps the old id.
+            cloud_init(m, prepared=template["prepared"], environment=template.get("environment", "development"),
+                       pin=bool(saved.get("pin"))),
             *([] if m.get("service_ports") else ["--ciuser", "user", "--sshkeys", keyfile]),
             "--onboot",
             "1",
