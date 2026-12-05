@@ -396,3 +396,26 @@ func TestOriginRecordWaitsForAsynchronousDelivery(t *testing.T) {
 		t.Fatal(encoded(dns.writes))
 	}
 }
+
+func TestGatewaySenderStopsRetryWhenContextDone(t *testing.T) {
+	fastGatewayRetry(t)
+	var delivered atomic.Value
+	var calls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	s := newGatewaySender(func(gatewaySync) error {
+		calls.Add(1)
+		cancel()
+		return errors.New("context canceled")
+	}, &delivered)
+	s.ctx = ctx
+	idleAtEnd(t, s)
+	s.Submit(testSync("a"))
+	waitSender(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.running
+	})
+	if calls.Load() != 1 {
+		t.Fatalf("calls %d, want 1", calls.Load())
+	}
+}
