@@ -393,6 +393,15 @@ func TestAdapterTimeoutsFollowTheOperation(t *testing.T) {
 	}
 }
 
+// A branch's data disk copy gets the same ceiling as its boot disk copy (#1376).
+func TestADiskCopyForABranchGetsTheLongCallTimeout(t *testing.T) {
+	for _, op := range []string{"branch_copy", "branch_data_copy"} {
+		if got := callTimeout(D{"op": op}, "node-01"); got != 3*time.Hour {
+			t.Fatalf("%s: %v", op, got)
+		}
+	}
+}
+
 func TestPlacementSkipsANodeThatCannotRouteTenantTraffic(t *testing.T) {
 	p, b, _ := nodeFixture(t)
 	inner := b.call

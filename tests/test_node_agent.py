@@ -3672,7 +3672,9 @@ def test_site_nft_passes_frag_needed_for_allowed_flows_only():
             assert line.strip().startswith((f'iifname "{dev}" ip saddr ', f'oifname "{dev}" ip saddr ')), line
 
 
-def _data_copy_setup(monkeypatch, tmp_path, state, storage_type="zfspool", parent_disk=None):
+def _data_copy_setup(
+    monkeypatch, tmp_path, state, storage_type="zfspool", parent_disk=None, branch_disk=None
+):
     machine = {**MACHINE, "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db"}}
     module = load("node-agent.py")
     (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
@@ -3703,6 +3705,8 @@ def _data_copy_setup(monkeypatch, tmp_path, state, storage_type="zfspool", paren
     if parent_disk == "":
         del parent["scsi1"]
     branch = {"description": marker + "\n", "scsi0": "local-zfs:vm-10100-disk-0"}
+    if branch_disk:
+        branch["scsi1"] = branch_disk
     if state == "copied":
         (tmp_path / "create-10100.json").write_text(
             json.dumps({"marker": marker, "data_volume": "local-zfs:vm-10100-disk-1", "data_copied": True})
@@ -3725,15 +3729,13 @@ def test_a_branch_data_copy_copies_a_snapshot_and_destroys_it(monkeypatch, tmp_p
     assert ("zfs", "snapshot", "rpool/data/vm-10101-disk-1@carrel-branch-10100") in calls
     assert ("pvesm", "alloc", "local-zfs", 10100, "vm-10100-disk-1", "20G") in calls
     convert = next(c for c in calls if c[0] == "qemu-img")
-    assert convert[:4] == ("qemu-img", "convert", "-O", "raw")
+    # The source format is never probed: the tenant writes those bytes.
+    assert convert[:6] == ("qemu-img", "convert", "-f", "raw", "-O", "raw")
+    assert calls.index(("udevadm", "settle")) < calls.index(convert)
     assert not [c for c in calls if c[:2] == ("qm", "clone")]
     assert ("zfs", "destroy", "rpool/data/vm-10101-disk-1@carrel-branch-10100") in calls
     assert ("qm", "set", 10100, "--scsi1", "local-zfs:vm-10100-disk-1,iothread=1,discard=on,ssd=1") in calls
     assert json.loads((tmp_path / "create-10100.json").read_text())["data_copied"] is True
-    # A retry finds the copy and does nothing.
-    calls.clear()
-    assert module.branch_data_copy(machine)["state"] == "copied"
-    assert not calls
 
 
 def test_a_branch_data_copy_destroys_the_snapshot_when_it_fails(monkeypatch, tmp_path):
@@ -3787,3 +3789,62 @@ def test_a_branch_data_copy_on_a_thin_pool_reads_the_live_volume(monkeypatch, tm
     module.branch_data_copy(machine)
     assert not [c for c in calls if c[0] == "zfs"]
     assert [c for c in calls if c[0] == "qemu-img"]
+
+
+def test_a_branch_data_copy_retry_does_nothing_once_attached(monkeypatch, tmp_path):
+    disk = "local-zfs:vm-10100-disk-1,iothread=1,discard=on,ssd=1"
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "copied", branch_disk=disk)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    assert module.branch_data_copy(machine)["state"] == "copied"
+    assert not calls
+
+
+def test_a_branch_data_copy_records_the_copy_only_after_the_attach(monkeypatch, tmp_path):
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh")
+
+    def fake(*args, **kwargs):
+        if args[:2] == ("qm", "set"):
+            raise ValueError("config locked")
+        return "/dev/path"
+
+    monkeypatch.setattr(module, "run", fake)
+    with pytest.raises(ValueError, match="config locked"):
+        module.branch_data_copy(machine)
+    assert "data_copied" not in json.loads((tmp_path / "create-10100.json").read_text())
+    # A retry with nothing attached is refused, not reported as copied.
+    with pytest.raises(ValueError, match="did not finish"):
+        module.branch_data_copy(machine)
+
+
+def test_a_branch_data_copy_finishes_the_record_when_the_attach_was_done(monkeypatch, tmp_path):
+    disk = "local-zfs:vm-10100-disk-1,iothread=1,discard=on,ssd=1"
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "unfinished", branch_disk=disk)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    assert module.branch_data_copy(machine)["state"] == "copied"
+    assert not calls
+    assert json.loads((tmp_path / "create-10100.json").read_text())["data_copied"] is True
+
+
+@pytest.mark.parametrize("disk", ["local-zfs:vm-10100-disk-1,size=20G", "local-zfs:vm-10100-disk-2,size=20G"])
+def test_a_branch_data_copy_refuses_a_branch_cloned_with_the_parents_data_disk(monkeypatch, tmp_path, disk):
+    # branch_copy's full clone already carries the parent's scsi1.
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh", branch_disk=disk)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    with pytest.raises(ValueError, match="already has a data disk"):
+        module.branch_data_copy(machine)
+    assert not calls
+    assert "data_volume" not in json.loads((tmp_path / "create-10100.json").read_text())
+
+
+def test_a_branch_data_copy_refuses_another_guests_volume_in_the_parent(monkeypatch, tmp_path):
+    module, machine = _data_copy_setup(
+        monkeypatch, tmp_path, "fresh", parent_disk="local-zfs:vm-20202-disk-1,size=20G"
+    )
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "")
+    with pytest.raises(ValueError, match="no data disk"):
+        module.branch_data_copy(machine)
+    assert not calls

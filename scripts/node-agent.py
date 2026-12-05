@@ -3694,7 +3694,9 @@ def branch_data_volume(source):
     """The parent's data disk (#1374): its volume `<storage>:<name>` and size in GiB."""
     disk = pve_get(f"/nodes/{NODE}/qemu/{source}/config").get("scsi1", "")
     volume = disk.split(",")[0]
-    if not re.fullmatch(re.escape(storage_id()) + r":vm-\d+-disk-\d+", volume):
+    # Only the parent's own volume: a stale or edited config must not point
+    # the copy at another guest's disk.
+    if not re.fullmatch(re.escape(storage_id()) + rf":vm-{int(source)}-disk-\d+", volume):
         raise ValueError("the parent database has no data disk")
     size = re.search(r"(?:^|,)size=(\d+)G(?:,|$)", disk)
     if not size:
@@ -3712,6 +3714,12 @@ def branch_data_copy(m):
     copy, never a clone with an origin, because Proxmox refuses to migrate
     that. The manifest records `data_copied`: a copy cut off midway is
     refused, and the branch is deleted and made again.
+
+    Precondition: the branch VM exists and has no data disk of its own (#1367
+    makes it without the parent's data disk). `branch_copy` is not that: its
+    full clone already carries the parent's `scsi1`, and a branch with any
+    `scsi1` other than the recorded copy is refused. `data_copied` is written
+    only after the copy is attached as `scsi1`.
     """
     vmid = machine(m)
     marker = provision_marker(m)
@@ -3729,7 +3737,13 @@ def branch_data_copy(m):
     saved = json.loads(manifest.read_text()) if manifest.exists() else {}
     if saved.get("marker") != marker:
         raise ValueError("the branch was not made by this request")
-    if saved.get("data_copied"):
+    attached = str(cfg.get("scsi1", "")).split(",")[0]
+    if attached and attached != saved.get("data_volume"):
+        raise ValueError("the branch already has a data disk; make it without the parent's data disk")
+    if saved.get("data_volume") and attached == saved["data_volume"]:
+        # Attached only after a finished copy; the record may have been lost.
+        if not saved.get("data_copied"):
+            write(manifest, json.dumps({**saved, "data_copied": True}), 0o600)
         return {"state": "copied", "vmid": vmid, "volume": saved["data_volume"]}
     if saved.get("data_volume"):
         raise ValueError("the data copy did not finish; delete the branch and make it again")
@@ -3753,18 +3767,22 @@ def branch_data_copy(m):
             # of it does. It is destroyed below, so the copy keeps no origin.
             clone = f"{definition['pool']}/carrel-branch-{vmid}-src"
             run("zfs", "clone", snapshot, clone)
+            # udev makes the /dev/zvol link after zfs clone returns.
+            run("udevadm", "settle", timeout=30)
             read = f"/dev/zvol/{clone}"
         run("pvesm", "alloc", storage, vmid, name, f"{gib}G")
-        run("qemu-img", "convert", "-O", "raw", "-n", read, run("pvesm", "path", volume).strip(), timeout=7200)
+        # -f raw: the tenant writes these bytes; a probed qcow2 header with a
+        # backing file would make this root process read host files.
+        run("qemu-img", "convert", "-f", "raw", "-O", "raw", "-n", read, run("pvesm", "path", volume).strip(), timeout=7200)
     finally:
         # Clone first: a snapshot with a clone cannot be destroyed.
         if clone:
             run("zfs", "destroy", clone)
         if snapshot:
             run("zfs", "destroy", snapshot)
+    # Attach first: data_copied then means the branch has its data disk.
+    run("qm", "set", vmid, "--scsi1", f"{volume},iothread=1,discard=on,ssd=1")
     write(manifest, json.dumps({**saved, "data_copied": True}), 0o600)
-    if "scsi1" not in cfg:
-        run("qm", "set", vmid, "--scsi1", f"{volume},iothread=1,discard=on,ssd=1")
     return {"state": "copied", "vmid": vmid, "volume": volume}
 
 
