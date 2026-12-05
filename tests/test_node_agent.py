@@ -3300,7 +3300,22 @@ def test_a_branch_data_copy_copies_a_snapshot_and_destroys_it(monkeypatch, tmp_p
     calls = []
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "/dev/path")
     assert module.branch_data_copy(machine)["state"] == "copied"
-    assert ("zfs", "snapshot", "rpool/data/vm-10101-disk-1@carrel-branch-10100") in calls
+    # Both carry the mark the sweep looks for, so it never takes a tenant snapshot.
+    assert (
+        "zfs",
+        "snapshot",
+        "-o",
+        "carrel:branch-copy=10100",
+        "rpool/data/vm-10101-disk-1@carrel-branch-10100",
+    ) in calls
+    assert (
+        "zfs",
+        "clone",
+        "-o",
+        "carrel:branch-copy=10100",
+        "rpool/data/vm-10101-disk-1@carrel-branch-10100",
+        "rpool/data/carrel-branch-10100-src",
+    ) in calls
     assert ("pvesm", "alloc", "local-zfs", 10100, "vm-10100-disk-1", "20G") in calls
     convert = next(c for c in calls if c[0] == "qemu-img")
     # The source format is never probed: the tenant writes those bytes.
@@ -3505,18 +3520,18 @@ def test_the_sweep_removes_leftover_branch_snapshots_and_clones_without_a_copy(m
     monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
     monkeypatch.setattr(module, "storage_definition", lambda s: {"type": "zfspool", "pool": "rpool/data"})
     monkeypatch.setattr(module, "log_warning", lambda message: None)
+    # `zfs get -s local` lists only datasets with a local mark.
     listing = (
-        "rpool/data/vm-10101-disk-1@carrel-branch-10100\n"
-        "rpool/data/carrel-branch-10100-src\n"
-        "rpool/data/vm-10101-disk-1@carrel-branch-10200\n"
-        "rpool/data/vm-10101-disk-1@daily\n"
-        "rpool/data/vm-10101-disk-1"
+        "rpool/data/vm-10101-disk-1@carrel-branch-10100\t10100\n"
+        "rpool/data/carrel-branch-10100-src\t10100\n"
+        "rpool/data/vm-10101-disk-1@carrel-branch-10200\t10200\n"
+        "rpool/data/vm-10101-disk-1@carrel-branch-10300\t10999"
     )
     calls = []
 
     def fake(*args, **kwargs):
         calls.append(args)
-        return listing if args[:2] == ("zfs", "list") else ""
+        return listing if args[:2] == ("zfs", "get") else ""
 
     monkeypatch.setattr(module, "run", fake)
     busy = (tmp_path / "vm-10200.lock").open("w")
@@ -3526,11 +3541,37 @@ def test_the_sweep_removes_leftover_branch_snapshots_and_clones_without_a_copy(m
     finally:
         busy.close()
     destroyed = [c[2] for c in calls if c[:2] == ("zfs", "destroy")]
-    # Clone before its snapshot; a copy in progress (10200) and other snapshots stay.
+    # Clone before its snapshot; a copy in progress (10200) and a mark that
+    # disagrees with the name (10300) stay.
     assert destroyed == [
         "rpool/data/carrel-branch-10100-src",
         "rpool/data/vm-10101-disk-1@carrel-branch-10100",
     ]
+
+
+def test_the_sweep_keeps_a_tenant_snapshot_named_like_a_branch_copy(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "storage_definition", lambda s: {"type": "zfspool", "pool": "rpool/data"})
+    monkeypatch.setattr(module, "log_warning", lambda message: None)
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        # A tenant snapshot `carrel-branch-1` and a dataset at `<pool>/carrel-branch-1-src`
+        # have no local mark, so `zfs get -s local` does not list them; any other listing
+        # (the names alone, or inherited values) would.
+        if args[:2] == ("zfs", "get") and "-s" in args and args[args.index("-s") + 1] == "local":
+            return ""
+        return "rpool/data/vm-10101-disk-0@carrel-branch-1\nrpool/data/carrel-branch-1-src"
+
+    monkeypatch.setattr(module, "run", fake)
+    module.sweep_branch_leftovers()
+    get = next(c for c in calls if c[:2] == ("zfs", "get"))
+    assert "-s" in get and get[get.index("-s") + 1] == "local"
+    assert get[-2:] == ("carrel:branch-copy", "rpool/data")
+    assert not [c for c in calls if c[:2] == ("zfs", "destroy")]
 
 
 def test_a_delete_retry_on_an_absent_machine_frees_the_leftover_copy(monkeypatch, tmp_path):

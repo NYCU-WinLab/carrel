@@ -3871,11 +3871,13 @@ def branch_data_copy(m):
     try:
         dataset = f"{definition['pool']}/{parent_volume.split(':', 1)[1]}"
         snapshot = f"{dataset}@carrel-branch-{vmid}"
-        run("zfs", "snapshot", snapshot)
+        # The property marks what the copy made: the sweep destroys only marked
+        # datasets, never a tenant snapshot that happens to share the name.
+        run("zfs", "snapshot", "-o", f"{BRANCH_COPY_PROPERTY}={vmid}", snapshot)
         # A snapshot has no block device of its own; a short-lived clone
         # of it does. It is destroyed below, so the copy keeps no origin.
         clone_name = f"{definition['pool']}/carrel-branch-{vmid}-src"
-        run("zfs", "clone", snapshot, clone_name)
+        run("zfs", "clone", "-o", f"{BRANCH_COPY_PROPERTY}={vmid}", snapshot, clone_name)
         clone = clone_name  # set only once it exists: a failed clone has nothing to destroy
         # udev makes the /dev/zvol link after zfs clone returns.
         run("udevadm", "settle", timeout=30)
@@ -3910,23 +3912,32 @@ def branch_data_copy(m):
     return {"state": "copied", "vmid": vmid, "volume": volume}
 
 
+BRANCH_COPY_PROPERTY = "carrel:branch-copy"
+
+
 def sweep_branch_leftovers():
     """Remove `@carrel-branch-N` snapshots and `carrel-branch-N-src` clones that no copy owns (#1468).
 
     A node agent killed in the middle of a data copy leaves them on the parent's data disk.
-    A copy holds `vm-N.lock` for its whole run, so a lock that can be taken means none is
-    running. Failures only log: the next reconcile tries again.
+    Only datasets the copy marked with a local `carrel:branch-copy=N` are touched, and only
+    when N matches the name: a tenant may name a snapshot `carrel-branch-N` too. Leftovers
+    from before the mark stay on the handbook's manual steps. A copy holds `vm-N.lock` for
+    its whole run, so a lock that can be taken means none is running. Failures only log:
+    the next reconcile tries again.
     """
     definition = storage_definition(storage_id())
     if definition["type"] != "zfspool":
         return
     pool = definition["pool"]
-    listing = run("zfs", "list", "-H", "-o", "name", "-t", "snapshot,filesystem,volume", "-r", pool)
+    # -s local: a value inherited from a parent dataset is not a mark the copy made.
+    listing = run("zfs", "get", "-H", "-r", "-s", "local", "-t", "snapshot,filesystem,volume",
+                  "-o", "name,value", BRANCH_COPY_PROPERTY, pool)
     found = []
     for line in listing.splitlines():
-        match = re.fullmatch(re.escape(pool) + r"/carrel-branch-(\d+)-src|.+@carrel-branch-(\d+)", line.strip())
-        if match:
-            found.append((int(match.group(1) or match.group(2)), line.strip()))
+        name, _, mark = line.strip().partition("\t")
+        match = re.fullmatch(re.escape(pool) + r"/carrel-branch-(\d+)-src|.+@carrel-branch-(\d+)", name)
+        if match and mark == (match.group(1) or match.group(2)):
+            found.append((int(mark), name))
     # Clones first: a snapshot with a clone cannot be destroyed.
     found.sort(key=lambda item: "@" in item[1])
     for vmid, name in found:
