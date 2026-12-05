@@ -4480,6 +4480,13 @@ def action_locked(req):
         # After a plugin brought the guest back to an earlier state: a
         # restore may have written the firewall file it had then (#572).
         first_firewall(m)
+        # A rewind also brings back the CPU type of its time: put back the one
+        # the record holds when they are the two types nested_virt switches.
+        if cmd == "qm":
+            have = cfg.get("cpu", "").split(",")[0].removeprefix("cputype=")
+            want = "host" if m.get("nested_virt") else "x86-64-v3"
+            if {have, want} == {"host", "x86-64-v3"}:
+                run(cmd, "set", vmid, "--cpu", want)
     elif op == "media":
         return set_media(m, cfg, req)
     elif op in ["nic_attach", "nic_detach"]:

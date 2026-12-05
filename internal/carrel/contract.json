@@ -611,7 +611,7 @@
           },
           "nested_virt": {
             "type": "boolean",
-            "description": "VMs only. true sets the CPU type to host for nested virtualization (KVM, Mininet); false returns it to x86-64-v3. Takes effect after a VM shutdown and start, not a reboot inside the guest."
+            "description": "VMs only. true sets the CPU type to host for nested virtualization (KVM, Mininet); false returns it to x86-64-v3; either replaces a custom CPU type. Takes effect at the next VM start (a running VM needs a shutdown and start; a reboot inside the guest is not enough). A snapshot or backup restore keeps the CPU type set here."
           },
           "tenant": {
             "type": "string",

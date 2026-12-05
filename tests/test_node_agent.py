@@ -1135,6 +1135,25 @@ def test_resize_switches_the_cpu_type_only_when_asked(monkeypatch):
             module.action(bad)
 
 
+def test_after_a_rewind_the_cpu_type_follows_the_record(monkeypatch):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *a, **k: calls.append(a) or "")
+    for nested, have, want in (
+        (True, "x86-64-v3", "host"),
+        (False, "host", "x86-64-v3"),
+        (True, "host", None),
+        (False, "x86-64-v3", None),
+        (True, "cputype=x86-64-v3,flags=+aes", "host"),
+        (False, "cputype=Skylake-Server,flags=+vmx", None),
+    ):
+        calls.clear()
+        monkeypatch.setattr(module, "owned", lambda m, have=have, **kw: {"cpu": have})
+        module.action({"machine": {**MACHINE, "nested_virt": nested}, "action": "firewall"})
+        assert calls == ([("qm", "set", 10100, "--cpu", want)] if want else []), (nested, have)
+
+
 def test_a_console_answers_once_then_hands_stdio_to_qm_or_socat(monkeypatch, capsys):
     module = load("node-agent.py")
     cfg = {"vga": "std"}

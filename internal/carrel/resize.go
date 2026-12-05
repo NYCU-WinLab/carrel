@@ -11,7 +11,7 @@ func resizeCompletion(m, before, requested, nested D) D {
 			cpuType = "host"
 		}
 		r["cpu_type"] = cpuType
-		r["cpu_type_effective"] = "after a VM shutdown and start; a reboot inside the guest is not enough"
+		r["cpu_type_effective"] = "at the next VM start; a running VM needs a shutdown and start, a reboot inside the guest is not enough"
 	}
 	if num(requested["disk_gb"]) > num(before["disk_gb"]) {
 		r["guest_filesystem"] = "unverified"
