@@ -64,13 +64,13 @@ func TestTheRelayCarriesAGuestRequest(t *testing.T) {
 		t.Fatal(code, out)
 	}
 	// guest-access.py posts to its report base at each login and reads JSON (#1387).
-	if code, out := call("/apps/v1/guest/access", "10.1.1.10", `{"vmid":10110,"token":"t"}`); code != 200 || out != `{"ok":true,"principals":["alice"],"keys":""}` {
+	if code, out := call("/internal/guest-access", "10.1.1.10", `{"vmid":10110,"token":"t"}`); code != 200 || out != `{"ok":true,"principals":["alice"],"keys":""}` {
 		t.Fatal(code, out)
 	}
 	if paths[len(paths)-1] != "/sites/v1/agent/guest/access?node=s1-pve1" {
 		t.Fatal(paths[len(paths)-1])
 	}
-	if code, _ := call("/apps/v1/guest/access", "10.1.1.11", `{"vmid":10110,"token":"t"}`); code != 403 {
+	if code, _ := call("/internal/guest-access", "10.1.1.11", `{"vmid":10110,"token":"t"}`); code != 403 {
 		t.Fatal(code)
 	}
 	// A refusal reaches the guest as a refusal: carrel-keys clears its keys

@@ -20,8 +20,11 @@ func (e *Execution) GuestAccess(body D, source string) D {
 
 func (a *App) guestAccessRoutes(mux *http.ServeMux) {
 	p := a.Platform
-	// Under /apps/: the gateway and the edge already send that prefix to control.
-	mux.HandleFunc("POST /apps/v1/guest/access", func(w http.ResponseWriter, r *http.Request) {
+	// Under /internal/, as the other guest routes: a guest calls 10.200.0.3:8080
+	// directly, the source check refuses the gateway's address, and the host
+	// check does not apply there. Under /apps/ the host check refused every
+	// guest with invalid_host.
+	mux.HandleFunc("POST /internal/guest-access", func(w http.ResponseWriter, r *http.Request) {
 		var body, out D
 		err := attempt(func() {
 			must(json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body))

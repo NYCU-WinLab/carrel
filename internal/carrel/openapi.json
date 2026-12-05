@@ -444,9 +444,9 @@
         }
       }
     },
-    "/apps/v1/guest/access": {
+    "/internal/guest-access": {
       "post": {
-        "x-carrel-audience": "agent",
+        "x-carrel-audience": "internal",
         "summary": "Login-time answer for a guest's sshd helper: the machine's principals and the tenant's key lines",
         "responses": {
           "200": {

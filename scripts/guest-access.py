@@ -56,7 +56,7 @@ def fetch():
     config = json.loads(CONFIG.read_text())
     body = json.dumps({"vmid": config["vmid"], "token": config["token"]}).encode()
     request = urllib.request.Request(
-        config.get("report_base", DEFAULT_BASE) + "/apps/v1/guest/access",
+        config.get("report_base", DEFAULT_BASE) + "/internal/guest-access",
         data=body,
         headers={"Content-Type": "application/json"},
     )

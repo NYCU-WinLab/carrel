@@ -2,6 +2,7 @@ package carrel
 
 import (
 	"context"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -71,12 +72,24 @@ func TestGuestAccessShowsAPrincipalChangeOnTheNextCall(t *testing.T) {
 	}
 }
 
-func TestGuestAccessRouteIsGatewayRouted(t *testing.T) {
+// A guest calls 10.200.0.3:8080 directly, with that as the Host, as the
+// helper does on a real guest.
+func TestGuestAccessRouteAnswersAGuestOnTheInternalAddress(t *testing.T) {
 	p, _ := fixture(t)
-	seedMachine(p, "box", 10100)
+	m := seedMachine(p, "box", 10100)
+	m["ca_principals"] = []any{"alice"}
+	p.Store.Put("machines", 10100, 1, m)
 	a := NewApp(p, nil)
-	code, _ := do(t, a, "POST", "/apps/v1/guest/access", "", strings.NewReader(`{"vmid":10100,"token":"nope"}`))
-	if code != 403 {
-		t.Fatalf("want 403, got %d", code)
+	for token, want := range map[string]int{"nope": 403, "test-token": 200} {
+		req := httptest.NewRequest("POST", "http://10.200.0.3:8080/internal/guest-access", strings.NewReader(`{"vmid":10100,"token":"`+token+`"}`))
+		req.RemoteAddr = str(m["ip"]) + ":40000"
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("token %q: status %d, want %d: %s", token, w.Code, want, w.Body.String())
+		}
+		if want == 200 && !strings.Contains(w.Body.String(), `"principals":["alice"]`) {
+			t.Fatalf("answer: %s", w.Body.String())
+		}
 	}
 }

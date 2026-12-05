@@ -71,7 +71,7 @@ func (a *agent) relayHandler() http.Handler {
 	for path, kind := range map[string]string{
 		"/internal/guest-status": "status", "/internal/guest-keys": "keys",
 		// guest-access.py asks at each login (#1387).
-		"/apps/v1/guest/access": "access",
+		"/internal/guest-access": "access",
 	} {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			select {
