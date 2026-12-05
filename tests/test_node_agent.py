@@ -2698,6 +2698,7 @@ def test_a_reset_with_the_ca_fields_writes_the_lab_ca_files(monkeypatch, tmp_pat
         "/etc/ssh/ssh_user_ca.pub",
         module.GUEST_ACCESS,
         "/etc/carrel/guest.json",
+        "/etc/ssh/sshd_config.d/40-carrel-guest-access.conf",
         "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
     ]
     by_path = {f["path"]: f for f in files}
