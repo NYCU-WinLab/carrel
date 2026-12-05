@@ -1500,3 +1500,24 @@ func TestTheClockFallbackStaysAboveAHighSendThatFailed(t *testing.T) {
 		t.Fatal(gen, high)
 	}
 }
+
+func TestAKeyCopiedIntoAMachineRecordOpensOnlyThatMachine(t *testing.T) {
+	p, _ := fixture(t)
+	k := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICopyCopyCopyCopyCopyCopyCopyCopyCopy"
+	a := seedMachine(p, "a", 10100)
+	a["ssh_keys"] = []any{k}
+	p.Store.Put("machines", 10100, 1, a)
+	b := seedMachine(p, "b", 10101)
+	b["ip"] = "10.200.1.11"
+	p.Store.Put("machines", 10101, 1, b)
+	text := jumpAuthorizedKeys(p.Store)
+	if !strings.Contains(text, `permitopen="10.200.1.10:22" `+k) || strings.Contains(text, "10.200.1.11") {
+		t.Fatalf("%q", text)
+	}
+	// The same key saved on the tenant opens the whole tenant.
+	p.Store.Put("keys", "1-k", 1, D{"id": "k", "key": k})
+	text = jumpAuthorizedKeys(p.Store)
+	if !strings.Contains(text, `permitopen="10.200.1.10:22",permitopen="10.200.1.11:22" `+k) {
+		t.Fatalf("%q", text)
+	}
+}
