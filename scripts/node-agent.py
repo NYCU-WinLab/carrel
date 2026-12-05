@@ -2628,12 +2628,18 @@ def keys(values):
 CA_PRINCIPAL = r"[a-z0-9][a-z0-9._-]{0,63}|project:[a-z0-9][a-z0-9-]{0,62}"
 
 
-GUEST_ACCESS = "/usr/local/lib/carrel/guest-access.py"
+# Where the helper lives in a guest. sshd runs an AuthorizedPrincipalsCommand
+# only if every directory above it is root's, and an image may give /usr/local
+# to its user (a tarball unpacked with its owner kept), so it goes under
+# /usr/lib, which the distribution owns.
+GUEST_ACCESS = "/usr/lib/carrel/guest-access.py"
+# Before that it went under /usr/local/lib; a CT made then still has it there.
+GUEST_ACCESS_BEFORE = "/usr/local/lib/carrel/guest-access.py"
 
 
 def guest_access_helper():
-    """The login-time helper a new guest runs (scripts/guest-access.py)."""
-    return Path(GUEST_ACCESS).read_text()
+    """The login-time helper a new guest runs (scripts/guest-access.py), as installed on this node."""
+    return Path("/usr/local/lib/carrel/guest-access.py").read_text()
 
 
 def ca_files(m):
@@ -3988,7 +3994,7 @@ def create(m):
         if command := mirror_command(m["image"]):
             run("pct", "exec", vmid, "--", "sh", "-c", command)
         if files := ca_files(m):
-            run("pct", "exec", vmid, "--", "mkdir", "-p", "/etc/ssh/sshd_config.d", "/etc/carrel", "/usr/local/lib/carrel", "/var/lib/carrel")
+            run("pct", "exec", vmid, "--", "mkdir", "-p", "/etc/ssh/sshd_config.d", "/etc/carrel", "/usr/lib/carrel", "/var/lib/carrel")
             # The helper and its config go first; the drop-in, last in files, turns trust on.
             files = [(GUEST_ACCESS, guest_access_helper(), "0755"), ("/etc/carrel/guest.json", guest_config(m), "0600"),
                      *((path, content, "0644") for path, content in files)]
@@ -4466,11 +4472,12 @@ def action_locked(req):
         if "running" not in run("pct", "status", vmid):
             raise ValueError("the CT is not running")
         # A CT made with guest-access.py asks Carrel at login and has no file.
-        try:
-            run("pct", "exec", vmid, "--", "test", "-x", GUEST_ACCESS)
-            return {"state": "applied"}
-        except CommandFailure:
-            pass
+        for helper in (GUEST_ACCESS, GUEST_ACCESS_BEFORE):
+            try:
+                run("pct", "exec", vmid, "--", "test", "-x", helper)
+                return {"state": "applied"}
+            except CommandFailure:
+                pass
         staged = STATE / f"{vmid}-principals"
         write(staged, "".join(p + "\n" for p in lines))
         try:
