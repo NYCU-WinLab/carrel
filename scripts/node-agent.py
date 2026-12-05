@@ -2652,16 +2652,17 @@ def ca_files(m):
         return []
     if not re.fullmatch(r"(?:ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}", ca):
         raise ValueError("invalid SSH user CA")
+    dropin = (
+        "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
+        f"AuthorizedPrincipalsCommand {GUEST_ACCESS} principals %u\n"
+        "AuthorizedPrincipalsCommandUser root\n"
+    )
     return [
         ("/etc/ssh/ssh_user_ca.pub", ca + "\n"),
-        (
-            "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
-            (
-                "TrustedUserCAKeys /etc/ssh/ssh_user_ca.pub\n"
-                f"AuthorizedPrincipalsCommand {GUEST_ACCESS} principals %u\n"
-                "AuthorizedPrincipalsCommandUser root\n"
-            ),
-        ),
+        # A template prepared by v0.36.0 has this file, pointing at the old
+        # helper path, and sshd takes the first value it reads: overwrite it.
+        ("/etc/ssh/sshd_config.d/40-carrel-guest-access.conf", dropin),
+        ("/etc/ssh/sshd_config.d/50-carrel-user-ca.conf", dropin),
     ]
 
 
@@ -4239,9 +4240,9 @@ def ca_backfill_locked(m):
     files = ca_files(m)
     if not files:
         raise ValueError("no SSH user CA is set")
-    # the sshd drop-in stays last: any failure before it leaves sshd unchanged
-    files.insert(-1, ("/usr/local/lib/carrel/guest-report.py", Path("/usr/local/lib/carrel/guest-report.py").read_text()))
-    files.insert(-1, (GUEST_ACCESS, guest_access_helper()))
+    # the 2 sshd drop-ins stay last: any failure before them leaves sshd unchanged
+    files.insert(-2, ("/usr/local/lib/carrel/guest-report.py", Path("/usr/local/lib/carrel/guest-report.py").read_text()))
+    files.insert(-2, (GUEST_ACCESS, guest_access_helper()))
     source = run("pvesm", "path", volume)
     device = free_nbd()
     # mount over a child of the 0700 temp dir: the mount hides the child's own
@@ -4472,12 +4473,25 @@ def action_locked(req):
         if "running" not in run("pct", "status", vmid):
             raise ValueError("the CT is not running")
         # A CT made with guest-access.py asks Carrel at login and has no file.
-        for helper in (GUEST_ACCESS, GUEST_ACCESS_BEFORE):
+        try:
+            run("pct", "exec", vmid, "--", "test", "-x", GUEST_ACCESS)
+            return {"state": "applied"}
+        except CommandFailure:
+            pass
+        try:
+            run("pct", "exec", vmid, "--", "test", "-x", GUEST_ACCESS_BEFORE)
+        except CommandFailure:
+            pass
+        else:
+            # Made by v0.36.0: its helper posts to a route that refused every
+            # guest. Put the current one in its place, where its drop-in points.
+            staged = STATE / f"{vmid}-guest-access"
+            write(staged, guest_access_helper(), 0o600)
             try:
-                run("pct", "exec", vmid, "--", "test", "-x", helper)
-                return {"state": "applied"}
-            except CommandFailure:
-                pass
+                run("pct", "push", vmid, staged, GUEST_ACCESS_BEFORE, "--perms", "755")
+            finally:
+                staged.unlink(missing_ok=True)
+            return {"state": "applied"}
         staged = STATE / f"{vmid}-principals"
         write(staged, "".join(p + "\n" for p in lines))
         try:

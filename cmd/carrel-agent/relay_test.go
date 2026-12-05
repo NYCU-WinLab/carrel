@@ -73,6 +73,13 @@ func TestTheRelayCarriesAGuestRequest(t *testing.T) {
 	if code, _ := call("/internal/guest-access", "10.1.1.11", `{"vmid":10110,"token":"t"}`); code != 403 {
 		t.Fatal(code)
 	}
+	// The helper in guests made by v0.36.0 posts to the old path.
+	if code, out := call("/apps/v1/guest/access", "10.1.1.10", `{"vmid":10110,"token":"t"}`); code != 200 || out != `{"ok":true,"principals":["alice"],"keys":""}` {
+		t.Fatal(code, out)
+	}
+	if code, _ := call("/apps/v1/guest/access", "10.1.1.11", `{"vmid":10110,"token":"t"}`); code != 403 {
+		t.Fatal(code)
+	}
 	// A refusal reaches the guest as a refusal: carrel-keys clears its keys
 	// only on 403.
 	if code, _ := call("/internal/guest-keys", "10.1.1.11", `{"vmid":10110,"token":"t"}`); code != 403 {

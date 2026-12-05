@@ -72,6 +72,8 @@ func (a *agent) relayHandler() http.Handler {
 		"/internal/guest-status": "status", "/internal/guest-keys": "keys",
 		// guest-access.py asks at each login (#1387).
 		"/internal/guest-access": "access",
+		// The helper in guests made by v0.36.0 posts here.
+		"/apps/v1/guest/access": "access",
 	} {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			select {

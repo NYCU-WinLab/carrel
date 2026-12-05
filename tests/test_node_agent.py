@@ -1645,6 +1645,11 @@ def test_a_vm_trusts_the_lab_ca_for_its_creator_before_sshd_starts(monkeypatch, 
         "AuthorizedPrincipalsCommand /usr/lib/carrel/guest-access.py principals %u\n"
         "AuthorizedPrincipalsCommandUser root\n"
     )
+    # A v0.36.0 template's drop-in names the old path; sshd takes the first value.
+    assert (
+        files["/etc/ssh/sshd_config.d/40-carrel-guest-access.conf"]["content"]
+        == files["/etc/ssh/sshd_config.d/50-carrel-user-ca.conf"]["content"]
+    )
     # No principals file: sshd asks Carrel at login.
     assert "/etc/ssh/principals/user" not in files
     helper = Path(__file__).parents[1] / "scripts/guest-access.py"
@@ -1681,6 +1686,7 @@ def test_ca_files_are_the_key_and_the_command_drop_in_last():
     files = module.ca_files({**MACHINE, "ssh_user_ca": USER_CA, "ca_principals": ["project:iii-edge-ai"]})
     assert [path for path, _ in files] == [
         "/etc/ssh/ssh_user_ca.pub",
+        "/etc/ssh/sshd_config.d/40-carrel-guest-access.conf",
         "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
     ]
     assert not any("principals/" in path or "iii-edge-ai" in content for path, content in files)
@@ -1716,7 +1722,7 @@ def test_a_ct_takes_principals_only_as_a_clean_list(monkeypatch):
         "state": "applied"
     }
     assert not any(c[:2] == ("pct", "push") for c in calls)
-    # A CT made when the helper went under /usr/local/lib asks too.
+    # A CT made by v0.36.0 has the helper under /usr/local/lib.
     calls.clear()
 
     def old_place(*a, **kw):
@@ -1726,10 +1732,15 @@ def test_a_ct_takes_principals_only_as_a_clean_list(monkeypatch):
         return "status: running"
 
     monkeypatch.setattr(module, "run", old_place)
+    monkeypatch.setattr(module, "guest_access_helper", lambda: "helper")
     assert module.action({"machine": ct, "action": "principals", "principals": ["alice"]}) == {
         "state": "applied"
     }
-    assert not any(c[:2] == ("pct", "push") for c in calls)
+    # Its helper posts to the route v0.36.0 served, which refused every guest:
+    # the current one replaces it in place, where its drop-in points.
+    pushes = [c for c in calls if c[:2] == ("pct", "push")]
+    assert len(pushes) == 1 and pushes[0][-3] == module.GUEST_ACCESS_BEFORE and pushes[0][-1] == "755"
+    assert not any(c[:2] == ("pct", "push") and "principals" in str(c) for c in calls)
 
 
 def test_the_guest_helper_sits_where_sshd_runs_it():
@@ -1910,7 +1921,8 @@ def test_ca_backfill_writes_the_ca_files_and_reporter_and_is_idempotent(monkeypa
     assert first[Path("usr/lib/carrel/guest-access.py")] == (helper.read_text(), 0o755)
     reporter = Path(__file__).parents[1] / "scripts/guest-report.py"
     assert first[Path("usr/local/lib/carrel/guest-report.py")] == (reporter.read_text(), 0o755)
-    assert len(first) == 5  # the four written files and the fixture os-release
+    assert first[Path("etc/ssh/sshd_config.d/40-carrel-guest-access.conf")][1] == 0o644
+    assert len(first) == 6  # the five written files and the fixture os-release
     assert [c[0] for c in calls if c[0] in ("qemu-nbd", "mount", "umount")] == [
         "qemu-nbd",
         "mount",
@@ -2200,6 +2212,7 @@ def test_ca_backfill_writes_the_dropin_last(monkeypatch, tmp_path):
     assert "/etc/ssh/principals/user" not in order
     assert "/usr/lib/carrel/guest-access.py" in order
     assert order[-1] == "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf"
+    assert order[-2] == "/etc/ssh/sshd_config.d/40-carrel-guest-access.conf"
     assert order.index("/etc/ssh/ssh_user_ca.pub") < len(order) - 1
 
 
@@ -2210,6 +2223,7 @@ def test_ca_backfill_does_not_write_the_dropin_when_a_write_fails(monkeypatch, t
     with pytest.raises(OSError):
         module.ca_backfill(dict(MACHINE, ssh_user_ca=CA, ca_principals=["alice"]))
     assert not (guest / "etc/ssh/sshd_config.d/50-carrel-user-ca.conf").exists()
+    assert not (guest / "etc/ssh/sshd_config.d/40-carrel-guest-access.conf").exists()
 
 
 def test_guest_write_keeps_writing_after_a_short_write(monkeypatch, tmp_path):
