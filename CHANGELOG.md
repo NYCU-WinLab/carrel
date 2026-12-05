@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.40.0](https://github.com/zyx-tw/carrel/compare/v0.39.1...v0.40.0) (2026-12-05)
+
+
+### Features
+
+* switch nested_virt on an existing VM through machine_resize ([#1483](https://github.com/zyx-tw/carrel/issues/1483)) ([f66cc11](https://github.com/zyx-tw/carrel/commit/f66cc11eae051aedb60fc5f2b281ddf082762cb3))
+
 ## [0.39.1](https://github.com/NYCU-WinLab/carrel/compare/v0.39.0...v0.39.1) (2026-12-05)
 
 
