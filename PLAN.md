@@ -92,6 +92,7 @@ Ask your agent for a machine, get an SSH line back, and never touch Proxmox.
 | 2026-11-29 | A private site takes only its owner's personal tenant, never a project tenant the owner belongs to (section 8.4) |
 | 2026-11-29 | A standalone install by another organization is a goal. The licence and the handbook's audience change with that work (section 8.4, issue #570) |
 | 2026-11-29 | A control plane feature that not every shape needs is a module that a setting switches. The control plane gets no plugin point (section 8.5) |
+| 2026-12-05 | Every site has an owner, and an owner is carrel's counterpart of an autonomous system: one owner, one policy. A private site is its owner's own: the node enforces the limits the owner sets on what the control plane may do there, so the owner trusts the release they installed, not the running control plane (section 8.4) |
 
 ### 1.6 Current core and deferred work
 
@@ -1772,10 +1773,18 @@ state. The site agent is one process per node (8.6), because each node applies i
 and units. With the control plane away, a site keeps running what it last received. Sites come in two
 kinds:
 
-| Kind | Run by | Trust | Who places machines there |
-|---|---|---|---|
-| Lab site | lab admins (B09, and later GPU, DPU or dev clusters, issue #217) | trusted like B09 | any tenant the site's access rule allows |
-| Private site | the member who owns the hardware (issue #568) | untrusted: its owner has root | only the owner's personal tenant (decided 2026-11-29); the compute quota it adds counts only there |
+| Kind | Owner | The control plane trusts the site | The site trusts the control plane | Who places machines there |
+|---|---|---|---|---|
+| Lab site | the organization: lab admins run it (B09, and later GPU, DPU or dev clusters, issue #217) | yes, like B09 | yes: one owner | any tenant the site's access rule allows |
+| Private site | the member who owns the hardware (issue #568) | no: its owner has root | only inside the owner's limits, which the node enforces (decided 2026-12-05, not built) | only the owner's personal tenant (decided 2026-11-29); the compute quota it adds counts only there |
+
+Every site has an owner: whoever owns the hardware and sets its policy (decided by Loki
+2026-12-05). The organization that runs the control plane owns the lab sites, and a member owns a
+private site. An owner is carrel's counterpart of an autonomous system in BGP (RFC 1930): one
+owner, one policy. Sites of one owner trust each other and share tenant networks. Sites of
+different owners meet only through the pairing: the `paired_sites` record is the agreement, and
+it says what each side allows the other. Neither side takes the other's word. The control plane
+checks what a private site reports, and the node checks what the control plane asks.
 
 A private site joins through a WireGuard gateway to a lab site, and the lab site treats its traffic
 as external. Its public entry either goes through the lab site's address, which needs an admin's
@@ -1834,6 +1843,62 @@ another site. The rest of #567 was settled on 2026-11-30:
   another site, an address outside the site's prefix or a feature only a lab site has. A site
   that claims a job and stops answering cannot hold other sites' work beyond a short bound, and an
   admin can revoke the site at any time. The work is split in #568.
+- **Owner's limits** (decided by Loki 2026-12-05, not built). The threat model above protects the
+  lab from the site. This one protects the owner from the lab. The owner does not have to trust
+  the running control plane, only the release they chose to install: no op replaces
+  `carrel-agent` or `node-agent.py`, and the owner installs each release by hand after the
+  installer checks its digest. The node holds a policy file that the owner writes. The installer
+  writes a default one, no op can write it, and the control plane can read it. It sets:
+  - the VMID window carrel may use;
+  - caps on vCPU, memory and disk for carrel's guests together, because quota lives in the
+    control plane;
+  - the storage and the bridges carrel may use;
+  - which of the owner's own networks a carrel guest may reach: none unless the owner lists one.
+
+  `carrel-agent` checks every job against the policy before it runs, so a plugin job and the
+  guest relay pass the same check as a node op. 6 gaps stand between the code and this (read on
+  2026-12-05 at `62a4d89`):
+  1. There is no policy file. The limits live only in the node program.
+  2. 6 ops check that a VMID is in a tenant's range and not that the guest carries the `carrel`
+     tag: `reconcile` (the guest firewall files), `import_finish`, `vmids_present`, `probe_ssh`,
+     `storage_usage` and `cloud_init_remove`. `import_finish` writes the tag itself, so it can
+     adopt a guest of the owner's that sits in the range.
+  3. `inventory` reports every guest and volume on the host. The control plane drops the ones
+     that are not the site's after it has received them.
+  4. `reconcile` applies the whole cluster SDN, so a change the owner left pending is applied too.
+  5. Ops that only a lab site uses are refused in the control plane and not on the node. On a
+     private site's first node, `fetch_start` pushes a file into CT 103 and runs a command there
+     without checking that the CT is carrel's.
+  6. A private node masquerades its tenants out of its own uplink, and no rule was found that
+     keeps a carrel guest off the owner's network (not tested).
+
+  The work is accepted on 2 hosts: one whose own guests all sit below VMID 10000, and one with
+  guests at 100 to 103 plus an untagged guest inside a tenant's range. After pairing, the control
+  plane can neither read nor change those guests, and changes nothing on the host outside
+  carrel's own units, nft tables and SDN objects.
+- **What the lab offers a private site** (not built). Today `feature.reason` refuses every
+  optional feature on a private site in one branch, and apps, runners, databases and backups
+  have no site check at all. One table per pairing replaces both. It lists what of the lab this
+  site may use: the jump host, a lab port, a lab name and each optional feature. Every tool reads
+  that table, and `catalog_get` shows it.
+- **Pairing lifecycle** (not built). Today a pairing is `pending`, `active` or `revoked`, only an
+  admin revokes, and pairing again after a revoke takes a new site id and one more octet of the
+  98. Either side will be able to suspend or end a pairing: the owner from the node or through
+  MCP, an admin with `site_revoke`. A member who pairs again gets the same site id and octet
+  back, so the pool is spent per member and not per pairing. A second site for one member gets
+  the request the refusal already names. Ending a pairing says what happens to the machine
+  records and the quota they held.
+- **Owner's own entry** (a direction, not built). A private site can run its own gateway for a
+  name the owner holds. The owner adds one wildcard DNS record that points at the site's own
+  address, and the gateway gets each certificate by HTTP validation when a name is first used,
+  as the lab gateway does for a delegated name. No DNS token leaves the owner. carrel records
+  the entry, as it records the owner's own address today.
+- **Federation** (a direction, not built). Another organization that installs carrel alone
+  (#570) is an owner with a control plane of its own. Two control planes pair as a site pairs:
+  each side says what it allows, and the side that owns the hardware has the last word on
+  admission, as an eduroam service provider has (RFC 7593). Identity crosses with OpenID
+  Federation and token exchange (RFC 8693), so a member's agent keeps one MCP endpoint, the one
+  of its home control plane. It needs the standalone install first.
 
 A call without `site` is filled in while the tenant can use exactly 1 site. Once it can use 2 or
 more, such a call is refused and the error lists the sites the tenant can use with their access
@@ -2408,6 +2473,8 @@ M3 note: `machine_reset_access` exists (section 7.10) and the M3 sentence about 
 | lab site | a site run by the lab admins (section 8.4) |
 | module | an optional part of the control plane that a setting switches, such as NetBox sync (section 8.5) |
 | managed machine | a machine carrel can configure and check from outside: cloud-init keys and addresses, the SSH check |
+| owner | whoever owns a site's hardware and sets its policy: the organization for a lab site, a member for a private site. carrel's counterpart of an autonomous system (section 8.4) |
+| pairing | the agreement between a control plane and a site of another owner: the `paired_sites` record, which says what each side allows the other (section 8.4) |
 | plugin | a separate program next to the site agent that adds one capability (section 8.5) |
 | primary network | the tenant's routed `/24`, where every machine's `net0` sits |
 | private network | a layer 2 segment of one tenant, with no gateway and no filtering (section 6.8) |
