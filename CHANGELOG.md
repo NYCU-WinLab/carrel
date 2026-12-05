@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.39.0](https://github.com/NYCU-WinLab/carrel/compare/v0.38.0...v0.39.0) (2026-12-05)
+
+
+### Features
+
+* **database:** branch a data-disk database as a clean VM with a copy of its data disk ([#1466](https://github.com/NYCU-WinLab/carrel/issues/1466)) ([424edfa](https://github.com/NYCU-WinLab/carrel/commit/424edfaecb62508e026283ffad23cd5f892077c6))
+
+
+### Bug fixes
+
+* a key copied into a machine record opens only that machine on the jump host ([#1465](https://github.com/NYCU-WinLab/carrel/issues/1465)) ([b33b116](https://github.com/NYCU-WinLab/carrel/commit/b33b11667ef9b3baef6f8e3fe529ad71bfdad93a))
+* **database:** wait for the cluster to stop before moving it to the data disk ([#1467](https://github.com/NYCU-WinLab/carrel/issues/1467)) ([34b519a](https://github.com/NYCU-WinLab/carrel/commit/34b519a45101458e19fe3f2ebc0ac27542c6b866))
+* log gateway send failures once and stop retrying on shutdown ([#1461](https://github.com/NYCU-WinLab/carrel/issues/1461)) ([a19ea6d](https://github.com/NYCU-WinLab/carrel/commit/a19ea6d916bdfe2867fe1398c9cd6be60c71bba0))
+
 ## [0.38.0](https://github.com/NYCU-WinLab/carrel/compare/v0.37.0...v0.38.0) (2026-12-05)
 
 
