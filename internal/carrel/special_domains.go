@@ -539,7 +539,7 @@ func (e *Execution) MaintainGrants() {
 			live := e.grantDomains(original)
 			if len(live) > 0 {
 				if crt, _, ok := e.livePair(original.lineage()); ok && renewalDue(crt) {
-					e.EnsureGrantCertificate(original)
+					e.P.renewWithBackoff(original.lineage(), func() { e.EnsureGrantCertificate(original) })
 				}
 			}
 			e.P.writer.Lock()

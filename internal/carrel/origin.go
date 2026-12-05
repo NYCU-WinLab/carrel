@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -225,10 +226,12 @@ func fingerprint(fullchain any) string {
 }
 
 // backoff spaces out retries of one failing action: 10 minutes after the
-// first failure, doubling to at most 6 hours; a success resets it.
+// first failure, doubling to at most limit (6 hours when zero); a success
+// resets it.
 type backoff struct {
-	next time.Time
-	wait time.Duration
+	next  time.Time
+	wait  time.Duration
+	limit time.Duration
 }
 
 // try runs fn unless it is too soon, and returns what fn raised.
@@ -237,7 +240,7 @@ func (b *backoff) try(now time.Time, fn func()) any {
 		return nil
 	}
 	if f := attempt(fn); f != nil {
-		b.wait = min(max(2*b.wait, 10*time.Minute), 6*time.Hour)
+		b.wait = min(max(2*b.wait, 10*time.Minute), cmp.Or(b.limit, 6*time.Hour))
 		b.next = now.Add(b.wait)
 		return f
 	}
