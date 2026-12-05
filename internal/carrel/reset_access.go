@@ -38,9 +38,13 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 	// if the tenant has since changed its saved keys.
 	var keys []any
 	var restart, resumed bool
+	var ca D
 	if e.Op != nil && e.Op["reset"] != nil {
 		saved := obj(e.Op["reset"])
 		keys, restart, resumed = arr(saved["keys"]), boolean(saved["restart"]), true
+		if str(saved["ssh_user_ca"]) != "" {
+			ca = D{"ssh_user_ca": saved["ssh_user_ca"], "readiness_token": saved["readiness_token"], "ca_principal": saved["ca_principal"]}
+		}
 	}
 	if !resumed {
 		keys = arr(a["ssh_keys"])
@@ -56,6 +60,7 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 			fail("invalid", "Pass ssh_keys, or save a key with ssh_key_add first", D{"recovery": "revise_request", "requirements": []any{"ssh_public_key"}})
 		}
 		validateKeys(keys)
+		ca = e.resetCA(t, m, w)
 	}
 	power := powerState(obj(e.Call(D{"op": "status", "machine": m})))
 	if !resumed {
@@ -66,6 +71,14 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 			for _, k := range arr(m["pending_reset_keys"]) {
 				if !containsKey(keys, k) {
 					keys = append(keys, k)
+				}
+			}
+			// The same for the CA an earlier reset installed (#1453): the
+			// node rebuilds the file from the current one without its
+			// written files, so the CA must go again or the boot misses it.
+			if ca == nil && boolean(m["pending_reset_ca"]) && len(arr(m["pending_reset_keys"])) > 0 && str(m["ssh_user_ca"]) != "" {
+				if principals := arr(m["ca_principals"]); len(principals) > 0 {
+					ca = D{"ssh_user_ca": m["ssh_user_ca"], "readiness_token": m["readiness_token"], "ca_principal": principals[0]}
 				}
 			}
 		}
@@ -84,6 +97,9 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 	}
 	plan := D{"machine": m["name"], "keys_added": len(keys), "restart": restart, "host_keys": "kept",
 		"note": "Keys already on the machine stay; remove any you no longer trust from ~/.ssh/authorized_keys. A key already there with command= or from= is rewritten without its options; re-add them by hand after the reset. A reset reruns the per-instance modules lock_passwd, timezone and ssh_pwauth with their creation values, so settings you changed in the guest return to the old values."}
+	if ca != nil {
+		plan["ca"] = "installed"
+	}
 	if dry {
 		return merge(plan, D{"dry_run": true, "requirements": []any{}, "ready_to_apply": true})
 	}
@@ -92,7 +108,7 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 		if saved := obj(e.Op["reset"]); e.Op["reset"] != nil {
 			resetID = str(saved["id"])
 		} else {
-			e.Op["reset"] = D{"id": resetID, "keys": keys, "restart": restart}
+			e.Op["reset"] = merge(D{"id": resetID, "keys": keys, "restart": restart}, ca)
 			e.P.Operations.Save(e.Op)
 		}
 	}
@@ -102,7 +118,7 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 	// journal carries no files, so they are read back instead.
 	var files D
 	err := attempt(func() {
-		files = obj(obj(e.Call(D{"op": "action", "machine": m, "action": "reset_access", "ssh_keys": keys, "reset_id": resetID, "cloud_init": e.cloudInitFiles(m)}))["cloud_init"])
+		files = obj(obj(e.Call(merge(D{"op": "action", "machine": m, "action": "reset_access", "ssh_keys": keys, "reset_id": resetID, "cloud_init": e.cloudInitFiles(m)}, ca)))["cloud_init"])
 	})
 	if str(files["user"]) == "" || str(files["network"]) == "" {
 		_ = attempt(func() { files = obj(obj(e.Call(D{"op": "cloud_init_read", "machine": m}))["cloud_init"]) })
@@ -116,10 +132,17 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 			tx.keepCloudInit(cur, files)
 			if err == nil {
 				cur["ssh_keys"] = have
+				if ca != nil && str(cur["ssh_user_ca"]) == "" {
+					cur["ssh_user_ca"], cur["ca_principals"], cur["ca_sync"] = ca["ssh_user_ca"], []any{ca["ca_principal"]}, "pull"
+				}
 				if restart {
 					delete(cur, "pending_reset_keys")
+					delete(cur, "pending_reset_ca")
 				} else {
 					cur["pending_reset_keys"] = keys
+					if ca != nil {
+						cur["pending_reset_ca"] = true
+					}
 				}
 			}
 			tx.S.Put("machines", cur["vmid"], n, cur)
@@ -150,6 +173,18 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 		e.PowerMachine(e.Machine(t, a["machine"]), D{"action": "start"}, t)
 	}
 	return merge(plan, D{"machine": e.PublicMachine(e.Machine(t, a["machine"]), e.ports(n)), "dry_run": false})
+}
+
+// resetCA is the lab CA fields a reset sends to the node for a VM that has no
+// CA yet (#1445): the CA, the readiness token the node needs to write
+// guest.json, and the caller's principal. Any other machine gets nil and
+// resets as before.
+func (e *Execution) resetCA(t, m, w D) D {
+	ca, user := e.P.Config.SSHUserCA, str(w["username"])
+	if ca == "" || str(m["ssh_user_ca"]) != "" || str(m["readiness_token"]) == "" || m["iso"] != nil || len(servicePortsOf(m)) > 0 || !portalUsername.MatchString(user) {
+		return nil
+	}
+	return D{"ssh_user_ca": ca, "readiness_token": m["readiness_token"], "ca_principal": tenantPrincipal(t, user)}
 }
 
 // resetNotice is the WARN message of a reset (#821), for example

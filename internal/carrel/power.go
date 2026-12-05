@@ -93,6 +93,7 @@ func (e *Execution) PowerMachine(m, a, t D) D {
 		if action == "start" || action == "reboot" {
 			// A boot consumed any reset that was waiting for one.
 			delete(m, "pending_reset_keys")
+			delete(m, "pending_reset_ca")
 		}
 		// A CT that missed a push (rolled back while stopped) gets it now.
 		if m["ca_sync"] == "push" && !equal(m["ca_applied"], caPrincipals(m)) {
