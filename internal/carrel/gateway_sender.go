@@ -1,6 +1,7 @@
 package carrel
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,9 @@ type gatewaySender struct {
 	// inline makes Submit deliver before it returns. A golden test sets it so
 	// the point where the gateway holds a config does not depend on timing.
 	inline bool
+	// ctx, when set, ends the work with the process: a cancelled ctx demotes
+	// the failure log and stops the retries. Nil means never cancelled.
+	ctx context.Context
 }
 
 func newGatewaySender(send func(gatewaySync) error, delivered *atomic.Value) *gatewaySender {
@@ -119,8 +123,18 @@ func (s *gatewaySender) deliver(g gatewaySync, gen uint64) {
 		}
 		replaced := s.pending != nil
 		s.mu.Unlock()
-		slog.Error("gateway_send_failed", "event", "gateway_send_failed", "generation", gen, "attempt", attempt+1, "error", err.Error())
-		if replaced || attempt >= len(gatewayRetryDelays) {
+		// One outage gives one ERROR: earlier attempts are WARN, and a stopping
+		// process logs at INFO.
+		level := slog.LevelWarn
+		if attempt >= len(gatewayRetryDelays) {
+			level = slog.LevelError
+		}
+		ctx := s.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		slog.Log(ctx, levelUnlessStopping(ctx, level), "gateway_send_failed", "event", "gateway_send_failed", "generation", gen, "attempt", attempt+1, "error", err.Error())
+		if replaced || ctx.Err() != nil || attempt >= len(gatewayRetryDelays) {
 			return
 		}
 		if !s.pause(gatewayRetryDelays[attempt]) {

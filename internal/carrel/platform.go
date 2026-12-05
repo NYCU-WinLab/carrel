@@ -226,6 +226,7 @@ func NewPlatform(s *Store, b Backend, c Config) *Platform {
 		}
 		return nil
 	}, &p.delivered)
+	p.gateway.ctx = p.ctx
 	if len(c.WebhookBlockedRanges) > 0 {
 		webhookBlocked = nil
 		for _, r := range c.WebhookBlockedRanges {
