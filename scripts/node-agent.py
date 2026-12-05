@@ -2966,7 +2966,32 @@ def reset_instance_id(vmid, reset_id):
     return "carrel-" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"carrel-reset:{vmid}:{reset_id}"))
 
 
-def reset_user_data(raw, new_keys, reset_id, pinned=False):
+def reset_write_files(extra_files):
+    """The validated write_files entries a reset adds: each a dict with an
+    absolute path, a string content and a permissions string like "0644"."""
+    if not isinstance(extra_files, list):
+        raise ValueError("extra files must be a list")  # noqa: TRY004
+    out = []
+    for entry in extra_files:
+        if not isinstance(entry, dict) or set(entry) != {"path", "content", "permissions"}:
+            raise ValueError("invalid extra file")
+        path, content, perms = entry["path"], entry["content"], entry["permissions"]
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or "\0" in path
+            or any(part in ("", ".", "..") for part in path[1:].split("/"))
+        ):
+            raise ValueError("invalid extra file path")
+        if not isinstance(content, str) or len(content) > 1_000_000:
+            raise ValueError("invalid extra file content")
+        if not isinstance(perms, str) or not re.fullmatch(r"0[0-7]{3}", perms):
+            raise ValueError("invalid extra file permissions")
+        out.append({"path": path, "content": content, "permissions": perms})
+    return out
+
+
+def reset_user_data(raw, new_keys, reset_id, pinned=False, extra_files=None):
     """A carrel user file for machine_reset_access: the login user's keys
     replaced, the creation steps dropped, the SSH host keys kept.
 
@@ -2976,7 +3001,11 @@ def reset_user_data(raw, new_keys, reset_id, pinned=False):
 
     A VM with a pinned instance id (a meta file) gets no comment line: its
     reset changes the id in the meta file, not the bytes of this one.
+
+    extra_files (a list of {path, content, permissions}) becomes the output's
+    write_files. Without it, or when empty, there is no write_files key.
     """
+    files = reset_write_files(extra_files) if extra_files else []
     if not isinstance(reset_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", reset_id):
         raise ValueError("invalid reset ID")
     prefix = "#cloud-config\n"
@@ -2996,6 +3025,8 @@ def reset_user_data(raw, new_keys, reset_id, pinned=False):
     # Without an apt section cloud-init renders the distro's default sources
     # again, dropping a site mirror and the owner's edits.
     data["apt"] = {"preserve_sources_list": True}
+    if files:
+        data["write_files"] = files
     comment = "" if pinned else "# carrel reset " + reset_id + "\n"
     return prefix + comment + json.dumps(data)
 
