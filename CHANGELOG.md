@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.38.0](https://github.com/NYCU-WinLab/carrel/compare/v0.37.0...v0.38.0) (2026-12-05)
+
+
+### Features
+
+* **carrel:** machine_reset_access sends the CA and records it ([#1453](https://github.com/NYCU-WinLab/carrel/issues/1453)) ([60dc7c8](https://github.com/NYCU-WinLab/carrel/commit/60dc7c80f8df4ecfcc457c29c3b737c5e59af74b))
+
+
+### Bug fixes
+
+* log private site reconcile failures below WARN when expected ([#1457](https://github.com/NYCU-WinLab/carrel/issues/1457)) ([e38043b](https://github.com/NYCU-WinLab/carrel/commit/e38043b7a8656613c35b55f759607c639c2ab82f))
+
 ## [0.37.0](https://github.com/NYCU-WinLab/carrel/compare/v0.36.0...v0.37.0) (2026-12-05)
 
 
