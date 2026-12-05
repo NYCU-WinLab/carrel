@@ -137,7 +137,7 @@ func (h *AgentHub) CallPrivate(ctx context.Context, request D, node, target stri
 	switch request["op"] {
 	case "create":
 		ceiling = privateCreateCeiling
-	case "branch_copy":
+	case "branch_copy", "branch_data_copy":
 		// A branch copy runs with the writer released (#1260).
 		ceiling = callTimeout(request, target)
 	}

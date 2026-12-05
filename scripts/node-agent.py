@@ -3690,6 +3690,102 @@ def branch_copy(m):
     return {"state": "copied", "vmid": vmid}
 
 
+def branch_data_volume(source):
+    """The parent's data disk (#1374): its volume `<storage>:<name>` and size in GiB."""
+    disk = pve_get(f"/nodes/{NODE}/qemu/{source}/config").get("scsi1", "")
+    volume = disk.split(",")[0]
+    # Only the parent's own volume: a stale or edited config must not point
+    # the copy at another guest's disk.
+    if not re.fullmatch(re.escape(storage_id()) + rf":vm-{int(source)}-disk-\d+", volume):
+        raise ValueError("the parent database has no data disk")
+    size = re.search(r"(?:^|,)size=(\d+)G(?:,|$)", disk)
+    if not size:
+        raise ValueError("the parent's data disk has no readable size")
+    return volume, integer(int(size.group(1)), 1, 100000)
+
+
+def branch_data_copy(m):
+    """Copy only the parent database's data disk into a new volume on the
+    branch's VMID, without its boot disk (#1376).
+
+    On ZFS a temporary snapshot gives one consistent point (Postgres recovers
+    it from its WAL like after a power cut) and the parent is never locked;
+    elsewhere the live volume is read the same way. The copy is always a full
+    copy, never a clone with an origin, because Proxmox refuses to migrate
+    that. The manifest records `data_copied`: a copy cut off midway is
+    refused, and the branch is deleted and made again.
+
+    Precondition: the branch VM exists and has no data disk of its own (#1367
+    makes it without the parent's data disk). `branch_copy` is not that: its
+    full clone already carries the parent's `scsi1`, and a branch with any
+    `scsi1` other than the recorded copy is refused. `data_copied` is written
+    only after the copy is attached as `scsi1`.
+    """
+    vmid = machine(m)
+    marker = provision_marker(m)
+    if m.get("kind") != "vm" or not m.get("branch_of"):
+        raise ValueError("branch_data_copy is for a database branch")
+    conf = Path(f"/etc/pve/qemu-server/{vmid}.conf")
+    if not conf.exists():
+        raise ValueError("copy the branch's boot disk first")
+    cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
+    if str(cfg.get("description", "")).strip() != marker:
+        raise ValueError("the VMID holds another guest")
+    if cfg.get("lock"):
+        raise ValueError(f"the branch is still locked in Proxmox ({cfg['lock']})")
+    manifest = STATE / f"create-{vmid}.json"
+    saved = json.loads(manifest.read_text()) if manifest.exists() else {}
+    if saved.get("marker") != marker:
+        raise ValueError("the branch was not made by this request")
+    attached = str(cfg.get("scsi1", "")).split(",")[0]
+    if attached and attached != saved.get("data_volume"):
+        raise ValueError("the branch already has a data disk; make it without the parent's data disk")
+    if saved.get("data_volume") and attached == saved["data_volume"]:
+        # Attached only after a finished copy; the record may have been lost.
+        if not saved.get("data_copied"):
+            write(manifest, json.dumps({**saved, "data_copied": True}), 0o600)
+        return {"state": "copied", "vmid": vmid, "volume": saved["data_volume"]}
+    if saved.get("data_volume"):
+        raise ValueError("the data copy did not finish; delete the branch and make it again")
+    source = branch_source(m)
+    parent_volume, gib = branch_data_volume(source)
+    storage = storage_id()
+    name = f"vm-{vmid}-disk-1"
+    volume = f"{storage}:{name}"
+    # Recorded before anything is allocated: a cut-off copy is then known.
+    saved = {**saved, "data_volume": volume}
+    write(manifest, json.dumps(saved), 0o600)
+    definition = storage_definition(storage)
+    snapshot = clone = None
+    try:
+        read = run("pvesm", "path", parent_volume).strip()
+        if definition["type"] == "zfspool":
+            dataset = f"{definition['pool']}/{parent_volume.split(':', 1)[1]}"
+            snapshot = f"{dataset}@carrel-branch-{vmid}"
+            run("zfs", "snapshot", snapshot)
+            # A snapshot has no block device of its own; a short-lived clone
+            # of it does. It is destroyed below, so the copy keeps no origin.
+            clone = f"{definition['pool']}/carrel-branch-{vmid}-src"
+            run("zfs", "clone", snapshot, clone)
+            # udev makes the /dev/zvol link after zfs clone returns.
+            run("udevadm", "settle", timeout=30)
+            read = f"/dev/zvol/{clone}"
+        run("pvesm", "alloc", storage, vmid, name, f"{gib}G")
+        # -f raw: the tenant writes these bytes; a probed qcow2 header with a
+        # backing file would make this root process read host files.
+        run("qemu-img", "convert", "-f", "raw", "-O", "raw", "-n", read, run("pvesm", "path", volume).strip(), timeout=7200)
+    finally:
+        # Clone first: a snapshot with a clone cannot be destroyed.
+        if clone:
+            run("zfs", "destroy", clone)
+        if snapshot:
+            run("zfs", "destroy", snapshot)
+    # Attach first: data_copied then means the branch has its data disk.
+    run("qm", "set", vmid, "--scsi1", f"{volume},iothread=1,discard=on,ssd=1")
+    write(manifest, json.dumps({**saved, "data_copied": True}), 0o600)
+    return {"state": "copied", "vmid": vmid, "volume": volume}
+
+
 def create(m):
     vmid = machine(m)
     manifest = STATE / f"create-{vmid}.json"
@@ -3775,10 +3871,12 @@ def create(m):
             # Only the boot disk and the cloud-init drive come along; a retry
             # after the copy prunes too.
             # A detached disk becomes unusedN; the second pass destroys it.
+            # The data disk stays when branch_data_copy made it (#1376).
+            keep = ("scsi0", "ide2") + (("scsi1",) if saved.get("data_copied") else ())
             for _ in range(2):
                 cfg = pve_get(f"/nodes/{NODE}/qemu/{vmid}/config")
                 for key in sorted(cfg):
-                    if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in ("scsi0", "ide2"):
+                    if re.fullmatch(r"net[1-9]|unused\d+|(scsi|virtio|sata|ide)\d+", key) and key not in keep:
                         run("qm", "set", vmid, "--delete", key)
         run(
             "qm",
@@ -4419,7 +4517,7 @@ def main():
     # ca_backfill is not long: it mounts a stopped disk, so a start (node.lock)
     # must wait for it, and it picks a free nbd device another backfill must not take.
     # It also tries the VM's lock itself, so a migration excludes it.
-    long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify", "branch_copy")
+    long = op in ("migrate", "migrate_finish", "import_finish", "import_network", "import_verify", "branch_copy", "branch_data_copy")
     lock_path = STATE / (f"vm-{integer(req['vmid'], 10000, 99999999) if op == 'import_finish' else machine(req['machine'])}.lock" if long else "node.lock")
     with lock_path.open("w") as lock:
         if op not in ("inventory", "guest_memory", "status", "metrics", "node_files", "cloud_init_read", "disk_volume", "fetch_status", "fetch_store", "vmids_present", "probe_ssh"):
@@ -4439,6 +4537,8 @@ def main():
             out = reconcile(req["state"], first=req.get("first", True), revision=revision)
         elif op == "branch_copy":
             out = branch_copy(req["machine"])
+        elif op == "branch_data_copy":
+            out = branch_data_copy(req["machine"])
         elif op == "create":
             out = create(req["machine"])
             try:
