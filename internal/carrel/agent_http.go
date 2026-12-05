@@ -130,7 +130,7 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 		taken := p.Hub.Complete(node, r.PathValue("id"), out, r.Header.Get("X-Carrel-Exit") != "0")
 		jsonResponse(w, 200, D{"ok": true, "taken": taken})
 	})
-	// A guest's report or key pull, relayed by a private site's agent: its
+	// A guest's report, key pull or login-time access check, relayed by a private site's agent: its
 	// guests sit behind the owner's NAT and cannot reach the control plane
 	// (#1099). The source is the guest address the agent saw; it must be a
 	// machine carrel placed on that node, and the token still proves the
@@ -146,7 +146,7 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 			Source string `json:"source"`
 			Body   D      `json:"body"`
 		}
-		if p.storedKind(node) != siteKindPrivate || (kind != "status" && kind != "keys") ||
+		if p.storedKind(node) != siteKindPrivate || (kind != "status" && kind != "keys" && kind != "access") ||
 			json.NewDecoder(io.LimitReader(r.Body, maxGuestRelay)).Decode(&in) != nil || !p.guestOnNode(in.Source, node) {
 			jsonResponse(w, 403, D{"ok": false})
 			return
@@ -154,9 +154,12 @@ func (p *Platform) agentRoutes(mux *http.ServeMux, allowed func(*http.Request, s
 		var out any
 		err := attempt(func() {
 			e := p.execution(r.Context())
-			if kind == "status" {
+			switch kind {
+			case "status":
 				out = merge(e.GuestReport(in.Body, in.Source), D{"ok": true})
-			} else {
+			case "access":
+				out = merge(e.GuestAccess(in.Body, in.Source), D{"ok": true})
+			default:
 				out = D{"ok": true, "keys": e.GuestKeys(in.Body, in.Source)}
 			}
 		})

@@ -63,12 +63,16 @@ func (a *agent) serveRelay(ctx context.Context) error {
 	return nil
 }
 
-// relayHandler takes the 2 guest routes and relays them. At most 8 run at
+// relayHandler takes the 3 guest routes and relays them. At most 8 run at
 // once; the rest wait their turn, so a guest cannot flood the control plane.
 func (a *agent) relayHandler() http.Handler {
 	slots := make(chan struct{}, 8)
 	mux := http.NewServeMux()
-	for path, kind := range map[string]string{"/internal/guest-status": "status", "/internal/guest-keys": "keys"} {
+	for path, kind := range map[string]string{
+		"/internal/guest-status": "status", "/internal/guest-keys": "keys",
+		// guest-access.py asks at each login (#1387).
+		"/apps/v1/guest/access": "access",
+	} {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case slots <- struct{}{}:

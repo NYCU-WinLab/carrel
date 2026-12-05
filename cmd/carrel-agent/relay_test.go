@@ -29,6 +29,8 @@ func TestTheRelayCarriesAGuestRequest(t *testing.T) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/status") && in["source"] == "10.1.1.10":
 			_, _ = w.Write([]byte(`{"ok":true,"principals":["alice"]}`))
+		case strings.HasSuffix(r.URL.Path, "/access") && in["source"] == "10.1.1.10":
+			_, _ = w.Write([]byte(`{"ok":true,"principals":["alice"],"keys":""}`))
 		case strings.HasSuffix(r.URL.Path, "/keys") && in["source"] == "10.1.1.10":
 			_, _ = w.Write([]byte(`{"ok":true,"keys":"ssh-ed25519 AAAA carrel:alice\n"}`))
 		default:
@@ -60,6 +62,16 @@ func TestTheRelayCarriesAGuestRequest(t *testing.T) {
 	}
 	if code, out := call("/internal/guest-keys", "10.1.1.10", `{"vmid":10110,"token":"t"}`); code != 200 || out != "ssh-ed25519 AAAA carrel:alice\n" {
 		t.Fatal(code, out)
+	}
+	// guest-access.py posts to its report base at each login and reads JSON (#1387).
+	if code, out := call("/apps/v1/guest/access", "10.1.1.10", `{"vmid":10110,"token":"t"}`); code != 200 || out != `{"ok":true,"principals":["alice"],"keys":""}` {
+		t.Fatal(code, out)
+	}
+	if paths[len(paths)-1] != "/sites/v1/agent/guest/access?node=s1-pve1" {
+		t.Fatal(paths[len(paths)-1])
+	}
+	if code, _ := call("/apps/v1/guest/access", "10.1.1.11", `{"vmid":10110,"token":"t"}`); code != 403 {
+		t.Fatal(code)
 	}
 	// A refusal reaches the guest as a refusal: carrel-keys clears its keys
 	// only on 403.

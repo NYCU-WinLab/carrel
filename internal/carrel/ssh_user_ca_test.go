@@ -177,6 +177,9 @@ func TestBackfillSkipsWhatItMust(t *testing.T) {
 		10210: func(m D) { m["kind"] = "ct" },
 		10211: func(m D) { m["iso"] = "debian.iso" },
 		10212: func(m D) { m["service_ports"] = []any{22} },
+		// imported: guest-access.py has no guest.json or token to ask with (#1387)
+		10213: func(m D) { delete(m, "readiness_token"); m["guest_management"] = 0; m["imported"] = true },
+		10214: func(m D) { m["guest_management"] = 0 },
 	} {
 		m := seedMachine(p, "skip"+str(vmid), vmid)
 		change(m)
@@ -197,7 +200,7 @@ func TestBackfillSkipsWhatItMust(t *testing.T) {
 	for _, v := range dicts(r["machines"]) {
 		got[str(v["machine"])] = str(v["result"])
 	}
-	want := map[string]string{"old": "skipped", "skip10210": "skipped", "skip10211": "skipped", "skip10212": "skipped"}
+	want := map[string]string{"old": "skipped", "skip10210": "skipped", "skip10211": "skipped", "skip10212": "skipped", "skip10213": "skipped", "skip10214": "skipped"}
 	if !equal(got, want) || b.count("ca_backfill") != 0 {
 		t.Fatalf("results: %s", encoded(r))
 	}

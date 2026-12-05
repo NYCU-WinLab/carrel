@@ -172,6 +172,9 @@ func (e *Execution) backfillOne(t, m D, owner, ca string, dry, alias bool, looku
 		return "skipped", "ISO install: no sshd Carrel configures"
 	case len(arr(m["service_ports"])) > 0:
 		return "skipped", "Serves its own ports: no sshd Carrel configures"
+	case str(m["readiness_token"]) == "" || unmanaged(m):
+		// guest-access.py needs /etc/carrel/guest.json and a token Carrel accepts (#1387).
+		return "skipped", "Not managed by Carrel (imported or unmanaged): no guest config for login-time access checks"
 	case m["state"] != "ready" && m["state"] != "stopped":
 		return "skipped", "The machine is " + str(m["state"]) + "; backfill once it is ready or stopped"
 	case e.machineBusy(n, m):
