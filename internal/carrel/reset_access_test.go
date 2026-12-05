@@ -355,3 +355,111 @@ func TestResetAccessOnAStoppedVMNotReadyDoesNotWaitForTheGuest(t *testing.T) {
 		})
 	}
 }
+
+const resetTestCA = "ssh-ed25519 AAAAca lab-ca"
+
+func resetCAArgs() D {
+	return D{"machine": "web", "confirm": "web", "ssh_keys": []any{"ssh-ed25519 AAAAnew"}}
+}
+
+func TestResetAccessInstallsTheCAOnAPreCAVM(t *testing.T) {
+	p, b := fixture(t)
+	p.Config.SSHUserCA = resetTestCA
+	var actions []D
+	resetNode(b, "stopped", &actions)
+	seedMachine(p, "web", 10100)
+	e := p.execution(context.Background())
+	w := D{"sub": "alice", "username": "alice"}
+	if plan := e.ResetAccess(merge(resetCAArgs(), D{"dry_run": true}), w, p.Store.TenantN(1)); plan["ca"] != "installed" || len(actions) != 0 {
+		t.Fatal("the dry run plans the CA", plan, actions)
+	}
+	e.ResetAccess(resetCAArgs(), w, p.Store.TenantN(1))
+	a := actions[0]
+	if a["ssh_user_ca"] != resetTestCA || a["readiness_token"] != "test-token" || a["ca_principal"] != "alice" {
+		t.Fatal(a)
+	}
+	m := p.Store.Get("machines", "10100")
+	if m["ssh_user_ca"] != resetTestCA || !equal(m["ca_principals"], []any{"alice"}) || m["ca_sync"] != "pull" || m["ca_backfilled"] != nil || m["ca_created"] != nil {
+		t.Fatal(m)
+	}
+}
+
+func TestResetAccessFailedNodeCallLeavesTheCAOffTheRecord(t *testing.T) {
+	p, b := fixture(t)
+	p.Config.SSHUserCA = resetTestCA
+	b.call = func(r D, _ string) (any, error) {
+		if r["op"] == "status" {
+			return D{"status": "stopped"}, nil
+		}
+		if r["op"] == "action" {
+			return nil, errors.New("node down")
+		}
+		return D{}, nil
+	}
+	seedMachine(p, "web", 10100)
+	e := p.execution(context.Background())
+	if attempt(func() { e.ResetAccess(resetCAArgs(), D{"username": "alice"}, p.Store.TenantN(1)) }) == nil {
+		t.Fatal("the node failure must surface")
+	}
+	if m := p.Store.Get("machines", "10100"); m["ssh_user_ca"] != nil || m["ca_principals"] != nil || m["ca_sync"] != nil {
+		t.Fatal(m)
+	}
+}
+
+func TestResetAccessRetryResendsTheSavedCA(t *testing.T) {
+	p, b := fixture(t)
+	p.Config.SSHUserCA = resetTestCA
+	var actions []D
+	resetNode(b, "stopped", &actions)
+	next := b.call
+	fail := true
+	b.call = func(r D, target string) (any, error) {
+		if r["op"] == "action" && r["action"] == "reset_access" && fail {
+			actions = append(actions, r)
+			return nil, errors.New("node down")
+		}
+		return next(r, target)
+	}
+	seedMachine(p, "web", 10100)
+	e := p.execution(context.Background())
+	e.Op = D{"id": "op-reset-ca", "tenant_n": 1, "tool": "machine_reset_access"}
+	if attempt(func() { e.ResetAccess(resetCAArgs(), D{"username": "alice"}, p.Store.TenantN(1)) }) == nil {
+		t.Fatal("the node failure must surface")
+	}
+	// The config and the caller change before the retry; the saved values win.
+	p.Config.SSHUserCA, fail = "", false
+	e.ResetAccess(resetCAArgs(), D{"username": "bob"}, p.Store.TenantN(1))
+	if len(actions) != 2 || !equal(actions[0]["ssh_user_ca"], actions[1]["ssh_user_ca"]) || actions[1]["ca_principal"] != "alice" || actions[1]["readiness_token"] != "test-token" {
+		t.Fatal(actions)
+	}
+	if m := p.Store.Get("machines", "10100"); m["ssh_user_ca"] != resetTestCA || !equal(m["ca_principals"], []any{"alice"}) {
+		t.Fatal(m)
+	}
+}
+
+func TestResetAccessSendsNoCAWhenItDoesNotApply(t *testing.T) {
+	for name, setup := range map[string]func(p *Platform, m D){
+		"already has a CA": func(p *Platform, m D) { m["ssh_user_ca"] = "old-ca"; m["ca_principals"] = []any{"x"} },
+		"no CA configured": func(p *Platform, m D) { p.Config.SSHUserCA = "" },
+		"no token":         func(p *Platform, m D) { delete(m, "readiness_token") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, b := fixture(t)
+			p.Config.SSHUserCA = resetTestCA
+			var actions []D
+			resetNode(b, "stopped", &actions)
+			m := seedMachine(p, "web", 10100)
+			setup(p, m)
+			p.Store.Put("machines", 10100, 1, m)
+			p.execution(context.Background()).ResetAccess(resetCAArgs(), D{"username": "alice"}, p.Store.TenantN(1))
+			a := actions[0]
+			if a["ssh_user_ca"] != nil || a["readiness_token"] != nil || a["ca_principal"] != nil {
+				t.Fatal(a)
+			}
+			got := p.Store.Get("machines", "10100")
+			if got["ssh_user_ca"] != m["ssh_user_ca"] || got["ca_sync"] != nil {
+				t.Fatal(got)
+			}
+		})
+	}
+}
