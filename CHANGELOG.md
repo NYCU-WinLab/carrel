@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.37.0](https://github.com/NYCU-WinLab/carrel/compare/v0.36.0...v0.37.0) (2026-12-05)
+
+
+### Features
+
+* **node:** reset_access installs the lab CA files ([#1450](https://github.com/NYCU-WinLab/carrel/issues/1450)) ([60f8f01](https://github.com/NYCU-WinLab/carrel/commit/60f8f01a32bcfea1401fe92b60a54b02b191c545))
+* **node:** reset_user_data can write extra files ([#1447](https://github.com/NYCU-WinLab/carrel/issues/1447)) ([6af3897](https://github.com/NYCU-WinLab/carrel/commit/6af3897e971fdcd458c0b612afae495f1a3944fb))
+
+
+### Bug fixes
+
+* **carrel:** make certificate login work on new guests ([#1449](https://github.com/NYCU-WinLab/carrel/issues/1449)) ([e248af6](https://github.com/NYCU-WinLab/carrel/commit/e248af6585d338afbe79604da77c684deea0c28d))
+* **node-agent:** keep both CA drop-ins last in a reset ([#1452](https://github.com/NYCU-WinLab/carrel/issues/1452)) ([6b1bb10](https://github.com/NYCU-WinLab/carrel/commit/6b1bb10eb92759fac7115361ed07059457978902))
+
 ## [0.36.0](https://github.com/NYCU-WinLab/carrel/compare/v0.35.0...v0.36.0) (2026-12-05)
 
 
