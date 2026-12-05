@@ -5,8 +5,8 @@
     guest-access.py keys %u
 
 It asks Carrel who may log in now and prints the answer. When Carrel cannot be
-reached it prints the last good answer for up to 30 minutes (the limit of
-jump-cert.py); after that, and on any error, it prints nothing, so login by
+reached it prints the last good answer for up to 30 minutes (the limit
+jump-access.py has); after that, and on any error, it prints nothing, so login by
 certificate or key is refused.
 """
 

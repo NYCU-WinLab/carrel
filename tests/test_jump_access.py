@@ -3,8 +3,8 @@
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -244,59 +244,120 @@ def test_group_writable_cache_entry_is_ignored(access):
     assert access.answer("jump", "ssh-ed25519", KEY) == ""
 
 
-def pushed_certs(access, tmp_path, monkeypatch):
-    """A real lab certificate and a fresh pushed certs.json that jump-cert.py reads."""
-    for name in ("ca", "id"):
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", tmp_path / name], check=True)
-    subprocess.run(
-        ["ssh-keygen", "-q", "-s", tmp_path / "ca", "-I", "t", "-n", "alice", tmp_path / "id.pub"], check=True
-    )
-    ca = " ".join((tmp_path / "ca.pub").read_text().split()[:2])
-    certs = tmp_path / "certs.json"
-    certs.write_text(json.dumps({"ca": ca, "principals": {"alice": ["10.200.1.10:22"]}}))
-    load = access._load
-
-    def fake(name):
-        mod = load(name)
-        if name == "jump-cert":
-            mod.CERTS = str(certs)
-        return mod
-
-    monkeypatch.setattr(access, "_load", fake)
-    key_type, blob = (tmp_path / "id-cert.pub").read_text().split()[:2]
-    line = (
-        'cert-authority,principals="alice",restrict,port-forwarding,command="/usr/sbin/nologin",'
-        f'permitopen="10.200.1.10:22" {ca}\n'
-    )
-    return key_type, blob, line, certs
-
-
-@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
-def test_ca_outage_without_cache_uses_the_pushed_certs(access, tmp_path, monkeypatch):
-    key_type, blob, line, certs = pushed_certs(access, tmp_path, monkeypatch)
-    stop(access)  # CT 102 cannot reach the control plane yet, or it rolled back
-    assert access.answer("ca", key_type, blob) == line
-    # jump-cert.py's own age limit still holds: an old map admits nothing
-    t = certs.stat().st_mtime - access.MAX_AGE - 60
-    os.utime(certs, (t, t))
-    assert access.answer("ca", key_type, blob) == ""
-
-
-@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
-def test_ca_error_status_without_cache_uses_the_pushed_certs(access, tmp_path, monkeypatch):
-    key_type, blob, line, _ = pushed_certs(access, tmp_path, monkeypatch)
-    access.state["status"] = 404  # a control plane without /internal/jump-access
-    assert access.answer("ca", key_type, blob) == line
-
-
-@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
-def test_ca_empty_answer_does_not_fall_back_to_the_pushed_certs(access, tmp_path, monkeypatch):
-    key_type, blob, _, _ = pushed_certs(access, tmp_path, monkeypatch)
-    access.state["body"] = ""  # the control plane revoked it: no fallback
-    assert access.answer("ca", key_type, blob) == ""
-
-
-def test_jump_outage_never_uses_the_pushed_certs(access, monkeypatch):
-    monkeypatch.setattr(access, "_load", lambda name: pytest.fail("jump-cert.py loaded for jump"))
+def test_ca_outage_inside_the_cache_window_uses_the_last_good_answer(access):
+    access.state["body"] = CERT
+    assert access.answer("ca", "ssh-ed25519-cert-v01@openssh.com", KEY) == CERT
     stop(access)
-    assert access.answer("jump", "ssh-ed25519", KEY) == ""
+    assert access.answer("ca", "ssh-ed25519-cert-v01@openssh.com", KEY) == CERT
+    age(access, access.MAX_AGE + 60)
+    assert access.answer("ca", "ssh-ed25519-cert-v01@openssh.com", KEY) == ""
+
+
+@pytest.mark.parametrize(
+    "user,key_type", [("jump", "ssh-ed25519"), ("ca", "ssh-ed25519-cert-v01@openssh.com")]
+)
+def test_outage_without_a_cached_answer_admits_nobody(access, user, key_type):
+    """#1396: the jump host keeps no pushed keys file or certificate map to fall back on."""
+    stop(access)
+    assert access.answer(user, key_type, KEY) == ""
+
+
+@pytest.mark.parametrize(
+    "user,key_type", [("jump", "ssh-ed25519"), ("ca", "ssh-ed25519-cert-v01@openssh.com")]
+)
+def test_error_status_without_a_cached_answer_admits_nobody(access, user, key_type):
+    access.state["status"] = 404  # a control plane without /internal/jump-access
+    assert access.answer(user, key_type, KEY) == ""
+    assert not access.CACHE.exists() or not list(access.CACHE.iterdir())
+
+
+def test_a_key_line_forwards_only_to_tenant_machines(access):
+    good = (
+        'restrict,port-forwarding,command="/usr/sbin/nologin",permitopen="10.200.1.10:22",'
+        'permitopen="10.200.3.109:22" ssh-ed25519 AAAAC3Nz=='
+    )
+    assert access.valid("jump", good + "\n")
+    assert access.valid("jump", good + "\n" + good + "\n")
+    # A machine without SSH forwards its declared ports (issue #94).
+    talos = good.replace("10.200.1.10:22", "10.200.1.10:50000").replace("10.200.3.109:22", "10.200.1.10:6443")
+    assert access.valid("jump", talos + "\n")
+    for bad in [
+        good.replace("10.200.1.10:22", "10.200.0.3:22"),
+        good.replace("10.200.1.10:22", "10.200.1.10:0"),
+        good.replace("10.200.1.10:22", "10.200.1.10:65536"),
+        good.replace("10.200.1.10:22", "10.200.1.10:022"),
+        good.replace("10.200.1.10:22", "10.200.1.10:"),
+        good.replace("10.200.1.10:22", "10.200.1.110:22"),
+        good.replace("restrict,", ""),
+        good.replace('command="/usr/sbin/nologin",', 'command="/bin/sh",'),
+        good.replace("permitopen", 'environment="X=1",permitopen', 1),
+        good + " comment",
+        good + "\nssh-ed25519 AAAA",
+        good.replace("10.200.1.10", "10.200.\u0661.10"),
+        good + " " + good,
+        good + "\x1c",
+    ]:
+        assert not access.valid("jump", bad + "\n"), bad
+    assert not access.valid("jump", good)  # no final newline
+    assert access.valid("jump", "")
+
+
+def test_a_certificate_line_names_carrel_principals_and_port_22_only(access):
+    ca = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY="
+
+    def line(principals="alice,project:robotics", targets=("10.200.1.10:22", "10.200.2.11:22"), ca=ca):
+        opens = ",".join(f'permitopen="{t}"' for t in targets)
+        return (
+            f'cert-authority,principals="{principals}",restrict,port-forwarding,'
+            f'command="/usr/sbin/nologin",{opens} {ca}\n'
+        )
+
+    assert access.valid("ca", line())
+    for bad in [
+        line(ca=ca + " comment"),
+        line(principals="Alice"),
+        line(principals='a",b'),
+        line(principals="project:Robotics"),
+        line(principals=""),
+        line(targets=()),
+        line(targets=("10.200.1.10:80",)),
+        line(targets=("10.200.0.3:22",)),
+        line(targets=('10.200.1.10:22",permitopen="1.1.1.1:22',)),
+        line() + "ssh-ed25519 AAAA\n",
+    ]:
+        assert not access.valid("ca", bad), bad
+
+
+def test_check_says_whether_the_control_plane_answers(access, capsys):
+    """The deploy's question before it stops the old release (install-control.py check_jump)."""
+    access.state["body"] = ""  # nobody has the key it asks for
+    assert access.check() == 0
+    assert json.loads(access.state["calls"][-1][1]) == {"user": "jump", "type": "ssh-ed25519", "key": "AAAA"}
+    assert not access.CACHE.exists() or not list(access.CACHE.iterdir())
+    access.state["status"] = 404  # a release without /internal/jump-access
+    assert access.check() == 1
+    assert "no usable answer from http://127.0.0.1:" in capsys.readouterr().err
+    access.state["status"] = 200
+    stop(access)
+    assert access.check() == 1
+    access.url_file.unlink()
+    assert access.check() == 1
+    assert "FileNotFoundError" in capsys.readouterr().err
+
+
+def test_check_runs_from_the_command_line(access, tmp_path):
+    script = ROOT / "scripts" / "jump-access.py"
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('m', {str(script)!r})\n"
+        "m = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(m)\n"
+        f"m.URL_FILE, m.TOKEN_FILE = m.Path({str(access.url_file)!r}), m.Path({str(access.TOKEN_FILE)!r})\n"
+        "sys.exit(m.check())\n"
+    )
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+    stop(access)
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, check=False).returncode == 1
+    # The real entry point with no settings on this machine: 1, never a traceback.
+    run = subprocess.run([sys.executable, script, "--check"], capture_output=True, text=True, check=False)
+    assert run.returncode == 1 and "Traceback" not in run.stderr and run.stdout == ""

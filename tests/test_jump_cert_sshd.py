@@ -67,17 +67,21 @@ def keygen(path, *args):
 def jump(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("jump")
     tmp.chmod(0o700)
-    for name in ("ca", "id", "key", "host"):
+    for name in ("ca", "id", "key", "host", "leftover"):
         keygen(tmp / name)
     subprocess.run(
         ["ssh-keygen", "-q", "-s", tmp / "ca", "-I", "test", "-n", "alice,project:robotics", tmp / "id.pub"],
         check=True,
     )
     ca = " ".join((tmp / "ca.pub").read_text().split()[:2])
-    (tmp / "certs.json").write_text(json.dumps({"ca": ca, "principals": {"alice": [OWNER], "bob": [OTHER]}}))
     # jump-access.py as sshd runs it, for the local account instead of `jump` and `ca`. Only the
-    # network call is swapped: ask() answers from the keys file and from jump-cert.py, as the
-    # control plane would; the helper's own checks and cache run for real.
+    # network call is swapped: ask() answers a key from the keys file and a certificate with
+    # alice's line, as the control plane would; the helper's own checks and cache run for real,
+    # and sshd checks the certificate's signer and principals against that line.
+    cert_line = (
+        'cert-authority,principals="alice",restrict,port-forwarding,command="/usr/sbin/nologin",'
+        f'permitopen="{OWNER}" {ca}\n'
+    )
     keys = tmp / "jump-keys"
     pub = " ".join((tmp / "key.pub").read_text().split()[:2])
     keys.write_text(f'restrict,port-forwarding,command="/usr/sbin/nologin",permitopen="{OWNER}" {pub}\n')
@@ -90,14 +94,11 @@ def jump(tmp_path_factory):
         "    m = importlib.util.module_from_spec(spec)\n"
         "    spec.loader.exec_module(m)\n"
         "    return m\n"
-        f"cert = load('jump_cert', {str(ROOT / 'scripts/jump-cert.py')!r})\n"
-        f"cert.CERTS, cert.USER = {str(tmp / 'certs.json')!r}, 'ca'\n"
         f"m = load('jump_access', {str(ROOT / 'scripts/jump-access.py')!r})\n"
         f"m.CACHE = m.Path({str(tmp / 'access-cache')!r})\n"
         "def ask(user, key_type, blob):\n"
         "    if user == 'ca':\n"
-        "        found = cert.line('ca', key_type, blob)\n"
-        "        return found + '\\n' if found else ''\n"
+        f"        return {cert_line!r}\n"
         f"    lines = [x for x in open({str(keys)!r}).read().splitlines() if x.split()[-2:] == [key_type, blob]]\n"
         "    return ''.join(x + '\\n' for x in lines)\n"
         "m.ask = ask\n"
@@ -107,19 +108,15 @@ def jump(tmp_path_factory):
     # sshd runs the command only from a root-owned path: go through env.
     assert Path("/usr/bin/env").owner() == "root"
     command = f"/usr/bin/env {sys.executable} {wrapper}"
-    empty = tmp / "no-keys"
-    empty.write_text("")
 
     jump_sshd = load("bootstrap-platform.py").jump_sshd(B09_SITE)
     cert_sshd = load("configure-nodes.py").JUMP_CERT_SSHD
     for text, old in (
-        (jump_sshd, "/etc/carrel-jump/%u"),
         (cert_sshd, load("configure-nodes.py").JUMP_ACCESS),
         (cert_sshd, "AuthorizedKeysCommandUser nobody"),
         (cert_sshd, "Match User jump,ca"),
     ):
         assert old in text
-    jump_sshd = jump_sshd.replace("/etc/carrel-jump/%u", str(empty))
     cert_sshd = (
         cert_sshd.replace(load("configure-nodes.py").JUMP_ACCESS, command)
         .replace("AuthorizedKeysCommandUser nobody", f"AuthorizedKeysCommandUser {getpass.getuser()}")
@@ -130,7 +127,13 @@ def jump(tmp_path_factory):
         port = s.getsockname()[1]
     # sshd keeps the first value it reads, as in /etc/ssh/sshd_config.d: the drop-ins come first,
     # through Include as in production, so a Match block ends with its file.
-    (tmp / "jump.conf").write_text(jump_sshd)
+    # A site bootstrapped before #1396 names the pushed keys file in this drop-in. Here it still
+    # holds a key, as after a push that was never cleaned up.
+    left = " ".join((tmp / "leftover.pub").read_text().split()[:2])
+    (tmp / "pushed-keys").write_text(
+        f'restrict,port-forwarding,command="/usr/sbin/nologin",permitopen="{OWNER}" {left}\n'
+    )
+    (tmp / "jump.conf").write_text(jump_sshd + f"AuthorizedKeysFile {tmp / 'pushed-keys'}\n")
     (tmp / "certs.conf").write_text(cert_sshd)
     config = tmp / "sshd_config"
     config.write_text(
@@ -212,7 +215,31 @@ def test_a_key_the_jump_host_does_not_know_is_refused(jump):
     assert forward(jump, "stranger", OWNER)[1] is False
 
 
-def test_the_match_block_does_not_leak_into_later_files(tmp_path):
+def test_a_certificate_from_another_ca_is_refused(jump):
+    tmp, _ = jump
+    keygen(tmp / "other-ca")
+    keygen(tmp / "forged")
+    subprocess.run(
+        ["ssh-keygen", "-q", "-s", tmp / "other-ca", "-I", "test", "-n", "alice", tmp / "forged.pub"],
+        check=True,
+    )
+    assert forward(jump, "forged", OWNER)[1] is False
+
+
+def test_a_key_left_in_the_pushed_keys_file_is_refused(jump):
+    """#1396: `AuthorizedKeysFile none` for the two users, so a line an earlier push left in a
+    site's keys file admits nobody."""
+    tmp, _ = jump
+    assert (tmp / "leftover.pub").read_text().split()[1] in (tmp / "pushed-keys").read_text()
+    assert forward(jump, "leftover", OWNER)[1] is False
+
+
+LEGACY_KEYS_FILE = "AuthorizedKeysFile .ssh/authorized_keys /etc/carrel-jump/%u\n"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_the_match_block_does_not_leak_into_later_files(tmp_path, legacy):
+    # legacy: a site bootstrapped before #1396 still has the pushed keys file in carrel-jump.conf.
     # Production reads the drop-ins first, through one glob as Debian does; a setting
     # read after them must stay global, so it uses a value that is not the default.
     cert_sshd = load("configure-nodes.py").JUMP_CERT_SSHD
@@ -221,7 +248,9 @@ def test_the_match_block_does_not_leak_into_later_files(tmp_path):
     dropins = tmp_path / "sshd_config.d"
     dropins.mkdir()
     (dropins / "carrel-jump-certs.conf").write_text(cert_sshd)
-    (dropins / "carrel-jump.conf").write_text(load("bootstrap-platform.py").jump_sshd(B09_SITE))
+    jump_sshd = load("bootstrap-platform.py").jump_sshd(B09_SITE)
+    assert "AuthorizedKeysFile" not in jump_sshd
+    (dropins / "carrel-jump.conf").write_text(jump_sshd + (LEGACY_KEYS_FILE if legacy else ""))
     config = tmp_path / "sshd_config"
     config.write_text(f"Include {dropins}/*.conf\nHostKey {tmp_path / 'host'}\nClientAliveInterval 37\n")
 
@@ -242,8 +271,12 @@ def test_the_match_block_does_not_leak_into_later_files(tmp_path):
         assert user["authorizedkeyscommand"] == f"{command} %u %t %k"
         assert user["authorizedkeyscommanduser"] == "nobody"
     assert root["authorizedkeyscommand"] == "none"
+    # No keys file for the two users, whatever the site's older drop-in says; root keeps its own.
+    assert ca["authorizedkeysfile"] == jump_user["authorizedkeysfile"] == "none"
+    assert root["authorizedkeysfile"] == (
+        ".ssh/authorized_keys /etc/carrel-jump/%u" if legacy else ".ssh/authorized_keys .ssh/authorized_keys2"
+    )
     for user in (ca, jump_user, root):
-        assert user["authorizedkeysfile"] == ".ssh/authorized_keys /etc/carrel-jump/%u"
         assert user["allowtcpforwarding"] == "local"
         assert user["clientaliveinterval"] == "37"
     assert root["authorizedkeyscommanduser"] == "none"

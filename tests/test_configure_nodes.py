@@ -643,19 +643,25 @@ def test_the_handbook_names_the_rotate_files_the_code_reads():
     assert "bootstrap-platform.py --firewall" in handbook and "8443" in handbook
 
 
-def test_ssh_config_gives_the_gateway_jump_and_backup_the_service_key():
+def test_ssh_config_gives_the_gateway_and_backup_the_service_key():
     module = load("configure-nodes.py")
     nodes = module.targets(SITE, "carrel01")
     legacy = "Host *\n  User root\n  IdentityFile /etc/carrel/node_key\nHost carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n"
-    config = module.ssh_config(legacy, [*nodes, module.GATEWAY, module.JUMP, module.BACKUP])
+    config = module.ssh_config(legacy, [*nodes, module.GATEWAY, module.BACKUP])
     assert "Host carrel-gateway\n  HostName 10.200.0.2\n  IdentityFile /etc/carrel/service_key\n" in config
-    assert "Host carrel-jump\n  HostName 10.200.0.4\n  IdentityFile /etc/carrel/service_key\n" in config
     # The hand-written address of the backup target stays; only its key is added.
     assert "Host carrel-backup\n  HostName 140.113.194.229\n  Port 1121\n" in config
     assert "Host carrel-backup\n  IdentityFile /etc/carrel/service_key\n" in config
     # Nodes keep the node key of "Host *" and get no service key.
     assert "Host carrel-node\n  HostName 10.200.0.1\nHost" in config
-    assert module.ssh_config(config, [*nodes, module.GATEWAY, module.JUMP, module.BACKUP]) == config
+    assert module.ssh_config(config, [*nodes, module.GATEWAY, module.BACKUP]) == config
+    # #1395: nothing connects to the jump host any more, so its entry of an earlier deploy goes.
+    earlier = config.replace(
+        "Host carrel-gateway\n",
+        "Host carrel-jump\n  HostName 10.200.0.4\n  IdentityFile /etc/carrel/service_key\nHost carrel-gateway\n",
+    )
+    assert "carrel-jump" in earlier
+    assert module.ssh_config(earlier, [*nodes, module.GATEWAY, module.BACKUP]) == config
 
 
 def test_the_site_file_places_the_backup_target():
@@ -740,20 +746,24 @@ def test_infra_firewall_lets_the_control_plane_reach_a_private_backup_target():
             module.backup_target({**SITE, "backup_target": bad})
 
 
-def test_the_jump_host_takes_both_keys_as_a_forced_command(monkeypatch):
+def jump_calls(monkeypatch, authorized):
     module = load("configure-nodes.py")
     calls = []
 
     def run(*args, input=None):
         calls.append((args, input))
         if args[-1] == "cat /root/.ssh/authorized_keys 2>/dev/null || true":
-            return 'ssh-ed25519 ADMIN admin\nfrom="10.200.0.3",restrict,command="/usr/local/lib/carrel/jump-sync.py" ssh-ed25519 OLD\n'
-        if args[-1] == "/etc/ssh/ssh_host_ed25519_key.pub":
-            return "ssh-ed25519 HOSTKEY root@carrel-jump\n"
+            return authorized
         return ""
 
     monkeypatch.setattr(module, "run", run)
-    assert module.jump("TOKEN", "ssh-ed25519 SERVICE", "ssh-ed25519 NODE") == "ssh-ed25519 HOSTKEY"
+    assert module.jump("TOKEN") is None
+    return module, calls
+
+
+def test_the_jump_host_gets_the_login_check_and_loses_the_pushed_path(monkeypatch):
+    sync = 'from="10.200.0.3",restrict,command="/usr/local/lib/carrel/jump-sync.py" ssh-ed25519 '
+    module, calls = jump_calls(monkeypatch, f"ssh-ed25519 ADMIN admin\n{sync}SERVICE\n{sync}NODE\n")
     # The login check: the script, the url, and the token on stdin (never in the arguments).
     assert ("pct", "push", "102", module.JUMP_ACCESS, module.JUMP_ACCESS, "--perms", "755") in [
         a for a, _ in calls
@@ -761,12 +771,33 @@ def test_the_jump_host_takes_both_keys_as_a_forced_command(monkeypatch):
     token = next((a, i) for a, i in calls if i == "TOKEN\n")
     assert "TOKEN" not in " ".join(token[0]) and "access-token" in token[0][-1]
     assert module.JUMP_ACCESS_URL in next(a[-1] for a, _ in calls if "access-url" in a[-1])
-    written = next(i for a, i in calls if i and "authorized_keys.carrel-next" in a[-1])
-    assert written.splitlines() == [
-        "ssh-ed25519 ADMIN admin",
-        'from="10.200.0.3",restrict,command="/usr/local/lib/carrel/jump-sync.py" ssh-ed25519 SERVICE',
-        'from="10.200.0.3",restrict,command="/usr/local/lib/carrel/jump-sync.py" ssh-ed25519 NODE',
-    ]
+    # #1396: only jump-access.py is pushed, and sshd reads no keys file for the two users.
+    assert [a[3] for a, _ in calls if a[:2] == ("pct", "push")] == [module.JUMP_ACCESS]
+    assert "AuthorizedKeysFile none" in module.JUMP_CERT_SSHD.split("Match User jump,ca", 1)[1]
+    # The pushed files go after sshd has the drop-in, then the control plane's lines in root's keys.
+    steps = [a for a, _ in calls]
+    drop_in = next(i for i, (a, x) in enumerate(calls) if x == module.JUMP_CERT_SSHD)
+    removed = steps.index(("pct", "exec", "102", "--", "rm", "-f", *module.JUMP_RETIRED))
+    written = next(i for i, (a, x) in enumerate(calls) if x and "authorized_keys.carrel-next" in a[-1])
+    assert drop_in < removed < written
+    assert calls[written][1] == "ssh-ed25519 ADMIN admin\n"
+    for path in (
+        "/usr/local/lib/carrel/jump-sync.py",
+        "/usr/local/lib/carrel/jump-cert.py",
+        "/etc/carrel-jump/jump",
+        "/etc/carrel-jump/certs.json",
+        "/var/lib/carrel-jump/keys.gen",
+        "/var/lib/carrel-jump/certs.gen",
+    ):
+        assert path in module.JUMP_RETIRED
+    # What the login check uses stays.
+    for kept in (module.JUMP_ACCESS, "/etc/carrel-jump/access-url", "/etc/carrel-jump/access-token"):
+        assert kept not in module.JUMP_RETIRED
+
+
+def test_the_jump_host_keys_file_is_left_alone_when_it_has_no_pushed_lines(monkeypatch):
+    _, calls = jump_calls(monkeypatch, "ssh-ed25519 ADMIN admin\n")
+    assert not any("authorized_keys.carrel-next" in a[-1] for a, _ in calls)
 
 
 CA = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEypPi2e="
@@ -1442,8 +1473,6 @@ def retire_fakes(monkeypatch, tmp_path, site, live=None, answers=None):
         "probe": None,
         "101": f'from="10.200.0.3",restrict,command="{module.GATEWAY_SYNC}" ssh-ed25519 SERVICE\n'
         f'from="10.200.0.3",restrict,command="{module.GATEWAY_SYNC}" {KEY} root@ct100\n',
-        "102": f'from="10.200.0.3",restrict,command="{module.JUMP_SYNC}" ssh-ed25519 SERVICE\n'
-        f'from="10.200.0.3",restrict,command="{module.JUMP_SYNC}" {KEY}\n',
     }
     answers = list(answers or [])
     order = []
@@ -1496,29 +1525,25 @@ def test_retiring_the_node_key_probes_first_and_removes_it_last(monkeypatch, tmp
     assert module.retire_node_key() == {"node_key": "removed"}
     assert order == [
         "check carrel-gateway probe",
-        "check carrel-jump probe",
         "drop 101",
-        "drop 102",
         "check carrel-gateway live",
-        "check carrel-jump live",
         "rm key",
     ]
     # ssh_config keeps its line; the key is gone from every authorized_keys.
     assert state["ssh_config"] == SSH_CONFIG
     assert KEY.split()[1] not in state["101"] and "ssh-ed25519 SERVICE" in state["101"]
-    assert KEY.split()[1] not in state["102"] and "ssh-ed25519 SERVICE" in state["102"]
     assert module.AUTHORIZED.read_text() == "ssh-ed25519 ADMIN admin\n"
     assert module.retire_node_key() == {"node_key": "absent"}
 
 
 def test_a_failed_service_key_probe_changes_nothing(monkeypatch, tmp_path):
-    module, state, order = retire_fakes(monkeypatch, tmp_path, ALL_AGENT, answers=[True, False])
+    module, state, order = retire_fakes(monkeypatch, tmp_path, ALL_AGENT, answers=[False])
     with pytest.raises(
-        SystemExit, match="carrel-jump did not answer with the service key alone; the node key is kept"
+        SystemExit, match="carrel-gateway did not answer with the service key alone; the node key is kept"
     ):
         module.retire_node_key()
-    assert order == ["check carrel-gateway probe", "check carrel-jump probe"]
-    assert state["key"] and KEY.split()[1] in state["101"] and KEY.split()[1] in state["102"]
+    assert order == ["check carrel-gateway probe"]
+    assert state["key"] and KEY.split()[1] in state["101"]
     assert KEY in module.AUTHORIZED.read_text()
 
 
@@ -1540,7 +1565,6 @@ def test_a_failed_deploy_retires_the_key_it_made_though_the_site_still_asks_for_
     assert module.retire_node_key(restored=True) == {"node_key": "removed"}
     assert order[-1] == "rm key" and not state["key"]
     assert KEY.split()[1] not in state["101"] and "ssh-ed25519 SERVICE" in state["101"]
-    assert KEY.split()[1] not in state["102"] and "ssh-ed25519 SERVICE" in state["102"]
     assert module.AUTHORIZED.read_text() == "ssh-ed25519 ADMIN admin\n"
 
 
@@ -1550,7 +1574,7 @@ def test_a_restored_config_that_still_uses_ssh_keeps_the_key(monkeypatch, tmp_pa
     module, state, order = retire_fakes(monkeypatch, tmp_path, site, live=[*live, {"name": "carrel04"}])
     assert module.retire_node_key(restored=True) == {"node_key": "kept"} and order == []
     assert state["key"] and KEY in module.AUTHORIZED.read_text()
-    assert KEY.split()[1] in state["101"] and KEY.split()[1] in state["102"]
+    assert KEY.split()[1] in state["101"]
 
 
 def test_a_deploy_retires_the_node_key_after_the_agents_and_a_rollback_does_not():
@@ -1575,13 +1599,13 @@ def test_the_probe_drops_every_spelling_of_the_node_key(monkeypatch, tmp_path):
 
 
 def test_a_failed_check_after_the_drop_puts_the_lines_back(monkeypatch, tmp_path):
-    module, state, _ = retire_fakes(monkeypatch, tmp_path, ALL_AGENT, answers=[True, True, False])
-    before = (state["101"], state["102"])
+    module, state, _ = retire_fakes(monkeypatch, tmp_path, ALL_AGENT, answers=[True, False])
+    before = state["101"]
     with pytest.raises(
         SystemExit, match="carrel-gateway did not answer after its node-key line went; the node key is kept"
     ):
         module.retire_node_key()
-    assert (state["101"], state["102"]) == before
+    assert state["101"] == before
     assert state["key"] and KEY in module.AUTHORIZED.read_text()
 
 

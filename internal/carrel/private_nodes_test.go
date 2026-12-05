@@ -31,7 +31,7 @@ func TestLabWorkNeverCallsAPrivateNode(t *testing.T) {
 			t.Fatal("a private node is in Nodes")
 		}
 	}
-	if labNodeTarget(NodeConfig{Name: "s1-pve1", Target: jumpTarget}) || labNodeTarget(NodeConfig{Name: "s1-pve1", Target: "carrel-gateway"}) {
+	if labNodeTarget(NodeConfig{Name: "s1-pve1", Target: "carrel-jump"}) || labNodeTarget(NodeConfig{Name: "s1-pve1", Target: "carrel-gateway"}) {
 		t.Fatal("a stored node may take the jump or gateway target")
 	}
 	if len(b.calls) == 0 {
