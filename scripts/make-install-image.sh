@@ -17,9 +17,10 @@
 #     disk, and nothing is erased before a person chooses it.
 #   - It installs on the machine's first disk (ext4, with an LVM thin pool
 #     for guests), takes its address from DHCP and keeps it as a static one.
+#   - When the install is done the machine turns itself off: pull the stick
+#     and turn it on again.
 #   - first-boot.sh gives the host a root password of its own and shows it on
-#     the console. With --ssh-key the image's password stays unknown and that
-#     key signs in as root instead.
+#     the console. --ssh-key adds a public key that signs in as root.
 #
 # The release is pinned twice: by tag, and by the SHA-256 of its archive,
 # read once here from the release's SHA256SUMS. --archive-url and
@@ -47,7 +48,7 @@ while (($#)); do
 	--fqdn) fqdn=$2; shift 2 ;;
 	--archive-url) archive_url=$2; shift 2 ;;
 	--archive-sha256) archive_sha256=$2; shift 2 ;;
-	-h | --help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	-h | --help) awk 'NR > 1 && /^#/ {sub(/^# ?/, ""); print; next} NR > 1 {exit}' "$0"; exit 0 ;;
 	*) die "unknown argument $1" ;;
 	esac
 done
@@ -80,13 +81,11 @@ output=${output:-carrel-$release.iso}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-root_password=random
 keys=""
 if [[ -n $ssh_key ]]; then
-	root_password=keep
 	keys="root-ssh-keys = [$(grep -vE '^\s*(#|$)' "$ssh_key" | sed 's/["\\]/\\&/g; s/.*/"&"/' | paste -sd, -)]"
 fi
-# Nobody learns this password: first-boot.sh replaces it, or --ssh-key signs in.
+# Nobody learns this password: first-boot.sh replaces it with the host's own.
 hash=$(openssl passwd -6 "$(openssl rand -base64 24)")
 
 cat >"$work/answer.toml" <<EOF
@@ -97,6 +96,7 @@ fqdn = "$fqdn"
 mailto = "root@localhost"
 timezone = "$timezone"
 root-password-hashed = "$hash"
+reboot-mode = "power-off"
 $keys
 
 [network]
@@ -114,8 +114,8 @@ proxmox-auto-install-assistant validate-answer "$work/answer.toml" >/dev/null ||
 	die "the answer file did not validate: $(proxmox-auto-install-assistant validate-answer "$work/answer.toml" 2>&1 | tail -n 3)"
 
 sed -e "s|@TAG@|$release|" -e "s|@SHA256@|$archive_sha256|" -e "s|@ARCHIVE_URL@|'$archive_url'|" \
-	-e "s|@ROOT_PASSWORD@|$root_password|" "$here/first-boot.sh" >"$work/first-boot.sh"
-! grep -q '^[a-z_]*=@[A-Z_0-9]*@' "$work/first-boot.sh" || die "first-boot.sh still holds a value to fill in"
+	"$here/first-boot.sh" >"$work/first-boot.sh"
+! grep -q '^[a-z_0-9]*=@[A-Z_0-9]*@' "$work/first-boot.sh" || die "first-boot.sh still holds a value to fill in"
 chmod 755 "$work/first-boot.sh"
 
 proxmox-auto-install-assistant prepare-iso "$iso" --fetch-from iso --answer-file "$work/answer.toml" \
@@ -125,15 +125,17 @@ proxmox-auto-install-assistant prepare-iso "$iso" --fetch-from iso --answer-file
 # menu wait instead, and say on its first entry what choosing it does.
 xorriso -osirrox on -indev "$work/prepared.iso" -extract /boot/grub/grub.cfg "$work/grub.cfg" >/dev/null 2>&1
 chmod u+w "$work/grub.cfg"
-entry="Install carrel $release: ERASES the first disk of this machine"
+entry="Install carrel (ERASES the first disk)"
 sed -i -e 's/^\( *set timeout\)=10$/\1=-1/' \
 	-e "0,/menuentry 'Install Proxmox VE (Automated)'/s//menuentry '$entry'/" "$work/grub.cfg"
 if ! grep -q '^ *set timeout=-1$' "$work/grub.cfg" || ! grep -qF "menuentry '$entry'" "$work/grub.cfg"; then
 	die "the boot menu of $iso is not the one this script knows: the image would install without asking"
 fi
-rm -f "$output"
-xorriso -indev "$work/prepared.iso" -outdev "$output" -boot_image any replay \
-	-map "$work/grub.cfg" /boot/grub/grub.cfg >/dev/null 2>&1
+# In place, as the assistant itself changes an image: writing a new image
+# with the boot records replayed fails on this ISO's partition table.
+xorriso -boot_image any keep -dev "$work/prepared.iso" -map "$work/grub.cfg" /boot/grub/grub.cfg >/dev/null 2>&1 ||
+	die "xorriso could not write the boot menu into the image"
+mv -f "$work/prepared.iso" "$output"
 
 echo "$output"
 echo "  carrel $release, archive sha256 $archive_sha256"

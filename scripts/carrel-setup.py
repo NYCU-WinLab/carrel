@@ -162,6 +162,8 @@ def setup(args):
         raise SystemExit(f"carrel-setup: {lacking} missing: {MAIN_SITE}")
     if bool(args.certificate) != bool(args.key):
         raise SystemExit("carrel-setup: --certificate and --key go together")
+    if os.geteuid() != 0:
+        raise SystemExit("carrel-setup: run as root")
     if args.cloudflare_token_file:
         values["cloudflare_token"] = args.cloudflare_token_file.read_text().strip()
     if not INSTALL.exists() or not SITE.exists():
@@ -208,8 +210,6 @@ def main(argv=None):
     if args.command == "site-file":
         print(json.dumps(site_file(*host_facts()), indent=2))
         return
-    if os.geteuid() != 0:
-        raise SystemExit("carrel-setup: run as root")
     setup(args)
 
 

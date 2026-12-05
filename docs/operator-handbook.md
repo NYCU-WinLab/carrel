@@ -132,6 +132,95 @@ Check: ask the agent to run `whoami`. It answers with your username; a member of
 - More nodes: [Install a site](#install-a-site), `install.sh --join`.
 - Upgrades: [Upgrade and rollback](#upgrade-and-rollback).
 - Optional features stay off: [Turn a feature on](#turn-a-feature-on) says how to add each one.
+- A blank machine and no shell: [Install from a stick](#install-from-a-stick).
+
+## Install from a stick
+
+A stick installs Proxmox VE and the node side of carrel on a blank machine, with no shell. It suits
+one host on a network that has DHCP and reaches the internet, with no public address. The steps
+of [Minimal install](#minimal-install) up to its step 4 are done by the stick; the name and the
+sign-in are given afterwards with one command.
+
+### 1. Make the image
+
+On a Debian or Proxmox VE host with `proxmox-auto-install-assistant` and `xorriso`:
+
+```sh
+tag=v0.40.0
+curl -fsSLO https://enterprise.proxmox.com/iso/proxmox-ve_9.3-1.iso
+scripts/make-install-image.sh --iso proxmox-ve_9.3-1.iso --release $tag
+```
+
+Check: it prints `carrel-v0.40.0.iso`, the SHA-256 of the release archive the image is pinned to and
+the SHA-256 of the image. Check the Proxmox ISO against
+[its published checksum](https://enterprise.proxmox.com/iso/SHA256SUMS) first.
+
+Write the image to a stick of 2 GB or more (`dd`, or any tool that writes an ISO image).
+`--ssh-key root.pub` adds a public key that signs in as root; `--country`, `--timezone`,
+`--keyboard` and `--fqdn` set what the Proxmox installer would ask.
+
+### 2. Boot the machine from the stick
+
+The boot menu waits. Its first entry is `Install carrel (ERASES the first disk)`: nothing is erased
+until someone chooses it. The other entries are the Proxmox installers, unchanged.
+
+The install asks nothing:
+
+- It uses the first disk of the machine (ext4, with the LVM thin pool `local-lvm` for guests) and
+  leaves other disks alone.
+- It takes the address from DHCP and keeps it as a static one. Reserve that address for the machine
+  on the DHCP server, so no other device is given it later.
+
+When the install is done the machine turns itself off. Pull the stick and turn the machine on.
+
+### 3. Wait for the console message
+
+On its first start the machine runs `first-boot.sh`: it sets a root password of this machine's own,
+fetches the pinned release, checks its digest, derives the site file from the host and runs
+`install.sh` for the network, CT 100 and CT 101.
+
+Check: the console shows
+
+```
+carrel v0.40.0 is installed on this machine, at 192.168.1.20.
+Sign in here as root with the password <6 groups of letters and digits>
+Next: run carrel-setup. It asks for the name and the sign-in of this site.
+```
+
+If it says that carrel could not finish installing, the reason is at the end of
+`/var/log/carrel-first-boot.log`, and the message names the command that runs the step again.
+
+### 4. Give the name and the sign-in
+
+Sign in on the console, or over SSH, and run `carrel-setup`. It takes 2 sets of values:
+
+- The name: `--origin`, and how its certificate comes: `--certificate` and `--key` for a pair you
+  place, or `--cloudflare-zone` and `--cloudflare-token-file` for a zone carrel gets one from.
+- The sign-in: `--issuer`, `--admin-group` and `--member-group`, with `--client-id` and `--audience`
+  when the issuer's client is not called `carrel-mcp`.
+
+```sh
+carrel-setup --origin https://carrel.example.org \
+  --certificate fullchain.pem --key privkey.pem \
+  --issuer https://sso.example.org/realms/lab \
+  --admin-group carrel-admin --member-group carrel-member
+```
+
+Run on the console with a value left out, it asks for it. The issuer needs a client whose
+callback is `<origin>/oauth/callback` (see [Identity provider](#identity-provider)). A set left
+out is meant to come from the main site (PLAN 8.4, Federation), which does not exist yet, so today
+both sets are required.
+
+Check: it prints the answer of `/healthz`, then the DNS record to add and the line that connects
+an agent:
+
+```
+{"modified":false,"release":true,"revision":"...","service":"carrel","status":"ok","version":"0.40.0"}
+Point carrel.example.org at 192.168.1.20 in your DNS, then connect an agent:
+  claude mcp add --transport http carrel https://carrel.example.org/mcp
+```
+
+Then continue with step 6 of [Minimal install](#minimal-install).
 
 ## Turn a feature on
 
