@@ -363,3 +363,16 @@ func TestADatabaseKeepsItsDataOnADataDisk(t *testing.T) {
 		t.Fatalf("a branch has no data disk of its own: %s", encoded(m))
 	}
 }
+
+// machine_get and machine_list show the size of a database's data disk next
+// to disk_gb, so the member can see where the quota's extra GiB went.
+func TestMachineSummaryShowsTheDataDiskSize(t *testing.T) {
+	m := D{"name": "db", "disk_gb": 10, "data_disk_gb": 5, "database": D{"data_disk": true}}
+	r := machineSummary(m)
+	if r["disk_gb"] != 10 || r["data_disk_gb"] != 5 {
+		t.Fatalf("summary: %s", encoded(r))
+	}
+	if _, ok := machineSummary(D{"name": "plain", "disk_gb": 10})["data_disk_gb"]; ok {
+		t.Fatal("a machine without a data disk shows no data_disk_gb")
+	}
+}
