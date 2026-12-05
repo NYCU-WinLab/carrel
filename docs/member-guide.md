@@ -92,10 +92,23 @@ inspect only the relevant tool definitions instead of dumping every description 
 | Pause / continue a VM | `machine_power(machine="sandbox", action="pause" / "resume")` |
 | Change RAM | `machine_resize(machine="sandbox", memory_mb=4096)` |
 | A PostgreSQL database | `machine_create` with `database: {name}`; the connection string is in `~/database.env` on the machine, read over SSH |
+| A copy of a database to try things on | `machine_create` with `database: {branch_of: "<machine>"}`; a new machine with the parent's data as of now and its own password in `~/database.env` |
 | Save / restore disk contents | `snapshot_create` / `snapshot_rollback` with the machine and snapshot name |
 | Back up every day / restore a backup | `backup_enable` with `schedule: daily`, then `backup_list` and `backup_restore` with the backup's time |
 | Publish a running service | `domain_add` for HTTPS, `port_open` for TCP/UDP |
 | Permanently remove it | `machine_delete(machine="sandbox", confirm="sandbox")` |
+
+A database keeps its data directory (`/var/lib/postgresql`) on a data disk of its own. A branch is a
+clean machine with a copy of that disk, so it has the parent's databases, roles and rows, and nothing
+else from the parent:
+
+- Packages and files outside the data disk are not copied. Install extensions that came from `apt`
+  again, and repeat edits under `/etc/postgresql`.
+- The branch has its own address, SSH host keys, server certificate and password. The parent's
+  password does not work on it, and the parent's `database_access` grants do not carry over.
+- The data disk of the parent can be at most 100 GiB, and the branch keeps its size.
+- A database made before the data disk has none. Its branch is a copy of the whole disk (at most
+  100 GiB), which then takes its own identity at first boot.
 
 Member infrastructure mutations wait up to 55 seconds by default, so quick actions finish in one
 call. Inspect the returned operation. A successful result needs no extra poll/list/quota call.

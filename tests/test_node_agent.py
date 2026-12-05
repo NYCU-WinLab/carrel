@@ -680,6 +680,37 @@ def test_delete_removes_the_vendor_data_of_an_imported_vm(monkeypatch, tmp_path)
     assert "/var/lib/vz/snippets/carrel-10100-meta.json" in removed
 
 
+def test_delete_frees_an_unattached_data_copy_after_the_vm_is_destroyed(monkeypatch, tmp_path):
+    # #1378: a branch whose data copy was cut off has a volume no config names.
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    vm = dict(MACHINE, vmid=10100, kind="vm", name="linked")
+    (tmp_path / "create-10100.json").write_text(
+        json.dumps({"marker": "m", "data_volume": "local-zfs:vm-10100-disk-1"})
+    )
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("pvesm", "list"):
+            return "local-zfs:vm-10100-disk-1 raw images 21474836480 10100\n"
+        return "status: stopped"
+
+    monkeypatch.setattr(module, "run", fake)
+    real_exists = module.Path.exists
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: str(self) == "/etc/pve/qemu-server/10100.conf" or real_exists(self),
+    )
+    module.action({"machine": vm, "action": "delete", "confirm": "linked"})
+    destroy = calls.index(("qm", "destroy", 10100, "--purge", "1"))
+    assert destroy < calls.index(("pvesm", "free", "local-zfs:vm-10100-disk-1"))
+    assert not (tmp_path / "create-10100.json").exists()
+
+
 def test_a_new_vm_gets_a_pinned_instance_id_that_user_data_does_not_change(monkeypatch, tmp_path):
     module = load("node-agent.py")
     monkeypatch.setattr(module, "SNIPPETS", tmp_path)
@@ -3281,13 +3312,14 @@ def test_a_branch_data_copy_copies_a_snapshot_and_destroys_it(monkeypatch, tmp_p
     assert json.loads((tmp_path / "create-10100.json").read_text())["data_copied"] is True
 
 
-def test_a_branch_data_copy_destroys_the_snapshot_when_it_fails(monkeypatch, tmp_path):
+def test_a_branch_data_copy_that_fails_frees_its_volume_and_can_start_again(monkeypatch, tmp_path):
     module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh")
     calls = []
+    full = [True]
 
     def fake(*args, **kwargs):
         calls.append(args)
-        if args[0] == "qemu-img":
+        if args[0] == "qemu-img" and full[0]:
             raise ValueError("disk full")
         return "/dev/path"
 
@@ -3299,12 +3331,54 @@ def test_a_branch_data_copy_destroys_the_snapshot_when_it_fails(monkeypatch, tmp
         "rpool/data/carrel-branch-10100-src",
         "rpool/data/vm-10101-disk-1@carrel-branch-10100",
     ]
-    assert "data_copied" not in json.loads((tmp_path / "create-10100.json").read_text())
-    # The half copy is refused, not resumed.
+    # The half copy is the tenant's data in no config: it is freed, and forgotten.
+    assert ("pvesm", "free", "local-zfs:vm-10100-disk-1") in calls
+    assert not [c for c in calls if c[:2] == ("qm", "set")]
+    saved = json.loads((tmp_path / "create-10100.json").read_text())
+    assert "data_copied" not in saved and "data_volume" not in saved
+    # So the copy starts again from nothing.
     calls.clear()
+    full[0] = False
+    assert module.branch_data_copy(machine)["state"] == "copied"
+    assert ("pvesm", "alloc", "local-zfs", 10100, "vm-10100-disk-1", "20G") in calls
+
+
+def test_a_branch_data_copy_that_fails_before_the_volume_exists_frees_nothing(monkeypatch, tmp_path):
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh")
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("zfs", "clone"):
+            raise ValueError("no space")
+        return "/dev/path"
+
+    monkeypatch.setattr(module, "run", fake)
+    with pytest.raises(ValueError, match="no space"):
+        module.branch_data_copy(machine)
+    assert not [c for c in calls if c[:2] in (("pvesm", "free"), ("pvesm", "alloc"))]
+    assert ("zfs", "destroy", "rpool/data/vm-10101-disk-1@carrel-branch-10100") in calls
+    assert "data_volume" not in json.loads((tmp_path / "create-10100.json").read_text())
+
+
+def test_a_volume_that_cannot_be_freed_stays_on_record_for_delete(monkeypatch, tmp_path):
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh")
+
+    def fake(*args, **kwargs):
+        if args[0] == "qemu-img":
+            raise ValueError("read error")
+        if args[:2] == ("pvesm", "free"):
+            raise ValueError("volume busy")
+        return "/dev/path"
+
+    monkeypatch.setattr(module, "run", fake)
+    with pytest.raises(ValueError, match="read error"):
+        module.branch_data_copy(machine)
+    assert (
+        json.loads((tmp_path / "create-10100.json").read_text())["data_volume"] == "local-zfs:vm-10100-disk-1"
+    )
     with pytest.raises(ValueError, match="did not finish"):
         module.branch_data_copy(machine)
-    assert not calls
 
 
 def test_a_branch_data_copy_refuses_a_half_copy(monkeypatch, tmp_path):
@@ -3325,13 +3399,46 @@ def test_a_branch_data_copy_refuses_a_parent_without_a_data_disk(monkeypatch, tm
     assert not calls
 
 
-def test_a_branch_data_copy_on_a_thin_pool_reads_the_live_volume(monkeypatch, tmp_path):
+def test_a_branch_data_copy_on_a_thin_pool_is_refused(monkeypatch, tmp_path):
+    # A live volume read for minutes is not one point in time: the branch could
+    # boot with mixed blocks. Only a snapshot is copied.
     module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh", storage_type="lvmthin")
     calls = []
     monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "/dev/path")
-    module.branch_data_copy(machine)
-    assert not [c for c in calls if c[0] == "zfs"]
-    assert [c for c in calls if c[0] == "qemu-img"]
+    with pytest.raises(ValueError, match="needs ZFS guest storage"):
+        module.branch_data_copy(machine)
+    assert not calls
+    assert "data_volume" not in json.loads((tmp_path / "create-10100.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("recorded", "listed", "freed"),
+    [
+        ("local-zfs:vm-10100-disk-1", "local-zfs:vm-10100-disk-1 raw images 21474836480 10100", True),
+        # qm destroy already removed an attached copy.
+        ("local-zfs:vm-10100-disk-1", "", False),
+        # Never another guest's volume, whatever the manifest says.
+        ("local-zfs:vm-10101-disk-1", "local-zfs:vm-10101-disk-1 raw images 21474836480 10101", False),
+        (None, "local-zfs:vm-10100-disk-1 raw images 21474836480 10100", False),
+    ],
+)
+def test_delete_frees_a_data_copy_no_config_names(monkeypatch, tmp_path, recorded, listed, freed):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    (tmp_path / "create-10100.json").write_text(
+        json.dumps({"marker": "m", **({"data_volume": recorded} if recorded else {})})
+    )
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        return listed
+
+    monkeypatch.setattr(module, "run", fake)
+    module.free_data_copy(10100)
+    assert (("pvesm", "free", "local-zfs:vm-10100-disk-1") in calls) is freed
+    assert not [c for c in calls if c[:2] == ("pvesm", "free") and c[2] != "local-zfs:vm-10100-disk-1"]
 
 
 def test_a_branch_data_copy_retry_does_nothing_once_attached(monkeypatch, tmp_path):
@@ -3391,3 +3498,169 @@ def test_a_branch_data_copy_refuses_another_guests_volume_in_the_parent(monkeypa
     with pytest.raises(ValueError, match="no data disk"):
         module.branch_data_copy(machine)
     assert not calls
+
+
+DATA_BRANCH = {
+    **MACHINE,
+    "data_disk_gb": 20,
+    "branch_of": {"vmid": 10101, "marker": "carrel-provision-parent", "name": "db", "data_disk": True},
+}
+
+
+def _data_branch_setup(
+    monkeypatch, tmp_path, exists, manifest=None, parent_disk="", branch=None, storage_type="zfspool"
+):
+    """node-agent with a parent database 10101 and, when exists, the branch VM 10100."""
+    module = load("node-agent.py")
+    (tmp_path / "node.json").write_text(json.dumps({"storage": "local-zfs", "protected_addresses": []}))
+    monkeypatch.setattr(module, "CONFIG", tmp_path / "node.json")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "SNIPPETS", tmp_path)
+    nodes = tmp_path / "nodes"
+    (nodes / module.NODE / "qemu-server").mkdir(parents=True)
+    (nodes / module.NODE / "qemu-server" / "10101.conf").write_text("")
+    conf = nodes / module.NODE / "qemu-server" / "10100.conf"
+    if exists:
+        conf.write_text("")
+    monkeypatch.setattr(module, "PVE_NODES", nodes)
+    real_path = module.Path
+    monkeypatch.setattr(
+        module,
+        "Path",
+        lambda p, *a: conf if str(p) == "/etc/pve/qemu-server/10100.conf" else real_path(p, *a),
+    )
+    monkeypatch.setattr(module, "vm_template", lambda image: {"vmid": 9010, "prepared": True})
+    monkeypatch.setattr(
+        module, "storage_definition", lambda storage, text=None: {"type": storage_type, "pool": "rpool/data"}
+    )
+    marker = module.provision_marker(DATA_BRANCH)
+    if manifest is not None:
+        (tmp_path / "create-10100.json").write_text(json.dumps({"marker": marker, **manifest}))
+    parent = {
+        "tags": f"carrel;tenant-{DATA_BRANCH['tenant_n']}",
+        "description": "carrel-provision-parent",
+        "scsi0": "local-zfs:vm-10101-disk-0",
+        "scsi1": "local-zfs:vm-10101-disk-1,iothread=1,size=20G",
+    }
+    if parent_disk is None:
+        del parent["scsi1"]
+    template = {"template": 1, "scsi0": "local-zfs:base-9010-disk-0"}
+    copy = {"description": marker + "\n", "scsi0": "local-zfs:vm-10100-disk-0", **(branch or {})}
+    monkeypatch.setattr(
+        module,
+        "pve_get",
+        lambda path, *a: parent if "/10101/" in path else template if "/9010/" in path else copy,
+    )
+    monkeypatch.setattr(module, "ensure_pool", lambda: None)
+    monkeypatch.setattr(module, "pool_add", lambda vmid: None)
+    monkeypatch.setattr(module, "cloud_init", lambda m, **kwargs: "snippet")
+    monkeypatch.setattr(module, "first_firewall", lambda m: None)
+    calls = []
+    monkeypatch.setattr(module, "run", lambda *args, **kwargs: calls.append(args) or "stopped")
+    return module, calls, copy
+
+
+def test_a_data_disk_branch_copy_makes_a_clean_boot_disk_from_the_template(monkeypatch, tmp_path):
+    # #1378: never the parent's boot disk, which carries its machine-id and SSH host keys.
+    module, calls, _ = _data_branch_setup(monkeypatch, tmp_path, exists=False)
+    (tmp_path / "carrel-10100-meta.json").write_text("an earlier VM with this VMID")
+    assert module.branch_copy(DATA_BRANCH) == {"state": "copied", "vmid": 10100}
+    clones = [c for c in calls if c[:2] == ("qm", "clone")]
+    assert len(clones) == 1 and clones[0][2] == 9010 and clones[0][3] == 10100
+    assert clones[0][clones[0].index("--description") + 1] == module.provision_marker(DATA_BRANCH)
+    manifest = json.loads((tmp_path / "create-10100.json").read_text())
+    assert manifest["copied"] is True and manifest["pin"] is True and manifest["complete"] is False
+    assert manifest["template"] == {"vmid": 9010, "prepared": True}
+    assert not (tmp_path / "carrel-10100-meta.json").exists()
+    # Not started and not the tenant's yet, as for a legacy copy.
+    assert ("qm", "set", 10100, "--onboot", "0", "--delete", "tags") in calls
+    assert not [c for c in calls if c[:2] == ("qm", "start")]
+
+
+def test_a_data_disk_branch_copy_refuses_a_parent_without_a_data_disk_before_it_makes_anything(
+    monkeypatch, tmp_path
+):
+    module, calls, _ = _data_branch_setup(monkeypatch, tmp_path, exists=False, parent_disk=None)
+    with pytest.raises(ValueError, match="no data disk"):
+        module.branch_copy(DATA_BRANCH)
+    assert not calls and not (tmp_path / "create-10100.json").exists()
+
+
+def test_a_data_disk_branch_copy_on_a_thin_pool_is_refused_before_it_makes_anything(monkeypatch, tmp_path):
+    module, calls, _ = _data_branch_setup(monkeypatch, tmp_path, exists=False, storage_type="lvmthin")
+    with pytest.raises(ValueError, match="needs ZFS guest storage"):
+        module.branch_copy(DATA_BRANCH)
+    assert not calls and not (tmp_path / "create-10100.json").exists()
+
+
+def test_create_finishes_a_data_disk_branch_and_keeps_the_copied_disk(monkeypatch, tmp_path):
+    module, calls, _ = _data_branch_setup(
+        monkeypatch,
+        tmp_path,
+        exists=True,
+        manifest={
+            "complete": False,
+            "copied": True,
+            "pin": True,
+            "template": {"vmid": 9010, "prepared": True},
+            "data_volume": "local-zfs:vm-10100-disk-1",
+            "data_copied": True,
+        },
+        branch={
+            "scsi1": "local-zfs:vm-10100-disk-1,iothread=1,size=20G",
+            "ide2": "local-zfs:vm-10100-cloudinit",
+            "net1": "virtio=x",
+        },
+    )
+    monkeypatch.setattr(module, "branch_data_copy", lambda m: pytest.fail("copied again"))
+    assert module.create(DATA_BRANCH)["state"] == "running"
+    assert not [c for c in calls if c[:2] == ("qm", "clone")]
+    # The copied data disk stays; nothing makes a new, empty one.
+    assert sorted({c[-1] for c in calls if c[:2] == ("qm", "set") and "--delete" in c}) == ["net1"]
+    assert not [c for c in calls if "--scsi1" in c]
+    assert ("qm", "start", 10100) in calls
+
+
+def test_create_copies_the_data_disk_itself_when_carrel_did_not(monkeypatch, tmp_path):
+    module, calls, copy = _data_branch_setup(monkeypatch, tmp_path, exists=False)
+    copied = []
+
+    def data_copy(m):
+        copied.append(len([c for c in calls if c[:2] == ("qm", "clone")]))
+        copy["scsi1"] = "local-zfs:vm-10100-disk-1,iothread=1,size=20G"
+        manifest = tmp_path / "create-10100.json"
+        saved = json.loads(manifest.read_text())
+        manifest.write_text(
+            json.dumps({**saved, "data_volume": "local-zfs:vm-10100-disk-1", "data_copied": True})
+        )
+        return {"state": "copied"}
+
+    monkeypatch.setattr(module, "branch_data_copy", data_copy)
+    assert module.create(DATA_BRANCH)["state"] == "running"
+    clones = [c for c in calls if c[:2] == ("qm", "clone")]
+    # The template, never the parent; the data copy comes after the VM exists and before it starts.
+    assert [c[2] for c in clones] == [9010] and copied == [1]
+    assert not [c for c in calls if c[:2] == ("qm", "set") and "--delete" in c and c[-1] == "scsi1"]
+    assert not [c for c in calls if "--scsi1" in c]
+    assert ("qm", "start", 10100) in calls
+
+
+@pytest.mark.parametrize("disk", [None, "local-zfs:vm-10100-disk-2,size=20G"])
+def test_create_never_starts_a_data_disk_branch_without_the_copy(monkeypatch, tmp_path, disk):
+    # An empty disk here would boot as a new, empty database under the branch's name.
+    module, calls, _ = _data_branch_setup(
+        monkeypatch,
+        tmp_path,
+        exists=True,
+        manifest={
+            "complete": False,
+            "copied": True,
+            "template": {"vmid": 9010, "prepared": True},
+            "data_volume": "local-zfs:vm-10100-disk-1",
+            "data_copied": True,
+        },
+        branch={"scsi1": disk} if disk else None,
+    )
+    with pytest.raises(ValueError, match="no copy of its parent's data disk"):
+        module.create(DATA_BRANCH)
+    assert not [c for c in calls if c[:2] == ("qm", "start") or "--scsi1" in c]

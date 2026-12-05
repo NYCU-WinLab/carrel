@@ -200,6 +200,116 @@ func TestTheDatabaseSetupScript(t *testing.T) {
 	}
 }
 
+// The first boot of a branch of a database with a data disk (#1381): a clean
+// machine that holds a copy of its parent's data disk. It mounts the copy,
+// changes the role's password and writes its own credentials. It never makes
+// a filesystem and never fills the disk itself.
+func TestTheSetupOfADataDiskBranch(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	conf := filepath.Join(dir, "etc", "postgresql", "17", "main")
+	data := filepath.Join(dir, "pgdata")
+	home := filepath.Join(dir, "home")
+	for _, d := range []string{bin, filepath.Join(conf, "conf.d"), filepath.Join(data, "17", "main"), filepath.Join(data, "lost+found"), home} {
+		must(os.MkdirAll(d, 0o755))
+	}
+	must(os.WriteFile(filepath.Join(conf, "pg_hba.conf"), nil, 0o644))
+	must(os.WriteFile(filepath.Join(dir, "fstab"), nil, 0o644))
+	calls := filepath.Join(dir, "calls")
+	stub := func(name, body string) {
+		must(os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755))
+	}
+	note := func(name string) { stub(name, "echo "+name+" \"$@\" >> "+calls) }
+	stub("ip", "echo '1.1.1.1 via 10.200.1.1 dev eth0 src 10.200.1.14 uid 0'")
+	stub("openssl", "echo fedcba9876543210")
+	stub("mountpoint", "exit 1")
+	// An empty second disk is there: a setup that looked for one would format it.
+	stub("lsblk", `case "$*" in *NAME,TYPE*) echo "/dev/sdc disk";; *) echo sdc;; esac`)
+	stub("createdb", "true")
+	// The copy's marker: mount puts it where the script looks, when the test says the copy has one.
+	marker := filepath.Join(dir, "has-marker")
+	stub("mount", "echo mount \"$@\" >> "+calls+"; if [ -e "+marker+" ] && [ \"$#\" = 2 ]; then touch \"$2/.carrel-pgdata\"; fi")
+	stub("umount", "rm -f \"$1/.carrel-pgdata\"")
+	stub("stat", "echo 999:999")
+	stub("id", "echo 105")
+	for _, name := range []string{"systemctl", "chown", "mkfs.ext4", "cp"} {
+		note(name)
+	}
+	// The parent's role is in the copied data: the branch changes its password.
+	stub("runuser", `shift 3; case "$*" in *"select 1"*) echo 1;; *"create role"*) echo create >> `+calls+`;; *"alter role"*) echo "$*" >> `+calls+`;; esac`)
+	script := strings.ReplaceAll(databaseSetup, "/home/user/", home+"/")
+	script = strings.ReplaceAll(script, "/etc/postgresql", filepath.Join(dir, "etc", "postgresql"))
+	script = strings.ReplaceAll(script, "/etc/carrel/guest.json", filepath.Join(dir, "guest.json"))
+	script = strings.ReplaceAll(script, "/etc/fstab", filepath.Join(dir, "fstab"))
+	script = strings.ReplaceAll(script, "/var/lib/postgresql", data)
+	must(os.WriteFile(filepath.Join(dir, "guest.json"), []byte(`{"vmid": 10102, "token": "t"}`), 0o600))
+	creds := filepath.Join(home, "database.env")
+	run := func() (string, error) {
+		_ = os.Remove(calls)
+		cmd := exec.Command("sh", "-c", script, "carrel-database", "shop", "10101", "data")
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		log, _ := os.ReadFile(calls)
+		return string(out) + string(log), err
+	}
+	refused := func(why, message string) {
+		t.Helper()
+		out, err := run()
+		if err == nil || !strings.Contains(out, message) {
+			t.Fatalf("%s: %v: %s", why, err, out)
+		}
+		for _, never := range []string{"mkfs.ext4", "cp -a", "create", "alter role"} {
+			if strings.Contains(out, never) {
+				t.Fatalf("%s: the setup ran %q: %s", why, never, out)
+			}
+		}
+		if _, err := os.Stat(creds); err == nil {
+			t.Fatalf("%s: credentials were written", why)
+		}
+	}
+	// No labelled filesystem: the copy is missing. An empty disk is never formatted.
+	stub("blkid", "true")
+	refused("no copy", "this branch has no copy of its parent's data disk")
+	// A labelled filesystem the parent never filled: nothing is copied onto it.
+	stub("blkid", "echo /dev/sdb")
+	refused("empty copy", "the copy of the parent's data disk holds no database")
+	// The parent's data is for another PostgreSQL version than this machine installed.
+	must(os.WriteFile(marker, nil, 0o644))
+	refused("another version", "the parent's data is not for PostgreSQL 17")
+	// The copy as it should be, written by another numeric owner.
+	must(os.WriteFile(filepath.Join(data, "17", "main", "PG_VERSION"), []byte("17\n"), 0o644))
+	out, err := run()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, never := range []string{"mkfs.ext4", "cp -a", "create"} {
+		if strings.Contains(out, never) {
+			t.Fatalf("the branch setup ran %q: %s", never, out)
+		}
+	}
+	if !strings.Contains(out, "alter role shop password") {
+		t.Fatalf("the parent's password stayed: %s", out)
+	}
+	if !strings.Contains(out, "chown -R postgres:postgres "+filepath.Join(data, "17")) || strings.Contains(out, "lost+found") {
+		t.Fatalf("the copy keeps another owner, or lost+found changed hands: %s", out)
+	}
+	if got, _ := os.ReadFile(creds); string(got) != "DATABASE_URL=postgresql://shop:fedcba9876543210@10.200.1.14:5432/shop\n" {
+		t.Fatalf("credentials: %q", got)
+	}
+	if fstab, _ := os.ReadFile(filepath.Join(dir, "fstab")); !strings.Contains(string(fstab), "LABEL=carrel-pgdata "+data+" ext4 defaults,nofail") {
+		t.Fatalf("fstab: %q", fstab)
+	}
+	// The same owner as this machine's postgres user: nothing is rewritten.
+	must(os.Remove(creds))
+	stub("stat", "echo 105:105")
+	if out, err = run(); err != nil || strings.Contains(out, "chown -R") {
+		t.Fatalf("an unneeded chown -R: %v: %s", err, out)
+	}
+}
+
 // A branch's first-boot step names its parent's VMID; a database does not.
 func TestABranchSetupNamesItsParent(t *testing.T) {
 	parent := D{"vmid": 10101, "image": "debian-13", "disk_gb": 20, "database": D{"name": "shop"}, "allocation_id": "a", "node": "n", "name": "db"}
@@ -214,7 +324,8 @@ func TestABranchSetupNamesItsParent(t *testing.T) {
 }
 
 // A new database gets a data disk of its own, counted in quota; its setup
-// mounts it before Postgres restarts; a parent with one cannot be branched yet.
+// mounts it before Postgres restarts. A branch of a database without one has
+// none either.
 func TestADatabaseKeepsItsDataOnADataDisk(t *testing.T) {
 	m := withDatabase(D{"kind": "vm", "image": "debian-13", "disk_gb": 10}, D{"database": D{}}, nil)
 	if m["data_disk_gb"] != 20 || obj(m["database"])["data_disk"] != true || diskGB(m) != 30 {

@@ -1811,6 +1811,48 @@ To let members see their own tenants in NetBox, create a text custom field on te
 `"subject_field": "<its name>"`: each tenant then carries its Keycloak subject (`user:<sub>` or
 `winlab-projects/<name>`), which a NetBox permission can match against the signed-in member.
 
+## Database machines
+
+A database machine (`machine_create` with `database`) is a Debian 13 VM with two disks: the boot disk
+(`scsi0`) and a data disk (`scsi1`, ext4, label `carrel-pgdata`) mounted at `/var/lib/postgresql`. The
+first boot formats the data disk, moves the cluster onto it and writes `/home/user/database.env`.
+
+A branch (`database.branch_of`) of such a machine never copies the parent's boot disk:
+
+1. `branch_copy` on the node clones the template into the branch's VMID, as for any new VM.
+2. `branch_data_copy` takes a ZFS snapshot of the parent's data disk, makes a full copy of it and
+   attaches the copy as the branch's `scsi1`. The parent keeps running. The copy is full, not a
+   snapshot clone, because Proxmox cannot migrate a linked disk on local storage (#1371). So the
+   100 GiB limit stays and now counts the data disk.
+3. `create` configures the VM. It refuses to start a branch whose `scsi1` is not the recorded copy,
+   and it never adds an empty data disk to a branch.
+4. First boot mounts the copy by its label, gives the role a new password and writes the branch's
+   own `database.env`. It never makes a filesystem and never copies a cluster onto the disk.
+
+Both node steps run before the machine's create job, with carrel's writer released. A copy that fails
+leaves the record in `error`; the member deletes the branch and makes it again. The failed copy frees
+its own volume. A copy cut off with the node agent (a crash or a reboot) cannot, so `machine_delete`
+frees a data copy that the branch's config does not name.
+
+A data-disk branch needs ZFS guest storage on the node: only a snapshot gives the copy one point in
+time. On an LVM thin pool the branch is refused before anything is made ("needs ZFS guest storage").
+A database on such a node can still be created; it cannot be branched.
+
+When the first boot of a branch fails, `cloud-init status --long` in the guest names the reason:
+
+| Message | Meaning |
+|---|---|
+| `this branch has no copy of its parent's data disk` | No filesystem labelled `carrel-pgdata` is attached |
+| `the copy of the parent's data disk holds no database` | The parent's own first boot never finished |
+| `the parent's data is not for PostgreSQL <N>` | The template installs another major version than the parent runs |
+
+What the branch does not get: packages, `/etc/postgresql` edits, and anything else on the parent's boot
+disk. This replaces the machine-id and host-key reset that a whole-disk copy needed (#1260).
+
+A database made before the data disk (#1374) has no `scsi1`. Its branch is still a full clone of the
+whole disk, at most 100 GiB, and its first boot detects the copy and takes a new identity. Nothing
+migrates such a database; a member who wants the new layout dumps and restores into a new database.
+
 ## Known limits
 
 Lost-key console recovery remains unavailable. Control backups include SQLite, configuration and
