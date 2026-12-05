@@ -1895,8 +1895,8 @@ another site. The rest of #567 was settled on 2026-11-30:
   the entry, as it records the owner's own address today.
 - **Federation** (a direction, not built; shape decided by Loki 2026-12-05). Each organization
   that installs carrel alone (#570) is an owner with a control plane of its own: WinLab is one,
-  and another lab can be the next. They meet at a main site on a domain of its own, which holds
-  no machines. The main site does 4 things:
+  and another lab can be the next. They meet at a main site, `carrel.zyx.tw` (decided by Loki
+  2026-12-05), which holds no machines. The main site does 4 things:
   - It keeps the register of member control planes and is their trust anchor (OpenID
     Federation).
   - It offers sign-in to a member that has no identity provider. A member that has one keeps it.
@@ -1911,8 +1911,19 @@ another site. The rest of #567 was settled on 2026-11-30:
   the last word on admission, as an eduroam service provider has (RFC 7593). The main site
   passes a call with a token made for that one member by token exchange (RFC 8693), and it runs
   no op on a member's nodes. A member that uses the main site's sign-in trusts the main site
-  with its accounts; a member with its own identity provider does not. It needs the standalone
-  install first.
+  with its accounts; a member with its own identity provider does not.
+
+  The order of work (proposed 2026-12-05):
+  1. An install a person outside computer science can finish: an image that wraps the Proxmox
+     installer, asks which disk to erase, sets the address and shows the first admin's
+     credential on the console at first boot (#570).
+  2. The main site: a carrel with no machines that keeps the register and offers sign-in and
+     names to members that have none.
+  3. Joining: a member control plane pairs with the main site. WinLab is the first member.
+  4. Lending: an agent at the main site sees the sites of every member that admits it, and a
+     call is passed to the member that owns the site.
+  5. Admin work through MCP: the features of "Turn a feature on" in the operator handbook, which
+     need a root shell today.
 
 A call without `site` is filled in while the tenant can use exactly 1 site. Once it can use 2 or
 more, such a call is refused and the error lists the sites the tenant can use with their access
