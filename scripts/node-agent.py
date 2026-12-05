@@ -4479,7 +4479,22 @@ def action_locked(req):
             raise ValueError("the VM has no cloud-init files on this node")
         meta = SNIPPETS / f"carrel-{vmid}-meta.json"
         pinned = meta.exists()
-        write(path, reset_user_data(path.read_text(), new_keys, req.get("reset_id"), pinned), 0o600)
+        # The lab CA files go in only with both fields: the sshd drop-in
+        # without guest.json would trust the CA with no way to ask Carrel.
+        extra = []
+        ca_req = {k: req[k] for k in ("ssh_user_ca", "readiness_token") if req.get(k)}
+        if ca_req:
+            if len(ca_req) != 2:
+                raise ValueError("ssh_user_ca and readiness_token go together")
+            cm = {**m, **ca_req}
+            *key_files, dropin = ca_files(cm)
+            extra = [
+                *({"path": f, "content": c, "permissions": "0644"} for f, c in key_files),
+                {"path": GUEST_ACCESS, "content": guest_access_helper(), "permissions": "0755"},
+                {"path": "/etc/carrel/guest.json", "content": guest_config(cm), "permissions": "0600"},
+                {"path": dropin[0], "content": dropin[1], "permissions": "0644"},
+            ]
+        write(path, reset_user_data(path.read_text(), new_keys, req.get("reset_id"), pinned, extra or None), 0o600)
         if pinned:
             write(meta, "instance-id: " + reset_instance_id(vmid, req.get("reset_id")) + "\n", 0o600)
         files = cloud_init_files(m)
