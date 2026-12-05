@@ -219,11 +219,11 @@
                 "minimum": 5,
                 "maximum": 1000,
                 "default": 20,
-                "description": "Size in GiB of the separate data disk that holds the Postgres data directory (mounted at /var/lib/postgresql), counted in the disk quota. New databases only."
+                "description": "Size in GiB of the separate data disk that holds the Postgres data directory (mounted at /var/lib/postgresql), counted in the disk quota. New databases only: a branch keeps the size of its parent's data disk."
               },
               "branch_of": {
                 "type": "string",
-                "description": "Copy this database machine instead: the new machine starts from a copy of its disk taken now, with the same database name and data, on the same node, then takes its own address, SSH host keys, server certificate and password (in /home/user/database.env). The parent keeps running; its grants do not carry over."
+                "description": "Branch this database machine instead: a new machine on the same node with the same database name and a copy of the parent's data taken now, and its own address, SSH host keys, server certificate and password (in /home/user/database.env). The parent keeps running; its grants do not carry over. For a parent with a data disk the branch is a clean machine that gets a copy of the data disk only (at most 100 GiB): packages and files outside /var/lib/postgresql, such as extensions installed with apt or edits under /etc/postgresql, are not copied, so install them again on the branch. A parent made before the data disk is copied whole."
               }
             }
           },

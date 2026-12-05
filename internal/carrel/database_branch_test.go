@@ -3,6 +3,7 @@ package carrel
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -275,5 +276,185 @@ func TestSuspendSkipsABranchBeingCopied(t *testing.T) {
 	}
 	if p.Store.Get("machines", "10102")["state"] != "stopped" {
 		t.Fatal("a copied branch was not stopped")
+	}
+}
+
+// seedDataDatabase is a database made since #1374: its data directory is on
+// a data disk of its own.
+func seedDataDatabase(p *Platform, name string, vmid int) D {
+	m := seedDatabase(p, name, vmid)
+	m["disk_gb"], m["data_disk_gb"] = 40, 30
+	obj(m["database"])["data_disk"] = true
+	p.Store.Put("machines", vmid, 1, m)
+	return m
+}
+
+// A branch of a database with a data disk is a clean machine from the
+// template with a copy of that disk (#1378): it does not take the parent's
+// boot disk size, its record tells the node to copy the data disk alone, and
+// its first boot mounts the copy instead of making a filesystem.
+func TestABranchOfADataDiskDatabaseCopiesOnlyTheDataDisk(t *testing.T) {
+	p, _ := fixture(t)
+	parent := seedDataDatabase(p, "db", 10101)
+	plain := obj(member(p, "machine_create", D{"name": "plain", "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "dry_run": true})["machine"])
+	a := D{"name": "db-preview", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}}
+	r := member(p, "machine_create", merge(a, D{"dry_run": true}))
+	planned := obj(r["machine"])
+	if r["ok"] != true || integer(planned["disk_gb"]) != integer(plain["disk_gb"]) || integer(planned["disk_gb"]) == 40 || integer(planned["data_disk_gb"]) != 30 {
+		t.Fatalf("plan: %s", encoded(r))
+	}
+	if db := obj(planned["database"]); db["name"] != "shop" || db["branch_of"] != "db" || db["data_disk"] != true {
+		t.Fatalf("planned database: %s", encoded(planned))
+	}
+	m := p.execution(context.Background()).MachineSpec(p.Store.TenantN(1), a, false)
+	branch := obj(m["branch_of"])
+	if integer(branch["vmid"]) != 10101 || branch["data_disk"] != true || branch["marker"] != provisionMarker(parent) || branch["node"] != parent["node"] {
+		t.Fatalf("record: %s", encoded(m))
+	}
+	// Quota and placement count both disks of the branch.
+	if diskGB(m) != float64(integer(plain["disk_gb"])+30) || num(machineDelta(m)["disk_gb"]) != diskGB(m) {
+		t.Fatalf("disks: %v, delta %v", diskGB(m), machineDelta(m))
+	}
+	// First boot: the name, the parent's VMID, and "data" to mount the copy.
+	if step := arr(arr(m["runcmd"])[0]); len(step) != 7 || step[4] != "shop" || step[5] != "10101" || step[6] != "data" {
+		t.Fatalf("branch step: %v", step)
+	}
+	// A parent made before the data disk still branches by its whole disk.
+	seedDatabase(p, "old", 10102)
+	old := p.execution(context.Background()).MachineSpec(p.Store.TenantN(1), D{"name": "old-b", "database": D{"branch_of": "old"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}}, false)
+	if obj(old["branch_of"])["data_disk"] != nil || old["data_disk_gb"] != nil || integer(old["disk_gb"]) != 40 || len(arr(arr(old["runcmd"])[0])) != 6 {
+		t.Fatalf("legacy branch: %s", encoded(old))
+	}
+}
+
+// The 100 GiB limit counts the data disk of a parent that has one, and the
+// whole disk of one that does not; a branch keeps its parent's data disk size.
+func TestTheBranchLimitCountsTheDataDisk(t *testing.T) {
+	p, _ := fixture(t)
+	db := seedDataDatabase(p, "db", 10101)
+	// The spec alone: the tenant's quota is a separate check.
+	refused := func(database D) D {
+		a := D{"name": "b", "database": database, "ssh_keys": []any{"ssh-ed25519 AAAA test"}}
+		if err := attempt(func() { p.execution(context.Background()).MachineSpec(p.Store.TenantN(1), a, true) }); err != nil {
+			return obj(failureResult(err)["error"])
+		}
+		return nil
+	}
+	set := func(disk, data int) {
+		db["disk_gb"], db["data_disk_gb"] = disk, data
+		p.Store.Put("machines", 10101, 1, db)
+	}
+	// A large boot disk does not matter: it is not copied.
+	set(500, 30)
+	if f := refused(D{"branch_of": "db"}); f != nil {
+		t.Fatalf("large boot disk: %v", f)
+	}
+	set(40, 101)
+	if f := refused(D{"branch_of": "db"}); f["code"] != "invalid" || !strings.Contains(str(f["message"]), "data disk") || integer(f["data_disk_gb"]) != 101 {
+		t.Fatalf("large data disk: %v", f)
+	}
+	set(40, 100)
+	if f := refused(D{"branch_of": "db"}); f != nil {
+		t.Fatalf("data disk at the limit: %v", f)
+	}
+	if f := refused(D{"branch_of": "db", "data_disk_gb": 50}); f["code"] != "invalid" || !strings.Contains(str(f["message"]), "data disk") {
+		t.Fatalf("another size: %v", f)
+	}
+	if f := refused(D{"branch_of": "db", "data_disk_gb": 100}); f != nil {
+		t.Fatalf("the parent's size: %v", f)
+	}
+	// A parent without a data disk: the whole disk counts, as before.
+	old := seedDatabase(p, "old", 10102)
+	old["disk_gb"] = 101
+	p.Store.Put("machines", 10102, 1, old)
+	if f := refused(D{"branch_of": "old"}); f["code"] != "invalid" || strings.Contains(str(f["message"]), "data disk") || integer(f["disk_gb"]) != 101 {
+		t.Fatalf("large legacy disk: %v", f)
+	}
+}
+
+// The node makes a data-disk branch in 2 steps before create, both with the
+// writer released: the boot disk from the template, then the data disk copy.
+// A legacy branch never asks for a data disk copy.
+func TestADataDiskBranchCopiesItsDataDiskBeforeCreate(t *testing.T) {
+	for _, data := range []bool{true, false} {
+		p, b := fixture(t)
+		if data {
+			seedDataDatabase(p, "db", 10101)
+		} else {
+			seedDatabase(p, "db", 10101)
+		}
+		p.sshProbe = func(context.Context, D) bool { return true }
+		var mu sync.Mutex
+		var order []string
+		held := false
+		b.call = func(r D, _ string) (any, error) {
+			op := str(r["op"])
+			switch op {
+			case "inventory":
+				return baseInventory(), nil
+			case "branch_copy", "branch_data_copy", "create":
+				mu.Lock()
+				order = append(order, op)
+				if op != "create" {
+					if !p.writer.TryLock() {
+						held = true
+					} else {
+						p.writer.Unlock()
+					}
+					if (obj(obj(r["machine"])["branch_of"])["data_disk"] == true) != data {
+						held = true
+					}
+				}
+				mu.Unlock()
+				if op == "create" {
+					vmid := obj(r["machine"])["vmid"]
+					p.Store.Put("guest_reports", vmid, 1, D{"boot_id": "b", "reported_at": now(), "initialization_status": "complete", "application_status": "not_checked"})
+					return D{}, nil
+				}
+				return D{"state": "copied"}, nil
+			}
+			return D{"status": "running"}, nil
+		}
+		runQueue(p)
+		r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+		done := awaitState(t, p, str(obj(r["operation"])["id"]), "succeeded")
+		mu.Lock()
+		got := strings.Join(order, ",")
+		mu.Unlock()
+		want := "branch_copy,create"
+		if data {
+			want = "branch_copy,branch_data_copy,create"
+		}
+		if got != want || held {
+			t.Fatalf("data disk %v: calls %s (want %s), writer held or wrong record: %v", data, got, want, held)
+		}
+		if m := obj(obj(done["result"])["machine"]); m["state"] != "ready" || m["branch_copy"] != nil {
+			t.Fatalf("after: %s", encoded(done))
+		}
+	}
+}
+
+// A data disk copy that fails leaves the branch in error, never provisioned
+// with an empty disk.
+func TestAFailedDataDiskCopyLeavesTheRecordInError(t *testing.T) {
+	p, b := fixture(t)
+	seedDataDatabase(p, "db", 10101)
+	b.call = func(r D, _ string) (any, error) {
+		switch r["op"] {
+		case "inventory":
+			return baseInventory(), nil
+		case "branch_copy":
+			return D{"state": "copied"}, nil
+		case "branch_data_copy":
+			return nil, errors.New("copy failed")
+		}
+		return D{"status": "running"}, nil
+	}
+	runQueue(p)
+	r := member(p, "machine_create", D{"name": "db-b", "database": D{"branch_of": "db"}, "ssh_keys": []any{"ssh-ed25519 AAAA test"}, "wait_seconds": 0})
+	awaitState(t, p, str(obj(r["operation"])["id"]), "failed")
+	m := find(p.Store.Objects("machines"), func(m D) bool { return m["name"] == "db-b" })
+	if m["state"] != "error" || b.count("create") != 0 || b.count("branch_data_copy") != 1 {
+		t.Fatalf("record: %s", encoded(m))
 	}
 }

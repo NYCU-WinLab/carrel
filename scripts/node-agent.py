@@ -3706,8 +3706,29 @@ def console(m, mode, ticket):
     os.execvp(command[0], command)
 
 
+def data_branch(m):
+    """A branch of a database with a data disk (#1378): a clean VM from the template plus a
+    copy of the parent's data disk, never a copy of the parent's boot disk."""
+    return bool(m.get("branch_of") and m["branch_of"].get("data_disk"))
+
+
+def clone_template(m, vmid, marker, template):
+    cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
+    if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
+        raise ValueError("expected an immutable template on this node's guest storage")
+    # A full clone, not a linked one: Proxmox refuses to migrate a linked
+    # clone on local storage (measured on staging, #1371), and a full
+    # clone on ZFS holds only the written blocks.
+    run("qm", "clone", template["vmid"], vmid, "--full", "1", "--name", m["name"], "--description", marker,
+        "--pool", TENANT_POOL, "--storage", storage_id(), timeout=1800)
+
+
 def branch_copy(m):
     """Copy a database branch's parent disk into the branch's VMID (#1260).
+
+    For a parent with a data disk (#1378) the boot disk is not the parent's: the
+    VMID gets a clean copy of the template, and branch_data_copy then adds a copy
+    of the parent's data disk.
 
     carrel calls this with its writer released and before create: a full copy
     of a large disk takes minutes, and only this VM's lock is held meanwhile,
@@ -3738,11 +3759,20 @@ def branch_copy(m):
     source = branch_source(m)
     # create reads this as the record of its own half-made guest.
     saved = {"marker": marker, "complete": False, "template": vm_template(m["image"])}
-    write(STATE / f"create-{vmid}.json", json.dumps(saved), 0o600)
-    # Proxmox mirrors the running parent's disk and holds the parent's lock
-    # meanwhile, so it cannot be resized, moved or deleted during the copy.
-    run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
-        "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
+    if data_branch(m):
+        # Refused before anything is made: there must be a data disk to copy.
+        branch_data_volume(source)
+        # A new machine of its own, pinned like any other (#1375).
+        saved["pin"] = True
+        (SNIPPETS / f"carrel-{vmid}-meta.json").unlink(missing_ok=True)
+        write(STATE / f"create-{vmid}.json", json.dumps(saved), 0o600)
+        clone_template(m, vmid, marker, saved["template"])
+    else:
+        write(STATE / f"create-{vmid}.json", json.dumps(saved), 0o600)
+        # Proxmox mirrors the running parent's disk and holds the parent's lock
+        # meanwhile, so it cannot be resized, moved or deleted during the copy.
+        run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
+            "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
     # The copy carries the parent's tags and onboot. Until create configures
     # it, it is not the tenant's machine to start, and a node boot skips it.
     run("qm", "set", vmid, "--onboot", "0", "--delete", "tags")
@@ -3775,11 +3805,12 @@ def branch_data_copy(m):
     that. The manifest records `data_copied`: a copy cut off midway is
     refused, and the branch is deleted and made again.
 
-    Precondition: the branch VM exists and has no data disk of its own (#1367
-    makes it without the parent's data disk). `branch_copy` is not that: its
-    full clone already carries the parent's `scsi1`, and a branch with any
-    `scsi1` other than the recorded copy is refused. `data_copied` is written
-    only after the copy is attached as `scsi1`.
+    Precondition: the branch VM exists and has no data disk of its own:
+    `branch_copy` makes it from the template for a parent with a data disk
+    (#1378). A full clone of the parent is not that: it already carries the
+    parent's `scsi1`, and a branch with any `scsi1` other than the recorded
+    copy is refused. `data_copied` is written only after the copy is attached
+    as `scsi1`.
     """
     vmid = machine(m)
     marker = provision_marker(m)
@@ -3909,7 +3940,7 @@ def create(m):
         exists = True
     if m["kind"] == "vm":
         template = saved.get("template", {"prepared": False})
-        if not exists and m.get("branch_of"):
+        if not exists and m.get("branch_of") and not data_branch(m):
             # A database branch (#644): a full copy of the parent's disk as it
             # is now. Proxmox mirrors a running VM's disk and holds the
             # parent's lock meanwhile, so it cannot be resized, moved or
@@ -3919,14 +3950,12 @@ def create(m):
             run("qm", "clone", source, vmid, "--full", "1", "--name", m["name"], "--description", marker,
                 "--pool", TENANT_POOL, "--storage", storage_id(), timeout=7200)
         elif not exists:
-            cfg = pve_get(f"/nodes/{NODE}/qemu/{template['vmid']}/config")
-            if not cfg.get("template") or not cfg.get("scsi0", "").startswith(storage_id() + ":base-"):
-                raise ValueError("expected an immutable template on this node's guest storage")
-            # A full clone, not a linked one: Proxmox refuses to migrate a linked
-            # clone on local storage (measured on staging, #1371), and a full
-            # clone on ZFS holds only the written blocks.
-            run("qm", "clone", template["vmid"], vmid, "--full", "1", "--name", m["name"], "--description", marker,
-                "--pool", TENANT_POOL, "--storage", storage_id(), timeout=1800)
+            clone_template(m, vmid, marker, template)
+        if data_branch(m) and not saved.get("data_copied"):
+            # carrel copies the data disk first, with its writer released
+            # (branch_data_copy); a create that arrives without it copies here.
+            branch_data_copy(m)
+            saved = json.loads(manifest.read_text())
         if m.get("branch_of"):
             # Only the boot disk and the cloud-init drive come along; a retry
             # after the copy prunes too.
@@ -3968,7 +3997,13 @@ def create(m):
             "order=20,up=3",
         )
         run("qm", "resize", vmid, "scsi0", f"{m['disk_gb']}G")
-        if m.get("data_disk_gb") and "scsi1" not in pve_get(f"/nodes/{NODE}/qemu/{vmid}/config"):
+        if data_branch(m):
+            # Never an empty disk in place of the copy: first boot would make a
+            # new, empty database on it and call it the branch.
+            attached = str(pve_get(f"/nodes/{NODE}/qemu/{vmid}/config").get("scsi1", "")).split(",")[0]
+            if not attached or attached != saved.get("data_volume"):
+                raise ValueError("the branch has no copy of its parent's data disk")
+        elif m.get("data_disk_gb") and "scsi1" not in pve_get(f"/nodes/{NODE}/qemu/{vmid}/config"):
             # A database's data disk (#1374): a second disk on the same storage.
             run("qm", "set", vmid, "--scsi1", f"{storage_id()}:{integer(m['data_disk_gb'], 5, 1000)},iothread=1,discard=on,ssd=1")
         for nic in m["nics"]:

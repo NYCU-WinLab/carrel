@@ -43,9 +43,15 @@ const databaseCredentials = "/home/user/database.env"
 
 // databaseSetup is the first-boot step. $1 is the database name, already
 // checked against databaseName; it is also the role's name. $2, on a
-// branch, is its parent's VMID (#1260). Postgres listens
-// on localhost and the primary address; carrel's firewall decides who
-// reaches 5432.
+// branch, is its parent's VMID (#1260). $3 is "data" for a machine with a
+// data disk. Postgres listens on localhost and the primary address; carrel's
+// firewall decides who reaches 5432.
+//
+// With both $2 and $3 the machine is a clean one holding a copy of its
+// parent's data disk (#1378, #1381). The step then only mounts that copy,
+// gives the role a new password and writes the credentials: it never makes a
+// filesystem and never fills the disk, because an empty database would pass
+// for the branch.
 const databaseSetup = `set -eu
 name="$1"
 dir=$(ls -d /etc/postgresql/*/main | sort -V | tail -n 1)
@@ -133,6 +139,10 @@ if [ -n "${3:-}" ] && ! mountpoint -q /var/lib/postgresql; then
   # /var/lib/postgresql before Postgres starts; the cluster the package made
   # on the boot disk moves onto it.
   dev=$(blkid -L carrel-pgdata 2>/dev/null || true)
+  if [ -z "$dev" ] && [ -n "${2:-}" ]; then
+    echo "carrel-database: this branch has no copy of its parent's data disk" >&2
+    exit 1
+  fi
   if [ -z "$dev" ]; then
     for d in $(lsblk -dnpo NAME,TYPE | awk '$2 == "disk" {print $1}'); do
       if [ -z "$(lsblk -nro NAME "$d" | sed 1d)" ] && [ -z "$(blkid -o value -s TYPE "$d" 2>/dev/null || true)" ]; then
@@ -149,6 +159,12 @@ if [ -n "${3:-}" ] && ! mountpoint -q /var/lib/postgresql; then
   systemctl stop postgresql 'postgresql@*.service'
   tmp=$(mktemp -d)
   mount "$dev" "$tmp"
+  if [ ! -e "$tmp/.carrel-pgdata" ] && [ -n "${2:-}" ]; then
+    umount "$tmp"
+    rmdir "$tmp"
+    echo "carrel-database: the copy of the parent's data disk holds no database" >&2
+    exit 1
+  fi
   if [ ! -e "$tmp/.carrel-pgdata" ]; then
     cp -a /var/lib/postgresql/. "$tmp/"
     touch "$tmp/.carrel-pgdata"
@@ -157,6 +173,18 @@ if [ -n "${3:-}" ] && ! mountpoint -q /var/lib/postgresql; then
   rmdir "$tmp"
   grep -q '^LABEL=carrel-pgdata ' /etc/fstab || echo 'LABEL=carrel-pgdata /var/lib/postgresql ext4 defaults,nofail 0 2' >> /etc/fstab
   mount /var/lib/postgresql
+  if [ -n "${2:-}" ]; then
+    # The copy keeps what its parent wrote: the data of the parent's
+    # PostgreSQL version, under the parent's numeric owner.
+    version=$(basename "$(dirname "$dir")")
+    if [ ! -e "/var/lib/postgresql/$version/main/PG_VERSION" ]; then
+      echo "carrel-database: the parent's data is not for PostgreSQL $version" >&2
+      exit 1
+    fi
+    if [ "$(stat -c %u:%g "/var/lib/postgresql/$version/main")" != "$(id -u postgres):$(id -g postgres)" ]; then
+      find /var/lib/postgresql -mindepth 1 -maxdepth 1 ! -name lost+found -exec chown -R postgres:postgres {} +
+    fi
+  fi
   chown postgres:postgres /var/lib/postgresql
   chmod 755 /var/lib/postgresql
 fi
@@ -189,10 +217,17 @@ func diskGB(m D) float64 { return num(m["disk_gb"]) + num(m["data_disk_gb"]) }
 // maxBranchDisk is the largest parent disk a branch copies, in GiB.
 const maxBranchDisk = 100
 
+// dataDiskDatabase reports whether a database machine keeps its data
+// directory on a disk of its own (#1374). A branch of one is a clean VM from
+// the template with a copy of that disk (#1378); a database made before the
+// data disk is still branched by copying its whole disk.
+func dataDiskDatabase(m D) bool { return obj(m["database"])["data_disk"] == true }
+
 // databaseBranch resolves database.branch_of (#644): the parent database
 // machine whose disk the new machine copies. The branch is the parent's
-// database under its own identity: same name, at least the parent's disk,
-// on the parent's node, where the copy is made.
+// database under its own identity: same name, on the parent's node, where
+// the copy is made. It copies the parent's data disk, or the whole disk of
+// a parent without one, and is then at least as large as the parent.
 func (e *Execution) databaseBranch(t, a D) D {
 	db := obj(a["database"])
 	if db["branch_of"] == nil {
@@ -200,15 +235,20 @@ func (e *Execution) databaseBranch(t, a D) D {
 	}
 	parent := e.Machine(t, db["branch_of"])
 	pdb := obj(parent["database"])
-	if pdb["data_disk"] == true {
-		fail("invalid", "A database with a data disk cannot be branched yet", D{"recovery": "revise_request", "machine": parent["name"]})
-	}
 	if pdb["certificates"] != true || parent["kind"] != "vm" {
 		fail("invalid", "database.branch_of must name a database machine made with machine_create database", D{"recovery": "revise_request", "machine": parent["name"]})
 	}
-	// The copy runs as one create, under the platform's writer: a disk of
-	// at most maxBranchDisk copies in minutes on the node's own storage.
-	if integer(parent["disk_gb"]) > maxBranchDisk {
+	// The copy is a full copy on the node's own storage: at most
+	// maxBranchDisk copies in minutes. It is the data disk alone where the
+	// parent has one, the whole disk where it does not.
+	if dataDiskDatabase(parent) {
+		if integer(parent["data_disk_gb"]) > maxBranchDisk {
+			fail("invalid", "A database branch copies at most 100 GiB of data disk", D{"recovery": "revise_request", "machine": parent["name"], "data_disk_gb": parent["data_disk_gb"]})
+		}
+		if db["data_disk_gb"] != nil && integer(db["data_disk_gb"]) != integer(parent["data_disk_gb"]) {
+			fail("invalid", "A branch keeps the size of its parent's data disk; leave database.data_disk_gb unset", D{"recovery": "revise_request", "data_disk_gb": parent["data_disk_gb"]})
+		}
+	} else if integer(parent["disk_gb"]) > maxBranchDisk {
 		fail("invalid", "A database branch copies at most 100 GiB of disk", D{"recovery": "revise_request", "machine": parent["name"], "disk_gb": parent["disk_gb"]})
 	}
 	if parent["state"] != "ready" {
@@ -243,7 +283,8 @@ func provisionMarker(m D) string {
 
 // withDatabase adds what a database machine installs at first boot, from
 // machine_create's database argument. A branch's first boot runs the same
-// setup on its parent's disk, which then takes its own identity.
+// setup: on a copy of its parent's whole disk, which then takes its own
+// identity, or on a clean machine with a copy of its parent's data disk.
 func withDatabase(m, a D, parent D) D {
 	db := obj(a["database"])
 	if a["database"] == nil {
@@ -253,10 +294,16 @@ func withDatabase(m, a D, parent D) D {
 	if parent != nil {
 		name = str(obj(parent["database"])["name"])
 		m["image"] = parent["image"]
-		m["disk_gb"] = max(integer(m["disk_gb"]), integer(parent["disk_gb"]))
 		// marker is the parent's provisioning marker, its Proxmox description:
 		// the node copies the VMID only while it is still this machine.
 		m["branch_of"] = D{"vmid": parent["vmid"], "allocation_id": parent["allocation_id"], "node": parent["node"], "name": parent["name"], "marker": provisionMarker(parent)}
+		if dataDiskDatabase(parent) {
+			// The node makes the boot disk from the template and copies the
+			// parent's data disk alone (#1378).
+			obj(m["branch_of"])["data_disk"] = true
+		} else {
+			m["disk_gb"] = max(integer(m["disk_gb"]), integer(parent["disk_gb"]))
+		}
 	}
 	if !databaseNameOK(name) {
 		fail("invalid", "database.name must match ^[a-z][a-z0-9_]{0,31}$, not start with pg_ and not be a reserved name such as all, public or postgres", D{"recovery": "revise_request"})
@@ -285,6 +332,12 @@ func withDatabase(m, a D, parent D) D {
 		m["data_disk_gb"] = size
 		record["data_disk"] = true
 		setup = append(setup, "", "data")
+	} else if dataDiskDatabase(parent) {
+		// The copy of the parent's data disk, at its size. First boot finds
+		// the filesystem by its label and mounts it; it never makes one.
+		m["data_disk_gb"] = integer(parent["data_disk_gb"])
+		record["data_disk"] = true
+		setup = append(setup, "data")
 	}
 	m["runcmd"] = append([]any{setup}, arr(m["runcmd"])...)
 	m["health_checks"] = append(arr(m["health_checks"]), D{"type": "tcp", "port": 5432})
@@ -532,7 +585,9 @@ func (e *Execution) databaseReport(m, body D) D {
 // and its quota; the node copies the disk under that machine's lock only,
 // then the writer provisions the copy as a retried create would, and the
 // branch is waited for like any new machine. A restarted job copies again,
-// which the node answers at once once the copy is there.
+// which the node answers at once once the copy is there. For a parent with a
+// data disk (#1378) there are two steps: branch_copy makes a clean boot disk
+// from the template, and branch_data_copy copies the parent's data disk.
 func (e *Execution) PerformBranchCopy() {
 	m := find(e.S.Objects("machines"), func(m D) bool { return m["operation_id"] == e.Op["id"] && m["branch_copy"] != nil })
 	if m == nil {
@@ -552,7 +607,13 @@ func (e *Execution) PerformBranchCopy() {
 		}
 		return c
 	}
-	if err := attempt(func() { e.Call(D{"op": "branch_copy", "machine": m}) }); err != nil {
+	copyDisks := func() {
+		e.Call(D{"op": "branch_copy", "machine": m})
+		if obj(m["branch_of"])["data_disk"] == true {
+			e.Call(D{"op": "branch_data_copy", "machine": m})
+		}
+	}
+	if err := attempt(copyDisks); err != nil {
 		if e.Ctx.Err() != nil {
 			// A shutdown cut the call: the restarted job copies again.
 			panic(err)
