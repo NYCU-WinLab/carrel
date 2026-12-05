@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.36.0](https://github.com/NYCU-WinLab/carrel/compare/v0.35.0...v0.36.0) (2026-12-05)
+
+
+### Features
+
+* **node-agent:** copy only a parent database's data disk ([#1437](https://github.com/NYCU-WinLab/carrel/issues/1437)) ([2757427](https://github.com/NYCU-WinLab/carrel/commit/2757427e46a935013a40b8784d1e2cf5d7c0a42c))
+
 ## [0.35.0](https://github.com/NYCU-WinLab/carrel/compare/v0.34.0...v0.35.0) (2026-12-05)
 
 
