@@ -314,9 +314,6 @@ func TestADiskKindNamedSnapshotRefusesAsTheCoreDoes(t *testing.T) {
 	if staying := dicts(r["staying"]); len(staying) != 1 || staying[0]["reason"] != "has_snapshots" {
 		t.Fatalf("drain: %s", encoded(r))
 	}
-	if got := heldBackfill([]D{{"kind": "snapshot", "disk": true}}); got != "Has snapshots: delete them first, a rollback would undo the backfill" {
-		t.Fatalf("backfill: %q", got)
-	}
 }
 
 // quota_get shows the storage of each kind charged to a measured dimension,

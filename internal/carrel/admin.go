@@ -124,8 +124,6 @@ func (e *Execution) Admin(tool string, a, w D) D {
 		return e.RevokeSite(a)
 	case "site_access_set":
 		return e.SiteAccessSet(a)
-	case "machine_ca_backfill":
-		return e.CABackfill(a, w)
 	case "machine_unfence":
 		return e.UnfenceMachine(a, w)
 	case "plugin_record_forget":

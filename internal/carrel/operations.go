@@ -711,13 +711,6 @@ func (e *Execution) CheckBusy(t D) {
 			}
 		}
 	}
-	// machine_ca_backfill writes a stopped VM's disk with the writer
-	// released: a job on that VM waits until the record is saved.
-	for _, vmid := range e.P.backfillVMIDs() {
-		if targets[vmid] || e.Op["tool"] == "platform_power" {
-			panic(Waiting{"waiting_for_machine_operation", now() + 1})
-		}
-	}
 	// A plugin run of unknown fate may still be writing a machine's disk:
 	// nothing else runs on it until that operation is retried to its end.
 	for vmid := range targets {

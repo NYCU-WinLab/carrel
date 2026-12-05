@@ -598,15 +598,6 @@ func heldReason(held []D) string {
 	return "has_" + plural
 }
 
-// heldBackfill is why a backfill skips a machine whose objects hold it.
-func heldBackfill(held []D) string {
-	plural, _, disk, _ := heldWords(held)
-	if disk {
-		return "Has " + plural + ": delete them first, a rollback would undo the backfill"
-	}
-	return "Has " + plural + ": delete them first"
-}
-
 // refusePluginHeld fails an action a machine's plugin objects hold, in the
 // words carrel's own snapshots used for freeze and migrate.
 func (e *Execution) refusePluginHeld(n int, vmid any, action, verb string) {
