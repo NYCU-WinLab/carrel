@@ -1267,16 +1267,48 @@ def test_a_site_without_a_jump_host_is_never_asked(tmp_path, monkeypatch, capsys
     assert "WARNING" not in capsys.readouterr().err
 
 
-def test_a_check_that_cannot_run_after_the_start_only_warns(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("error", ["CalledProcessError", "TimeoutExpired"])
+def test_a_check_that_cannot_run_after_the_start_only_warns(tmp_path, monkeypatch, capsys, error):
     module = load("install-control.py")
     Node(module, monkeypatch, tmp_path, jump=True)
 
     def refuse(*args, **kwargs):
-        raise module.subprocess.CalledProcessError(1, "pct")
+        assert kwargs["timeout"] == module.JUMP_WAIT
+        raise getattr(module.subprocess, error)(1, "pct")
 
     monkeypatch.setattr(module, "run", refuse)
     module.warn_jump(tmp_path)
-    assert "the check did not run: CalledProcessError" in capsys.readouterr().err
+    assert f"the check did not run: {error}" in capsys.readouterr().err
+
+
+def test_a_jump_host_that_hangs_stops_the_deploy_before_carrel_stops(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    answer = node.subprocess_run
+
+    def hang(args):
+        if list(args[:3]) == ["pct", "exec", "102"] and args[-1] == "--check":
+            raise module.subprocess.TimeoutExpired(args, module.JUMP_WAIT)
+        return answer(args)
+
+    node.subprocess_run = hang
+    with pytest.raises(SystemExit, match="did not finish a command in 60 seconds.*was not stopped"):
+        module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")]
+
+
+def test_the_jump_host_is_asked_last_so_it_holds_nothing_up(tmp_path, monkeypatch):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    module.host(staged(tmp_path), "1.0.0")
+    last_ask = max(i for i, c in enumerate(node.calls) if c[-1] == "--check")
+    after = [
+        c
+        for c in node.calls[last_ask + 1 :]
+        if c != ("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK)
+    ]
+    assert after == []
+    assert any("--retire-node-key" in c for c in node.calls[:last_ask])
 
 
 def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):

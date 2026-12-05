@@ -1613,8 +1613,8 @@ long; a key with no kept answer is refused until the control plane is back.
 
 The deploy asks before it stops the control plane. `install-control.py` runs the new helper in CT 102
 as `nobody` with `--check` while the old release still serves. When the control plane does not answer,
-or CT 102 cannot run a command, the deploy stops there and the old release keeps serving. Once the new
-release serves, the deploy asks again and prints a warning when there is no answer. That is the first
+or CT 102 cannot run a command within 60 seconds, the deploy stops there and the old release keeps
+serving. As its last step the deploy asks again and prints a warning when there is no answer. That is the first
 check on a first install, on a restore, and for a jump host this deploy configured. To ask by hand, in
 CT 102:
 
