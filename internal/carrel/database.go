@@ -143,7 +143,10 @@ if [ -n "${3:-}" ] && ! mountpoint -q /var/lib/postgresql; then
     [ -n "$dev" ]
     mkfs.ext4 -q -L carrel-pgdata "$dev"
   fi
-  systemctl stop postgresql
+  # postgresql.service only groups the clusters: stopping it alone returns
+  # while a cluster is still shutting down, and the copy below then reads a
+  # directory that changes under it. Naming the clusters waits for them.
+  systemctl stop postgresql 'postgresql@*.service'
   tmp=$(mktemp -d)
   mount "$dev" "$tmp"
   if [ ! -e "$tmp/.carrel-pgdata" ]; then

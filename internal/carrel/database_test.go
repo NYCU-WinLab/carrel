@@ -237,6 +237,12 @@ func TestADatabaseKeepsItsDataOnADataDisk(t *testing.T) {
 			withDatabase(D{"kind": "vm", "image": "debian-13"}, D{"database": D{"data_disk_gb": size}}, nil)
 		}()
 	}
+	// The clusters are stopped by name before their files move: stopping
+	// postgresql.service alone returns while a cluster still shuts down.
+	stop, move := strings.Index(databaseSetup, "systemctl stop postgresql 'postgresql@*.service'"), strings.Index(databaseSetup, "cp -a /var/lib/postgresql/.")
+	if stop < 0 || move < 0 || stop > move || strings.Contains(databaseSetup, "systemctl stop postgresql\n") {
+		t.Fatalf("the setup must stop the clusters by name before it copies them")
+	}
 	mount, restart := strings.Index(databaseSetup, "mount /var/lib/postgresql"), strings.Index(databaseSetup, "systemctl restart postgresql")
 	if mount < 0 || restart < 0 || mount > restart || !strings.Contains(databaseSetup, "LABEL=carrel-pgdata /var/lib/postgresql ext4 defaults,nofail") {
 		t.Fatalf("the setup must mount the data disk by label before it restarts Postgres")
