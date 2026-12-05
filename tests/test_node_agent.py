@@ -2616,6 +2616,63 @@ def test_the_reset_action_writes_the_file_and_returns_both(monkeypatch, tmp_path
         )
 
 
+def reset_ca_setup(monkeypatch, tmp_path):
+    root = Path(__file__).parents[1]
+    module = load("node-agent.py")
+    created = created_user_file(monkeypatch, module, root)
+    monkeypatch.setattr(module, "SNIPPETS", tmp_path)
+    monkeypatch.setattr(module, "owned", lambda m, **kw: {})
+    monkeypatch.setattr(module, "write", lambda path, data, mode: Path(path).write_text(data))
+    monkeypatch.setattr(module, "guest_access_helper", lambda: "#!/usr/bin/python3\n")
+    (tmp_path / "carrel-10100-user.json").write_text(created)
+    (tmp_path / "carrel-10100-network.json").write_text('{"version": 2}')
+    request = {"machine": MACHINE, "action": "reset_access", "ssh_keys": [KEY], "reset_id": "op-00000001"}
+    return module, created, request
+
+
+def test_a_reset_with_the_ca_fields_writes_the_lab_ca_files(monkeypatch, tmp_path):
+    module, _, request = reset_ca_setup(monkeypatch, tmp_path)
+    ca = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA=="
+    module.action({**request, "ssh_user_ca": ca, "readiness_token": "tok-123"})
+    text = (tmp_path / "carrel-10100-user.json").read_text()
+    files = json.loads(text.split("\n", 2)[2])["write_files"]
+    assert [f["path"] for f in files] == [
+        "/etc/ssh/ssh_user_ca.pub",
+        module.GUEST_ACCESS,
+        "/etc/carrel/guest.json",
+        "/etc/ssh/sshd_config.d/50-carrel-user-ca.conf",
+    ]
+    by_path = {f["path"]: f for f in files}
+    assert by_path["/etc/ssh/ssh_user_ca.pub"]["content"] == ca + "\n"
+    assert by_path[module.GUEST_ACCESS]["permissions"] == "0755"
+    assert by_path["/etc/carrel/guest.json"]["permissions"] == "0600"
+    assert json.loads(by_path["/etc/carrel/guest.json"]["content"])["token"] == "tok-123"
+    assert "TrustedUserCAKeys" in files[-1]["content"]
+
+
+def test_a_reset_with_an_invalid_ca_leaves_the_user_file_untouched(monkeypatch, tmp_path):
+    module, created, request = reset_ca_setup(monkeypatch, tmp_path)
+    with pytest.raises(ValueError):
+        module.action({**request, "ssh_user_ca": "ssh-ed25519 AAAA\nevil", "readiness_token": "tok-123"})
+    assert (tmp_path / "carrel-10100-user.json").read_text() == created
+
+
+def test_a_reset_with_only_one_ca_field_is_refused(monkeypatch, tmp_path):
+    module, created, request = reset_ca_setup(monkeypatch, tmp_path)
+    for extra in ({"ssh_user_ca": "ssh-ed25519 AAAAC3Nz"}, {"readiness_token": "tok-123"}):
+        with pytest.raises(ValueError):
+            module.action({**request, **extra})
+        assert (tmp_path / "carrel-10100-user.json").read_text() == created
+
+
+def test_a_reset_with_neither_ca_field_writes_no_files(monkeypatch, tmp_path):
+    module, created, request = reset_ca_setup(monkeypatch, tmp_path)
+    module.action(request)
+    assert (tmp_path / "carrel-10100-user.json").read_text() == module.reset_user_data(
+        created, [KEY], "op-00000001"
+    )
+
+
 def test_a_reset_changes_a_pinned_vms_instance_id_in_the_meta_file(monkeypatch, tmp_path):
     root = Path(__file__).parents[1]
     module = load("node-agent.py")
