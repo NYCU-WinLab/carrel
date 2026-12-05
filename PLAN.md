@@ -1893,12 +1893,26 @@ another site. The rest of #567 was settled on 2026-11-30:
   address, and the gateway gets each certificate by HTTP validation when a name is first used,
   as the lab gateway does for a delegated name. No DNS token leaves the owner. carrel records
   the entry, as it records the owner's own address today.
-- **Federation** (a direction, not built). Another organization that installs carrel alone
-  (#570) is an owner with a control plane of its own. Two control planes pair as a site pairs:
-  each side says what it allows, and the side that owns the hardware has the last word on
-  admission, as an eduroam service provider has (RFC 7593). Identity crosses with OpenID
-  Federation and token exchange (RFC 8693), so a member's agent keeps one MCP endpoint, the one
-  of its home control plane. It needs the standalone install first.
+- **Federation** (a direction, not built; shape decided by Loki 2026-12-05). Each organization
+  that installs carrel alone (#570) is an owner with a control plane of its own: WinLab is one,
+  and another lab can be the next. They meet at a main site on a domain of its own, which holds
+  no machines. The main site does 4 things:
+  - It keeps the register of member control planes and is their trust anchor (OpenID
+    Federation).
+  - It offers sign-in to a member that has no identity provider. A member that has one keeps it.
+  - It offers a name under its own domain to a member that has none. A member that holds a
+    domain keeps it. The shared domain goes on the public suffix list, as a public-suffix base
+    domain does today.
+  - It is the default MCP endpoint. A member's agent signs in there and sees the sites of every
+    member that admits it, and the main site passes each call to the control plane that owns
+    the site.
+
+  Each member keeps its own MCP endpoint, which works with the main site away. Each member has
+  the last word on admission, as an eduroam service provider has (RFC 7593). The main site
+  passes a call with a token made for that one member by token exchange (RFC 8693), and it runs
+  no op on a member's nodes. A member that uses the main site's sign-in trusts the main site
+  with its accounts; a member with its own identity provider does not. It needs the standalone
+  install first.
 
 A call without `site` is filled in while the tenant can use exactly 1 site. Once it can use 2 or
 more, such a call is refused and the error lists the sites the tenant can use with their access
