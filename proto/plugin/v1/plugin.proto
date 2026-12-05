@@ -10,7 +10,7 @@ syntax = "proto3";
 
 package carrel.plugin.v1;
 
-option go_package = "github.com/NYCU-WinLab/carrel/internal/pluginpb";
+option go_package = "github.com/zyx-tw/carrel/internal/pluginpb";
 
 service Plugin {
   // Describe names the plugin, its version, the contract revision it was

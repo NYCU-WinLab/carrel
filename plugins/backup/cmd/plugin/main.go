@@ -13,8 +13,8 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/NYCU-WinLab/carrel/internal/pluginpb"
-	"github.com/NYCU-WinLab/carrel/plugins/backup"
+	"github.com/zyx-tw/carrel/internal/pluginpb"
+	"github.com/zyx-tw/carrel/plugins/backup"
 )
 
 // version is set at build time.

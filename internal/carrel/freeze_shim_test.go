@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/plugins/freeze"
+	"github.com/zyx-tw/carrel/plugins/freeze"
 )
 
 // The freeze tests were written against the node agent's freeze, thaw,

@@ -316,7 +316,7 @@ def test_config_with_a_release_before_check_config_stops_first(tmp_path):
 def test_a_release_from_v0_30_0_fetches_and_checks_its_image(tmp_path):
     r = install(tmp_path, "n1", "--admin-key", "KEY", "--release", "v0.30.0")
     assert r.returncode == 0, r.stderr
-    base = "https://github.com/NYCU-WinLab/carrel/releases/download/v0.30.0"
+    base = "https://github.com/zyx-tw/carrel/releases/download/v0.30.0"
     out = r.stdout
     for file in ("debian-13-minimal.SHA256SUMS", "debian-13-minimal.json", "debian-13-minimal.qcow2.zst"):
         assert f"{base}/{file}" in out

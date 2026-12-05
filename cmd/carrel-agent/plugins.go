@@ -26,8 +26,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
-	"github.com/NYCU-WinLab/carrel/internal/carrel"
-	"github.com/NYCU-WinLab/carrel/internal/pluginpb"
+	"github.com/zyx-tw/carrel/internal/carrel"
+	"github.com/zyx-tw/carrel/internal/pluginpb"
 )
 
 const (

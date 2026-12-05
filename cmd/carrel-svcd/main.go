@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/svc"
+	"github.com/zyx-tw/carrel/internal/svc"
 )
 
 func main() {

@@ -23,7 +23,7 @@ You need:
 
 ```sh
 tag=v0.30.0
-base=https://github.com/NYCU-WinLab/carrel/releases/download/$tag
+base=https://github.com/zyx-tw/carrel/releases/download/$tag
 curl -fsSLO $base/carrel-$tag-linux-amd64.tar.gz
 curl -fsSLO $base/SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -35,7 +35,7 @@ Check: `sha256sum -c` prints `carrel-v0.30.0-linux-amd64.tar.gz: OK`.
 ### 2. Write the 2 files
 
 ```sh
-raw=https://raw.githubusercontent.com/NYCU-WinLab/carrel/$tag/sites/example
+raw=https://raw.githubusercontent.com/zyx-tw/carrel/$tag/sites/example
 curl -fsSLO $raw/cluster.json
 curl -fsSLO $raw/config.json
 ```

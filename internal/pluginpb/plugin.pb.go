@@ -1053,7 +1053,7 @@ const file_plugin_proto_rawDesc = "" +
 	"\x05Probe\x12\x1e.carrel.plugin.v1.ProbeRequest\x1a\x1f.carrel.plugin.v1.ProbeResponse\x12M\n" +
 	"\x0eStartOperation\x12\x1e.carrel.plugin.v1.StartRequest\x1a\x1b.carrel.plugin.v1.Operation\x12I\n" +
 	"\fGetOperation\x12\x1c.carrel.plugin.v1.GetRequest\x1a\x1b.carrel.plugin.v1.Operation\x12F\n" +
-	"\x06Cancel\x12\x1f.carrel.plugin.v1.CancelRequest\x1a\x1b.carrel.plugin.v1.OperationB1Z/github.com/NYCU-WinLab/carrel/internal/pluginpbb\x06proto3"
+	"\x06Cancel\x12\x1f.carrel.plugin.v1.CancelRequest\x1a\x1b.carrel.plugin.v1.OperationB,Z*github.com/zyx-tw/carrel/internal/pluginpbb\x06proto3"
 
 var (
 	file_plugin_proto_rawDescOnce sync.Once

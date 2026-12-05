@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/acme"
+	"github.com/zyx-tw/carrel/internal/acme"
 )
 
 // Certificates come from Let's Encrypt through DNS-01, inside the control

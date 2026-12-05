@@ -31,7 +31,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/carrel"
+	"github.com/zyx-tw/carrel/internal/carrel"
 )
 
 // config is /etc/carrel/agent.json.

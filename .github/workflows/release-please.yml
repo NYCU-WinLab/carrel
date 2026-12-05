@@ -87,7 +87,7 @@ jobs:
           mkdir -p "$name/dist"
           for cmd in carrel carrel-agent carrel-deployd carrel-fetch carrel-svcd carrel-svc-init; do
             CGO_ENABLED=0 go build -trimpath \
-              -ldflags "-X github.com/NYCU-WinLab/carrel/internal/carrel.Release=true" \
+              -ldflags "-X github.com/zyx-tw/carrel/internal/carrel.Release=true" \
               -o "$name/dist/$cmd" "./cmd/$cmd"
           done
           cp -r scripts "$name/scripts"

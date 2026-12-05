@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/carrel"
+	"github.com/zyx-tw/carrel/internal/carrel"
 )
 
 const (

@@ -28,7 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "NYCU-WinLab/carrel"
+REPO = "zyx-tw/carrel"
 BINARIES = ("carrel", "carrel-deployd", "carrel-fetch")
 # Shipped since the agent (PLAN 8.6); an older release has none.
 OPTIONAL = ("carrel-agent",)

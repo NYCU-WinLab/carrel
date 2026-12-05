@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/NYCU-WinLab/carrel/skills"
+	"github.com/zyx-tw/carrel/skills"
 )
 
 // visibleSkills is every embedded skill not hidden by the configuration.

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/plugins/snapshot"
+	"github.com/zyx-tw/carrel/plugins/snapshot"
 )
 
 // snapshotPluginInfo is the snapshot plugin's Describe as an agent reports it.
