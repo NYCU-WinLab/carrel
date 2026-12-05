@@ -3,8 +3,8 @@
 The 40-tool member surface now handles everyday intents directly. Existing tools wait for
 completion by default, VM pause/resume are actions on `machine_power`, and successful results
 provide concise outcomes with `detail=full` available for diagnostics. Implementation PRs:
-[#12](https://github.com/NYCU-WinLab/carrel/pull/12) and
-[#13](https://github.com/NYCU-WinLab/carrel/pull/13).
+[#12](https://github.com/zyx-tw/carrel/pull/12) and
+[#13](https://github.com/zyx-tw/carrel/pull/13).
 
 ## Validation
 

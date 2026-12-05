@@ -1,4 +1,4 @@
-module github.com/NYCU-WinLab/carrel
+module github.com/zyx-tw/carrel
 
 go 1.26.0
 

@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/NYCU-WinLab/carrel/internal/value"
+	"github.com/zyx-tw/carrel/internal/value"
 )
 
 // Config is the "netbox" section of carrel's configuration.

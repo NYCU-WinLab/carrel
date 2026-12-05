@@ -36,7 +36,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/NYCU-WinLab/carrel/internal/pluginpb"
+	"github.com/zyx-tw/carrel/internal/pluginpb"
 )
 
 // Version is set at build time.

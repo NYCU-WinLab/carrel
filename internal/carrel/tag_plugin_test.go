@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/NYCU-WinLab/carrel/plugins/tag"
+	"github.com/zyx-tw/carrel/plugins/tag"
 )
 
 // tagPluginInfo is the tag plugin's Describe as an agent reports it.

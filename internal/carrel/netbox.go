@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/netbox"
+	"github.com/zyx-tw/carrel/internal/netbox"
 )
 
 // NetBox inventory sync (issue #141, PLAN 9.4). carrel pushes its machines,

@@ -3,7 +3,7 @@ package carrel
 import (
 	"sort"
 
-	"github.com/NYCU-WinLab/carrel/internal/schedule"
+	"github.com/zyx-tw/carrel/internal/schedule"
 )
 
 // service_schedule keeps a service's cron schedules in its record. The

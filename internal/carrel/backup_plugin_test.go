@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/plugins/backup"
+	"github.com/zyx-tw/carrel/plugins/backup"
 )
 
 // backupPluginInfo is the backup plugin's Describe as an agent reports it.

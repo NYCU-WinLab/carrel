@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/value"
+	"github.com/zyx-tw/carrel/internal/value"
 )
 
 var DefaultQuota = D{"vcpu": 16, "memory_mb": 32768, "disk_gb": 200, "machines": 8, "ips": 8, "public_ports": 10, "domains": 10, "networks": 4, "frozen_gb": 200, "images_gb": 20, "services": 20, "service_gb": 20}

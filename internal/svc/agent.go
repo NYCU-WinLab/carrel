@@ -25,7 +25,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 
-	"github.com/NYCU-WinLab/carrel/internal/schedule"
+	"github.com/zyx-tw/carrel/internal/schedule"
 )
 
 // The host agent keeps a service host at the control plane's desired state

@@ -14,7 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/NYCU-WinLab/carrel/internal/pluginpb"
+	"github.com/zyx-tw/carrel/internal/pluginpb"
 )
 
 const frozenNote = "carrel-freeze b09 k1"

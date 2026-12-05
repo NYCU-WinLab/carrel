@@ -35,11 +35,11 @@
   },
   "plugins": [
     {"name": "snapshot", "version": "0.2.0",
-     "url": "https://github.com/NYCU-WinLab/carrel/releases/download/snapshot-v0.2.0/snapshot.tar.gz",
+     "url": "https://github.com/zyx-tw/carrel/releases/download/snapshot-v0.2.0/snapshot.tar.gz",
      "sha256": "db544146954ed1709b51f36c1b332bf397dddcd3f28ac9947eab05928f109ae1",
      "network": true, "env_file": true},
     {"name": "freeze", "version": "0.2.0",
-     "url": "https://github.com/NYCU-WinLab/carrel/releases/download/freeze-v0.2.0/freeze.tar.gz",
+     "url": "https://github.com/zyx-tw/carrel/releases/download/freeze-v0.2.0/freeze.tar.gz",
      "sha256": "e433ae7be0f3d16109b5dde08acc1dca3c66a5ab0a6115b943d2b573f13550fa",
      "network": true, "env_file": true}
   ],

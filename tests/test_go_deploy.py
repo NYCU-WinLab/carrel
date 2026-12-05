@@ -1400,8 +1400,8 @@ def test_a_local_release_install_copies_and_runs_on_this_host(tmp_path, monkeypa
     config.write_text("{}")
     calls, downloads = deploy_local(tmp_path, monkeypatch, "--config", str(config))
     assert downloads == [
-        "https://github.com/NYCU-WinLab/carrel/releases/download/v0.11.0/carrel-v0.11.0-linux-amd64.tar.gz",
-        "https://github.com/NYCU-WinLab/carrel/releases/download/v0.11.0/SHA256SUMS",
+        "https://github.com/zyx-tw/carrel/releases/download/v0.11.0/carrel-v0.11.0-linux-amd64.tar.gz",
+        "https://github.com/zyx-tw/carrel/releases/download/v0.11.0/SHA256SUMS",
     ]
     assert not [c for c in calls if c[0] in ("ssh", "scp", "gh")]
     check = next(i for i, c in enumerate(calls) if "-check-config" in c)

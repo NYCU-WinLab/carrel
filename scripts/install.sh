@@ -264,7 +264,7 @@ if [[ -n $release && -z $prepared ]] && at_least v0.30.0 "$release"; then
 	# From v0.30.0 the release carries the prepared minimal image (#1253):
 	# fetch it once, check it against its checksum file, unpack it.
 	prepared=/var/lib/carrel/prepared/$release
-	base=https://github.com/NYCU-WinLab/carrel/releases/download/$release
+	base=https://github.com/zyx-tw/carrel/releases/download/$release
 	# A kept image that no longer matches its manifest is fetched again,
 	# not refused on every rerun.
 	if [[ -f $prepared/debian-13-minimal.qcow2 ]] && ! python3 - "$prepared" <<'PY'

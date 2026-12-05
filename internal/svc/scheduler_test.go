@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/schedule"
+	"github.com/zyx-tw/carrel/internal/schedule"
 )
 
 type notes struct {

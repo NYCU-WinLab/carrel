@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NYCU-WinLab/carrel/internal/schedule"
+	"github.com/zyx-tw/carrel/internal/schedule"
 )
 
 // scheduleHeader marks a request the host's scheduler sent (#643). The
