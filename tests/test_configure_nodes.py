@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import signal as signals
 import subprocess
 import sys
 import tarfile
@@ -829,9 +830,18 @@ def node_sshd_run(tmp_path, site, reload_fails=0, sshd_t="0", in_force=True, sig
     return conf, ["sh", "-c", script], {"PATH": f"{bin_dir}:/usr/bin:/bin"}
 
 
+def default_signals():
+    # A test process started as a background job or by a harness can have INT
+    # ignored, and a shell cannot trap a signal that was ignored on entry.
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        signals.signal(getattr(signals, name), signals.SIG_DFL)
+
+
 def apply_node_sshd(tmp_path, site, **stubs):
     conf, command, env = node_sshd_run(tmp_path, site, **stubs)
-    result = subprocess.run(command, input=conf, text=True, capture_output=True, check=False, env=env)
+    result = subprocess.run(
+        command, input=conf, text=True, capture_output=True, check=False, env=env, preexec_fn=default_signals
+    )
     log = tmp_path / "log"
     calls = log.read_text().splitlines() if log.exists() else []
     return result.returncode, conf, calls
