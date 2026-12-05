@@ -1630,3 +1630,32 @@ def test_every_template_off_the_node_storage_is_named_in_one_refusal(tmp_path, m
     monkeypatch.setattr(control, "capture", lambda *a: json.dumps(configs[int(a[2].split("/")[-2])]))
     with pytest.raises(SystemExit, match=r"a \(VMID 9020\), b \(VMID 9021\)"):
         control.templates_for(tmp_path, "pve", "new")
+
+
+def test_the_unpacked_release_is_removed_when_the_deploy_ends(tmp_path, monkeypatch):
+    import tarfile
+
+    deploy = load("deploy-go.py")
+    name = "carrel-v0.39.0-linux-amd64"
+    source = tmp_path / "source" / name
+    (source / "dist").mkdir(parents=True)
+    (source / "REVISION").write_text("abc\n")
+    archive = tmp_path / (name + ".tar.gz")
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(source, arcname=name)
+    sums = hashlib.sha256(archive.read_bytes()).hexdigest() + "  " + archive.name + "\n"
+
+    def download(url, path):
+        path.write_bytes(archive.read_bytes() if url.endswith(".tar.gz") else sums.encode())
+
+    registered = []
+    monkeypatch.setattr(deploy, "download", download)
+    monkeypatch.setattr(deploy.atexit, "register", lambda f, *a, **k: registered.append((f, a, k)))
+    monkeypatch.setattr(deploy.tempfile, "tempdir", str(tmp_path))
+
+    release = deploy.fetch_release("v0.39.0", local=True)
+
+    assert (release / "REVISION").read_text() == "abc\n"
+    [(remove, args, options)] = registered
+    remove(*args, **options)
+    assert not release.parent.exists()
