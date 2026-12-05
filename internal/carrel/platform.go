@@ -84,6 +84,9 @@ type Platform struct {
 	backfillMu   sync.Mutex
 	snapshotting sync.Mutex
 	originRetry  backoff
+	// renewals holds a backoff per certificate lineage (#1435).
+	renewals   map[string]*backoff
+	renewalsMu sync.Mutex
 	// originWarned is when the placed origin pair was last reported
 	// missing or expiring on a site with no DNS provider (#994).
 	originWarned time.Time

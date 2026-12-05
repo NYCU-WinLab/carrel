@@ -169,7 +169,26 @@ func (e *Execution) RenewCertificate(t D) {
 		return
 	}
 	if crt, _, ok := e.livePair(str(t["slug"])); ok && renewalDue(crt) {
-		e.EnsureCertificate(t)
+		e.P.renewWithBackoff(str(t["slug"]), func() { e.EnsureCertificate(t) })
+	}
+}
+
+// renewWithBackoff renews one lineage unless its last failure is too
+// recent (#1435). Let's Encrypt's integration guide asks for backoff up to
+// once a day per certificate; a failure still reaches the caller's log.
+func (p *Platform) renewWithBackoff(lineage string, renew func()) {
+	p.renewalsMu.Lock()
+	if p.renewals == nil {
+		p.renewals = map[string]*backoff{}
+	}
+	b := p.renewals[lineage]
+	if b == nil {
+		b = &backoff{limit: 24 * time.Hour}
+		p.renewals[lineage] = b
+	}
+	p.renewalsMu.Unlock()
+	if f := b.try(time.Now(), renew); f != nil {
+		panic(f)
 	}
 }
 
