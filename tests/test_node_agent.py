@@ -3321,6 +3321,8 @@ def test_a_branch_data_copy_that_fails_frees_its_volume_and_can_start_again(monk
         calls.append(args)
         if args[0] == "qemu-img" and full[0]:
             raise ValueError("disk full")
+        if args[:2] == ("pvesm", "list"):
+            return "local-zfs:vm-10100-disk-1 raw images 21474836480 10100"
         return "/dev/path"
 
     monkeypatch.setattr(module, "run", fake)
@@ -3369,6 +3371,8 @@ def test_a_volume_that_cannot_be_freed_stays_on_record_for_delete(monkeypatch, t
             raise ValueError("read error")
         if args[:2] == ("pvesm", "free"):
             raise ValueError("volume busy")
+        if args[:2] == ("pvesm", "list"):
+            return "local-zfs:vm-10100-disk-1 raw images 21474836480 10100"
         return "/dev/path"
 
     monkeypatch.setattr(module, "run", fake)
@@ -3439,6 +3443,132 @@ def test_delete_frees_a_data_copy_no_config_names(monkeypatch, tmp_path, recorde
     module.free_data_copy(10100)
     assert (("pvesm", "free", "local-zfs:vm-10100-disk-1") in calls) is freed
     assert not [c for c in calls if c[:2] == ("pvesm", "free") and c[2] != "local-zfs:vm-10100-disk-1"]
+
+
+def test_a_clone_that_fails_still_removes_the_snapshot_and_an_alloc_that_fails_frees_its_volume(
+    monkeypatch, tmp_path
+):
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh")
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("zfs", "clone"):
+            raise ValueError("no space")
+        return "/dev/path"
+
+    monkeypatch.setattr(module, "run", fake)
+    with pytest.raises(ValueError, match="no space"):
+        module.branch_data_copy(machine)
+    # No clone was made, so only the snapshot is destroyed.
+    assert [c[2] for c in calls if c[:2] == ("zfs", "destroy")] == [
+        "rpool/data/vm-10101-disk-1@carrel-branch-10100"
+    ]
+
+    # pvesm alloc made the volume and then timed out.
+    calls.clear()
+
+    def fake_alloc(*args, **kwargs):
+        calls.append(args)
+        if args[:2] == ("pvesm", "alloc"):
+            raise ValueError("timeout")
+        if args[:2] == ("pvesm", "list"):
+            return "local-zfs:vm-10100-disk-1 raw images 21474836480 10100"
+        return "/dev/path"
+
+    monkeypatch.setattr(module, "run", fake_alloc)
+    with pytest.raises(ValueError, match="timeout"):
+        module.branch_data_copy(machine)
+    assert ("pvesm", "free", "local-zfs:vm-10100-disk-1") in calls
+    assert "data_volume" not in json.loads((tmp_path / "create-10100.json").read_text())
+
+
+def test_a_failed_clone_removal_does_not_keep_the_snapshot(monkeypatch, tmp_path):
+    module, machine = _data_copy_setup(monkeypatch, tmp_path, "fresh")
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        if args[:3] == ("zfs", "destroy", "rpool/data/carrel-branch-10100-src"):
+            raise ValueError("busy")
+        return "/dev/path"
+
+    monkeypatch.setattr(module, "run", fake)
+    monkeypatch.setattr(module, "log_warning", lambda message: None)
+    module.branch_data_copy(machine)
+    assert ("zfs", "destroy", "rpool/data/vm-10101-disk-1@carrel-branch-10100") in calls
+
+
+def test_the_sweep_removes_leftover_branch_snapshots_and_clones_without_a_copy(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "storage_definition", lambda s: {"type": "zfspool", "pool": "rpool/data"})
+    monkeypatch.setattr(module, "log_warning", lambda message: None)
+    listing = (
+        "rpool/data/vm-10101-disk-1@carrel-branch-10100\n"
+        "rpool/data/carrel-branch-10100-src\n"
+        "rpool/data/vm-10101-disk-1@carrel-branch-10200\n"
+        "rpool/data/vm-10101-disk-1@daily\n"
+        "rpool/data/vm-10101-disk-1"
+    )
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        return listing if args[:2] == ("zfs", "list") else ""
+
+    monkeypatch.setattr(module, "run", fake)
+    busy = (tmp_path / "vm-10200.lock").open("w")
+    module.fcntl.flock(busy, module.fcntl.LOCK_EX)
+    try:
+        module.sweep_branch_leftovers()
+    finally:
+        busy.close()
+    destroyed = [c[2] for c in calls if c[:2] == ("zfs", "destroy")]
+    # Clone before its snapshot; a copy in progress (10200) and other snapshots stay.
+    assert destroyed == [
+        "rpool/data/carrel-branch-10100-src",
+        "rpool/data/vm-10101-disk-1@carrel-branch-10100",
+    ]
+
+
+def test_a_delete_retry_on_an_absent_machine_frees_the_leftover_copy(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    monkeypatch.setattr(module, "storage_id", lambda: "local-zfs")
+    monkeypatch.setattr(module, "machine", lambda m: 10100)
+    monkeypatch.setattr(module, "provision_marker", lambda m: "m")
+    monkeypatch.setattr(module, "PVE_NODES", tmp_path / "nodes")
+    manifest = tmp_path / "create-10100.json"
+    manifest.write_text(json.dumps({"marker": "m", "data_volume": "local-zfs:vm-10100-disk-1"}))
+    calls = []
+
+    def fake(*args, **kwargs):
+        calls.append(args)
+        return "local-zfs:vm-10100-disk-1 raw images 1 10100"
+
+    monkeypatch.setattr(module, "run", fake)
+    assert module.action_locked({"action": "delete", "machine": {"vmid": 10100, "kind": "vm"}}) == {
+        "state": "absent"
+    }
+    assert ("pvesm", "free", "local-zfs:vm-10100-disk-1") in calls
+    assert not manifest.exists()
+
+
+def test_a_failed_free_keeps_the_manifest_but_still_removes_the_files(monkeypatch, tmp_path):
+    module = load("node-agent.py")
+    monkeypatch.setattr(module, "STATE", tmp_path)
+    manifest = tmp_path / "create-10100.json"
+    manifest.write_text("{}")
+
+    def broken(vmid):
+        raise ValueError("pvesm failed")
+
+    monkeypatch.setattr(module, "free_data_copy", broken)
+    with pytest.raises(ValueError, match="pvesm failed"):
+        module.remove_leftovers(10100)
+    assert manifest.exists()
 
 
 def test_a_branch_data_copy_retry_does_nothing_once_attached(monkeypatch, tmp_path):

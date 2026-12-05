@@ -3868,44 +3868,78 @@ def branch_data_copy(m):
     saved = {**saved, "data_volume": volume}
     write(manifest, json.dumps(saved), 0o600)
     snapshot = clone = None
-    allocated = False
     try:
         dataset = f"{definition['pool']}/{parent_volume.split(':', 1)[1]}"
         snapshot = f"{dataset}@carrel-branch-{vmid}"
         run("zfs", "snapshot", snapshot)
         # A snapshot has no block device of its own; a short-lived clone
         # of it does. It is destroyed below, so the copy keeps no origin.
-        clone = f"{definition['pool']}/carrel-branch-{vmid}-src"
-        run("zfs", "clone", snapshot, clone)
+        clone_name = f"{definition['pool']}/carrel-branch-{vmid}-src"
+        run("zfs", "clone", snapshot, clone_name)
+        clone = clone_name  # set only once it exists: a failed clone has nothing to destroy
         # udev makes the /dev/zvol link after zfs clone returns.
         run("udevadm", "settle", timeout=30)
         run("pvesm", "alloc", storage, vmid, name, f"{gib}G")
-        allocated = True
         # -f raw: the tenant writes these bytes; a probed qcow2 header with a
         # backing file would make this root process read host files.
         run("qemu-img", "convert", "-f", "raw", "-O", "raw", "-n", f"/dev/zvol/{clone}",
             run("pvesm", "path", volume).strip(), timeout=7200)
     except BaseException:
         # The half copy holds the tenant's data and belongs to no config, so
-        # nothing else would ever free it. Freed, the copy can start again;
-        # if the free fails, the record stays and delete frees the volume.
-        if allocated:
-            with contextlib.suppress(Exception):
+        # nothing else would ever free it. Ask the storage, not a flag: an
+        # alloc that failed after it made the volume (a timeout) leaves one
+        # too. Freed, the copy can start again; if the check or the free
+        # fails, the record stays and delete frees the volume (#1468).
+        with contextlib.suppress(Exception):
+            if volume in run("pvesm", "list", storage, "--vmid", vmid).split():
                 run("pvesm", "free", volume)
-                write(manifest, json.dumps(before), 0o600)
-        else:
             write(manifest, json.dumps(before), 0o600)
         raise
     finally:
-        # Clone first: a snapshot with a clone cannot be destroyed.
-        if clone:
-            run("zfs", "destroy", clone)
-        if snapshot:
-            run("zfs", "destroy", snapshot)
+        # Each step on its own: a failed clone removal must not keep the
+        # snapshot. What stays is swept at the next reconcile (#1468).
+        for dataset_name in (clone, snapshot):
+            if dataset_name:
+                try:
+                    run("zfs", "destroy", dataset_name)
+                except Exception as e:  # noqa: BLE001  the sweep removes what stays
+                    log_warning(f"branch {vmid}: cannot destroy {dataset_name}: {type(e).__name__}")
     # Attach first: data_copied then means the branch has its data disk.
     run("qm", "set", vmid, "--scsi1", f"{volume},iothread=1,discard=on,ssd=1")
     write(manifest, json.dumps({**saved, "data_copied": True}), 0o600)
     return {"state": "copied", "vmid": vmid, "volume": volume}
+
+
+def sweep_branch_leftovers():
+    """Remove `@carrel-branch-N` snapshots and `carrel-branch-N-src` clones that no copy owns (#1468).
+
+    A node agent killed in the middle of a data copy leaves them on the parent's data disk.
+    A copy holds `vm-N.lock` for its whole run, so a lock that can be taken means none is
+    running. Failures only log: the next reconcile tries again.
+    """
+    definition = storage_definition(storage_id())
+    if definition["type"] != "zfspool":
+        return
+    pool = definition["pool"]
+    listing = run("zfs", "list", "-H", "-o", "name", "-t", "snapshot,filesystem,volume", "-r", pool)
+    found = []
+    for line in listing.splitlines():
+        match = re.fullmatch(re.escape(pool) + r"/carrel-branch-(\d+)-src|.+@carrel-branch-(\d+)", line.strip())
+        if match:
+            found.append((int(match.group(1) or match.group(2)), line.strip()))
+    # Clones first: a snapshot with a clone cannot be destroyed.
+    found.sort(key=lambda item: "@" in item[1])
+    for vmid, name in found:
+        with (STATE / f"vm-{vmid}.lock").open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            try:
+                run("zfs", "destroy", name)
+                log_warning(f"removed leftover {name} of an interrupted branch copy")
+            except Exception as e:  # noqa: BLE001
+                log_warning(f"cannot remove leftover {name}: {type(e).__name__}")
 
 
 def create(m):
@@ -4243,6 +4277,25 @@ def free_data_copy(vmid):
         run("pvesm", "free", volume)
 
 
+def remove_leftovers(vmid):
+    """Remove what a deleted machine leaves on the node, each step on its own (#1468).
+
+    The manifest goes last and only when the data copy is freed: it is how a retry finds the
+    volume. The first failure is raised after every other step ran.
+    """
+    error = None
+    try:
+        free_data_copy(vmid)
+    except Exception as e:  # noqa: BLE001  raised below, after the other steps
+        error = e
+    for name in ("user", "network", "vendor", "meta"):
+        Path(f"/var/lib/vz/snippets/carrel-{vmid}-{name}.json").unlink(missing_ok=True)
+    Path(f"/etc/pve/firewall/{vmid}.fw").unlink(missing_ok=True)
+    if error:
+        raise error
+    (STATE / f"create-{vmid}.json").unlink(missing_ok=True)
+
+
 def action(req):
     if req["action"] != "delete":
         return action_locked(req)
@@ -4262,6 +4315,15 @@ def action_locked(req):
         # Absent here is not absent: a move may have left it on another node.
         if any(PVE_NODES.glob(f"*/*/{machine(m)}.conf")):
             raise ValueError("machine is on another node")
+        # A delete that stopped after `qm destroy` leaves the copy and the files;
+        # this retry frees them, but only for this request's own manifest (#1468).
+        leftover_manifest = STATE / f"create-{machine(m)}.json"
+        try:
+            leftover = json.loads(leftover_manifest.read_text())
+        except (OSError, ValueError):
+            leftover = None
+        if isinstance(leftover, dict) and leftover.get("marker") == provision_marker(m):
+            remove_leftovers(m["vmid"])
         return {"state": "absent"}
     cfg = owned(m, allow_provisioning=req["action"] == "delete")
     cmd = "qm" if m["kind"] == "vm" else "pct"
@@ -4277,13 +4339,7 @@ def action_locked(req):
         if "running" in run(cmd, "status", vmid):
             run(cmd, "stop", vmid)
         run(cmd, "destroy", vmid, "--purge", "1")
-        free_data_copy(vmid)
-        Path(f"/etc/pve/firewall/{vmid}.fw").unlink(missing_ok=True)
-        Path(f"/var/lib/vz/snippets/carrel-{vmid}-user.json").unlink(missing_ok=True)
-        Path(f"/var/lib/vz/snippets/carrel-{vmid}-network.json").unlink(missing_ok=True)
-        Path(f"/var/lib/vz/snippets/carrel-{vmid}-vendor.json").unlink(missing_ok=True)
-        Path(f"/var/lib/vz/snippets/carrel-{vmid}-meta.json").unlink(missing_ok=True)
-        (STATE / f"create-{vmid}.json").unlink(missing_ok=True)
+        remove_leftovers(vmid)
     elif op == "rename":
         # The VM's name, or the CT's hostname, follows the record. Ownership
         # rests on the tags, not the name.
@@ -4453,6 +4509,10 @@ def main():
                 print(journal.read_text())
                 return
         if op == "reconcile":
+            try:
+                sweep_branch_leftovers()
+            except Exception as e:  # noqa: BLE001  housekeeping must not fail a reconcile
+                log_warning(f"branch leftover sweep failed: {type(e).__name__}")
             revision = req.get("revision")
             if revision is not None and not re.fullmatch(r"[a-f0-9]{64}", str(revision)):
                 raise ValueError("invalid revision")
