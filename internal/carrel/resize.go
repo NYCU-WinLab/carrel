@@ -1,9 +1,17 @@
 package carrel
 
-func resizeCompletion(m, before, requested D) D {
+func resizeCompletion(m, before, requested, nested D) D {
 	r := D{"allocated": requested, "guest_resources": "unverified", "cpu_memory": "unchanged", "guest_filesystem": "unchanged"}
 	if !equal(pick(before, "cpu", "memory_mb"), pick(requested, "cpu", "memory_mb")) {
 		r["cpu_memory"] = "verify_in_guest; a VM shutdown/start may be required"
+	}
+	if len(nested) > 0 {
+		cpuType := "x86-64-v3"
+		if boolean(nested["nested_virt"]) {
+			cpuType = "host"
+		}
+		r["cpu_type"] = cpuType
+		r["cpu_type_effective"] = "at the next VM start; a running VM needs a shutdown and start, a reboot inside the guest is not enough"
 	}
 	if num(requested["disk_gb"]) > num(before["disk_gb"]) {
 		r["guest_filesystem"] = "unverified"

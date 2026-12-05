@@ -584,7 +584,7 @@
     },
     {
       "name": "machine_resize",
-      "description": "Change only the requested CPU, memory_mb or disk_gb on the named machine. Performs quota/capacity checks and waits up to 55 seconds. CPU/RAM reductions require a stopped guest; do not shut down running work without authorization. Disk shrinking is unsupported. Returns the resulting allocation; configured CPU/RAM may require a restart to become effective in the guest. Confirms allocated resources, not guest filesystem growth. Follow machine.resize owner actions over SSH; do not reboot without authorization.",
+      "description": "Change only the requested CPU, memory_mb, disk_gb or nested_virt on the named machine; nested_virt switches an existing VM's CPU type without recreating it. Performs quota/capacity checks and waits up to 55 seconds. CPU/RAM reductions require a stopped guest; do not shut down running work without authorization. Disk shrinking is unsupported. Returns the resulting allocation; configured CPU/RAM may require a restart to become effective in the guest. Confirms allocated resources, not guest filesystem growth. Follow machine.resize owner actions over SSH; do not reboot without authorization.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -610,6 +610,10 @@
             "minimum": 10,
             "maximum": 1000,
             "description": "Virtual disk capacity in GiB."
+          },
+          "nested_virt": {
+            "type": "boolean",
+            "description": "VMs only. true sets the CPU type to host for nested virtualization (KVM, Mininet); false returns it to x86-64-v3; either replaces a custom CPU type. Takes effect at the next VM start (a running VM needs a shutdown and start; a reboot inside the guest is not enough). A snapshot or backup restore keeps the CPU type set here."
           },
           "tenant": {
             "type": "string",

@@ -419,7 +419,7 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 	if tool == "machine_metrics" {
 		return D{"metrics": e.Call(D{"op": "metrics", "machine": m})}
 	}
-	var delta, spec D
+	var delta, spec, nested D
 	shrinking := false
 	switch tool {
 	case "machine_delete":
@@ -443,6 +443,14 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 	case "machine_resize":
 		refuseUnnormalizedImport(m)
 		spec = merge(pick(m, "cpu", "memory_mb", "disk_gb"), pick(a, "cpu", "memory_mb", "disk_gb"))
+		// nested_virt switches the CPU type between host and x86-64-v3 on
+		// the existing VM; it takes effect at the next shutdown and start.
+		if v, ok := a["nested_virt"]; ok && boolean(v) != boolean(m["nested_virt"]) {
+			if m["kind"] != "vm" {
+				fail("invalid", "Use a VM for nested virtualization")
+			}
+			nested = D{"nested_virt": boolean(v)}
+		}
 		if num(spec["disk_gb"]) < num(m["disk_gb"]) {
 			fail("invalid", "Virtual disks cannot shrink")
 		}
@@ -464,7 +472,7 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 				break
 			}
 		}
-		request = merge(request, spec, D{"action": "resize"})
+		request = merge(request, spec, nested, D{"action": "resize"})
 	}
 	reconcileFailed := false
 	if !dry {
@@ -524,8 +532,8 @@ func (e *Execution) MachineAction(tool string, a, t D) D {
 			}
 		case "machine_resize":
 			previous := obj(m["resize_from"])
-			m["resize"] = resizeCompletion(m, previous, spec)
-			m = merge(m, spec)
+			m["resize"] = resizeCompletion(m, previous, spec, nested)
+			m = merge(m, spec, nested)
 			delete(m, "resize_from")
 			e.Put("machines", m["vmid"], n, m)
 		}

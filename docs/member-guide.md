@@ -91,6 +91,7 @@ inspect only the relevant tool definitions instead of dumping every description 
 | Restart | `machine_power(machine="sandbox", action="reboot")` |
 | Pause / continue a VM | `machine_power(machine="sandbox", action="pause" / "resume")` |
 | Change RAM | `machine_resize(machine="sandbox", memory_mb=4096)` |
+| Turn on nested virtualization (KVM, Mininet) | `machine_resize(machine="sandbox", nested_virt=true)`, then shut the VM down and start it |
 | A PostgreSQL database | `machine_create` with `database: {name}`; the connection string is in `~/database.env` on the machine, read over SSH |
 | A copy of a database to try things on | `machine_create` with `database: {branch_of: "<machine>"}`; a new machine with the parent's data as of now and its own password in `~/database.env` |
 | Save / restore disk contents | `snapshot_create` / `snapshot_rollback` with the machine and snapshot name |

@@ -228,7 +228,7 @@ a token exchange, which extends it to 90 days, so unused registrations cannot fi
 | Catalog | `catalog_get` | platform images with version, end of support date and default flag, the size presets `tiny`, `small`, `medium`, `large`, and the installed environments |
 | Machines | `machine_create` | `kind`, `name`, `image` (platform, `tenant:image:<name>`) or `iso`, `size` or `cpu` + `memory_mb` + `disk_gb`, `networks[]`, `ssh_keys[]`, `packages[]`, `runcmd[]`, `nested_virt`, `swap_mb`, `firmware`, `tpm`, `tags[]` |
 | | `machine_get`, `machine_list` | state, primary address, SSH line, image support status |
-| | `machine_resize` | CPU/RAM may shrink while stopped; disk only grows |
+| | `machine_resize` | CPU/RAM may shrink while stopped; disk only grows; `nested_virt` switches a VM's CPU type, effective at the next shutdown and start |
 | | `machine_power` | `start \| stop \| shutdown \| reboot` |
 | | `machine_rebuild` | new `image`; keeps address, ports and domains |
 | | `machine_delete` | `confirm: <name>`; if the post-delete reconcile fails the result still reports `deleted` and adds `warnings: [{code: "reconcile_failed", message}]`, absent otherwise |
@@ -1060,7 +1060,7 @@ within 90 days of it.
 | Debian 13 minimal, 1 vCPU / 1024 MiB RAM / 10 GiB disk (`tiny`); 1024 MiB swap unless `swap_mb` says otherwise (`0` for Kubernetes nodes), `vm.swappiness=10` | Small service default with explicit growth |
 | `fstrim.timer` on, disks `discard=on`, `ssd=1`, `iothread=1`, `virtio-scsi-single` | Space freed in the guest returns to the pool |
 | Unattended security upgrades, timezone Asia/Taipei | Tenants forget |
-| CPU type `x86-64-v3` (AVX2, FMA; every node is an E5-2630 v4); `host` only with `nested_virt` | Machines can migrate between nodes |
+| CPU type `x86-64-v3` (AVX2, FMA; every node is an E5-2630 v4); `host` only with `nested_virt`, at creation or later through `machine_resize` | Machines can migrate between nodes |
 | Balloon device on, with free page reporting; no target below the assigned memory | Memory the guest frees returns to the node, and the node learns what the guest needs (section 5.2); KSM stays off (`ksmtuned` is disabled in the node setup) |
 | Serial console on | Needed for `machine_console_log` |
 
