@@ -1607,13 +1607,16 @@ refuses any answer that is not a forward to a tenant machine (port 22 only for `
 login; a connection that is already open stays.
 
 Nothing is pushed to the jump host (#1395, #1396). It keeps no keys file and no certificate map, and
-the control plane has no SSH path into CT 102. The helper keeps the last good answer for each key
+the control plane no longer logs in to CT 102. The helper keeps the last good answer for each key
 for 30 minutes. A member who logged in shortly before a control plane outage keeps access for that
 long; a key with no kept answer is refused until the control plane is back.
 
-The deploy asks before it changes anything. `install-control.py` runs the new helper in CT 102 as
-`nobody` with `--check` while the old release still serves, and stops with nothing changed when the
-control plane does not answer. To ask by hand, in CT 102:
+The deploy asks before it stops the control plane. `install-control.py` runs the new helper in CT 102
+as `nobody` with `--check` while the old release still serves. When the control plane does not answer,
+or CT 102 cannot run a command, the deploy stops there and the old release keeps serving. Once the new
+release serves, the deploy asks again and prints a warning when there is no answer. That is the first
+check on a first install, on a restore, and for a jump host this deploy configured. To ask by hand, in
+CT 102:
 
 ```sh
 runuser -u nobody -- python3 /usr/local/lib/carrel/jump-access.py --check; echo $?
@@ -1647,13 +1650,19 @@ overrides it for both users, so a line left in a keys file admits nobody.
 
 Going back to a release that pushed:
 
-- `install-control.py --rollback` runs the older release's `configure-nodes.py`. It installs
+- `install-control.py rollback` runs the older release's `configure-nodes.py`. It installs
   `jump-sync.py` and `jump-cert.py` in CT 102 again, from the copies the node keeps in
   `/usr/local/lib/carrel` (a deploy never removes them), and the older control plane pushes at its start.
 - After a failed deploy, the installer restores the older binary alone. That control plane logs
   `jump_sync_failed` and answers `jump: unavailable`, because CT 102 no longer takes its push. Logins keep
   working through the login-time check. Deploy again, or run the older stage's `configure-nodes.py`
   (`/var/lib/carrel/go-upgrade-<stamp>/configure-nodes.py`) and restart carrel.
+- `bootstrap-platform.py` of this release writes `carrel-jump.conf` without the
+  `AuthorizedKeysFile ... /etc/carrel-jump/%u` line. Where it has run, an older release's pushed keys
+  file is not read after going back, and logins use the login-time check alone. Run the older release's
+  `bootstrap-platform.py` to get the line back.
+- `deploy-go.py --release` from a newer checkout still stages `jump-sync.py` and `jump-cert.py` when the
+  release archive has them, so 0.38.0 and older install as before.
 
 ## Telemetry
 

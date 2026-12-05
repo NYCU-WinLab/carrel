@@ -582,21 +582,40 @@ def check_config(stage):
                          + (((checked.stderr or "") + (checked.stdout or "")).strip()[-600:] or f"exit {checked.returncode}"))
 
 
+def jump_host():
+    """True when the site file names a jump host."""
+    try:
+        return bool(json.loads(SITE.read_text()).get("ssh_jump"))
+    except (OSError, ValueError):
+        return False  # configure-nodes.py reads the same file and says what is wrong with it
+
+
+def ask_jump(stage):
+    """Run the staged helper's --check in CT 102 as nobody, the user sshd runs it as."""
+    run("pct", "push", "102", stage / "jump-access.py", JUMP_CHECK, "--perms", "755")
+    try:
+        return subprocess.run(["pct", "exec", "102", "--", "runuser", "-u", "nobody", "--", "python3",
+                               JUMP_CHECK, "--check"], capture_output=True, text=True, check=False)
+    finally:
+        subprocess.run(["pct", "exec", "102", "--", "rm", "-f", JUMP_CHECK], check=False)
+
+
+def why(done):
+    return (done.stderr or "").strip()[-300:] or f"exit {done.returncode}"
+
+
 def check_jump(stage):
     """Have the jump host ask the running control plane, as its sshd does at each login (#1369).
 
     The jump host keeps no pushed keys or certificate map (#1396): if CT 102 cannot reach
     /internal/jump-access, every login through it is refused, and nothing shows that until a
-    member tries. So the deploy asks first, before carrel stops, and a failure changes nothing.
+    member tries. So the deploy asks first, before carrel stops.
 
     Skipped where there is nothing to ask or nothing to lose: a site without a jump host, a
-    restore, a stopped or absent carrel, and a jump host no deploy has configured yet.
+    restore, a stopped or absent carrel, and a jump host no deploy has configured yet. Those
+    are asked once the new release serves (warn_jump).
     """
-    try:
-        jump = bool(json.loads(SITE.read_text()).get("ssh_jump"))
-    except (OSError, ValueError):
-        jump = False  # configure-nodes.py reads the same file and says what is wrong with it
-    if not jump:
+    if not jump_host():
         return
 
     def ok(*args):
@@ -604,23 +623,45 @@ def check_jump(stage):
 
     if ok(CT, "--", "test", "-e", str(RESTORING)) or not ok(CT, "--", "systemctl", "is-active", "--quiet", "carrel"):
         return
-    if not ok("102", "--", "sh", "-c",
-              "test -e /etc/carrel-jump/access-token || test -e /usr/local/lib/carrel/jump-sync.py"):
+    kept = "The control plane was not stopped and the running release keeps serving."
+    known = ("if test -e /etc/carrel-jump/access-token || test -e /usr/local/lib/carrel/jump-sync.py; "
+             "then echo configured; else echo new; fi")
+    probe = subprocess.run(["pct", "exec", "102", "--", "sh", "-c", known], capture_output=True, text=True, check=False)
+    state = (probe.stdout or "").strip()
+    if probe.returncode or state not in ("configured", "new"):
+        # A jump host that cannot run a command is not one "no deploy has configured yet".
+        raise SystemExit(f"Cannot run a command in the jump host (CT 102): {why(probe)}. This release keeps no "
+                         "pushed keys on the jump host, so the deploy must see it ask the control plane first. "
+                         f"{kept} Start CT 102 (pct start 102), then deploy again.")
+    if state == "new":
         return
-    run("pct", "push", "102", stage / "jump-access.py", JUMP_CHECK, "--perms", "755")
-    try:
-        checked = subprocess.run(["pct", "exec", "102", "--", "runuser", "-u", "nobody", "--", "python3",
-                                  JUMP_CHECK, "--check"], capture_output=True, text=True, check=False)
-    finally:
-        subprocess.run(["pct", "exec", "102", "--", "rm", "-f", JUMP_CHECK], check=False)
+    checked = ask_jump(stage)
     if checked.returncode:
         raise SystemExit("The jump host (CT 102) got no answer from the control plane's /internal/jump-access ("
-                         + ((checked.stderr or "").strip()[-300:] or f"exit {checked.returncode}") + "). This release "
-                         "keeps no pushed keys on the jump host, so every login through it would be refused. Nothing "
-                         "was changed and the running release keeps serving. Check that the running release is "
+                         f"{why(checked)}). This release keeps no pushed keys on the jump host, so every login "
+                         f"through it would be refused. {kept} Check that the running release is "
                          "0.35.0 or newer, that bootstrap-platform.py --firewall has run (CT 102 must reach "
                          "10.200.0.3:8080), and that /etc/carrel-jump/access-url and access-token exist in CT 102; "
                          "then deploy again.")
+
+
+def warn_jump(stage):
+    """Ask again once the new release serves, and only say what it found.
+
+    This is the first check for a first install, a restore and a jump host this deploy configured.
+    The release is already serving, so a failure here is a warning: putting the older release back
+    would not bring the logins back either.
+    """
+    if not jump_host():
+        return
+    try:
+        problem = why(checked) if (checked := ask_jump(stage)).returncode else ""
+    except (subprocess.CalledProcessError, OSError) as error:
+        problem = f"the check did not run: {type(error).__name__}"
+    if problem:
+        print(f"WARNING: the jump host (CT 102) gets no answer from the control plane ({problem}). Every login "
+              "through the jump host is refused until it does. See 'SSH jump host' in docs/operator-handbook.md.",
+              file=sys.stderr)
 
 
 def install(stage, version):
@@ -704,6 +745,7 @@ def install(stage, version):
     finally:
         # Absent only when a first install failed before its units existed.
         subprocess.run(["pct", "exec", CT, "--", "systemctl", "enable", "--now", "carrel-backup.timer"], check=False)
+    warn_jump(stage)
     # The node's agent starts or stops only now, against a healthy control
     # plane: a failed upgrade above never touched it.
     agents(stage)

@@ -142,6 +142,27 @@ def test_a_release_deploy_installs_the_checked_archive(tmp_path, monkeypatch):
     assert all("carrel-v0.11.0-linux-amd64" in p for p in copied[1:-1])
 
 
+RETIRED_HELPERS = {"jump-sync.py", "jump-cert.py"}
+
+
+def test_an_older_release_still_gets_the_jump_push_helpers_its_installer_installs(tmp_path, monkeypatch):
+    # #1396: this checkout ships no jump-sync.py or jump-cert.py, but the installer of 0.38.0 and
+    # older installs both, so a deploy of such a release from here must stage them.
+    name = "carrel-v0.11.0-linux-amd64"
+    extra = {f"{name}/scripts/{helper}": b"old helper" for helper in RETIRED_HELPERS}
+    calls = deploy_release(tmp_path, monkeypatch, extra=extra)
+    copied = next(c for c in calls if c[0] == "scp")
+    assert RETIRED_HELPERS <= {Path(p).name for p in copied[1:-1]}
+    hashes = json.loads((tmp_path / name / "dist/hashes.json").read_text())
+    assert RETIRED_HELPERS <= set(hashes)
+
+
+def test_a_release_without_the_jump_push_helpers_stages_none(tmp_path, monkeypatch):
+    calls = deploy_release(tmp_path, monkeypatch)
+    copied = next(c for c in calls if c[0] == "scp")
+    assert not RETIRED_HELPERS & {Path(p).name for p in copied[1:-1]}
+
+
 def test_a_release_archive_that_does_not_match_its_checksum_is_refused(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="SHA256SUMS"):
         deploy_release(tmp_path, monkeypatch, sums="0" * 64)
@@ -165,6 +186,7 @@ class Node:
     restoring = False
     config_refused = False
     carrel_stopped = False
+    jump_reachable = True
     jump_configured = True
     jump_answers = True
 
@@ -203,10 +225,13 @@ class Node:
         failed = failed or (args[-1] == "/var/lib/carrel/restore-in-progress" and not self.restoring)
         failed = failed or (args[-1] == "-check-config" and self.config_refused)
         failed = failed or (args[-3:] == ["is-active", "--quiet", "carrel"] and self.carrel_stopped)
-        failed = failed or (args[:2] == ["pct", "exec"] and args[-2] == "-c" and not self.jump_configured)
+        probe = list(args[:3]) == ["pct", "exec", "102"] and args[-2] == "-c"
+        failed = failed or (probe and not self.jump_reachable)
         failed = failed or (args[-1] == "--check" and not self.jump_answers)
         stdout = (
-            self.agent_stdout
+            ("configured\n" if self.jump_configured else "new\n")
+            if probe
+            else self.agent_stdout
             if "--agent-service" in args
             else self.journal
             if args[0] == "journalctl"
@@ -216,6 +241,7 @@ class Node:
         stderr = (
             "no usable answer from http://10.200.0.3:8080" if failed and args[-1] == "--check" else stderr
         )
+        stderr = "CT 102 not running" if failed and probe else stderr
         return SimpleNamespace(returncode=1 if failed else 0, stdout=stdout, stderr=stderr)
 
     def run(self, *args, **kwargs):
@@ -408,9 +434,9 @@ def test_the_installer_leaves_the_jump_host_and_an_older_releases_jump_scripts_a
             module.host(staged(tmp_path), "1.0.0")
     else:
         module.host(staged(tmp_path), "1.0.0")
-    # In CT 102 it only asks (check_jump) and removes the copy it asked with.
-    changes = [c for c in node.calls if c[:3] == ("pct", "exec", "102") and c[4] not in ("sh", "runuser")]
-    assert changes == [("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK)]
+    # In CT 102 it only asks (check_jump, warn_jump) and removes the copy it asked with.
+    changes = {c for c in node.calls if c[:3] == ("pct", "exec", "102") and c[4] not in ("sh", "runuser")}
+    assert changes == {("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK)}
     for name in ("jump-sync.py", "jump-cert.py"):
         assert (node.lib / name).read_text() == "old " + name
     assert not hasattr(module, "JUMP_GENS")
@@ -1159,7 +1185,7 @@ def test_a_jump_host_that_cannot_ask_the_control_plane_stops_the_deploy_before_c
     node = Node(module, monkeypatch, tmp_path, jump=True)
     node.jump_answers = False
     (node.lib / "release.json").write_text('{"version": "0.9.0"}')
-    with pytest.raises(SystemExit, match="no usable answer from http://10.200.0.3:8080.*Nothing was changed"):
+    with pytest.raises(SystemExit, match="no usable answer from http://10.200.0.3:8080.*was not stopped"):
         module.host(staged(tmp_path), "1.0.0")
     assert [c for c in node.calls if c[:5] == ("pct", "exec", "100", "--", "systemctl")] == [
         ("pct", "exec", "100", "--", "systemctl", "is-active", "--quiet", "carrel")
@@ -1182,28 +1208,75 @@ def test_a_jump_host_that_cannot_ask_the_control_plane_stops_the_deploy_before_c
     assert (node.lib / "node-agent.py").read_text() == "old node-agent.py"
 
 
-def test_the_jump_host_asks_before_carrel_stops(tmp_path, monkeypatch):
+def started(node):
+    return next(i for i, c in enumerate(node.calls) if c[-3:] == ("enable", "--now", "carrel"))
+
+
+def test_the_jump_host_asks_before_carrel_stops_and_again_once_it_serves(tmp_path, monkeypatch, capsys):
     module = load("install-control.py")
     node = Node(module, monkeypatch, tmp_path, jump=True)
     module.host(staged(tmp_path), "1.0.0")
-    ask = node.calls.index((*JUMP_ASK, module.JUMP_CHECK, "--check"))
+    asks = [i for i, c in enumerate(node.calls) if c == (*JUMP_ASK, module.JUMP_CHECK, "--check")]
     stop = next(
         i for i, c in enumerate(node.calls) if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")
     )
-    assert ask < stop
+    assert len(asks) == 2 and asks[0] < stop and asks[1] > started(node)
+    assert "WARNING" not in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("why", ["no jump host", "restore", "carrel stopped", "jump host not configured yet"])
-def test_the_jump_check_is_skipped_where_there_is_nothing_to_ask(tmp_path, monkeypatch, why):
+def test_a_jump_host_that_cannot_run_a_command_stops_the_deploy_before_carrel_stops(tmp_path, monkeypatch):
+    # A stopped CT 102 is not a jump host "no deploy has configured yet": the check is not skipped.
     module = load("install-control.py")
-    node = Node(module, monkeypatch, tmp_path, jump=why != "no jump host")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
+    node.jump_reachable = False
+    with pytest.raises(
+        SystemExit, match="Cannot run a command in the jump host.*CT 102 not running.*was not stopped"
+    ):
+        module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[:6] == ("pct", "exec", "100", "--", "systemctl", "stop")]
+    assert not [c for c in node.calls if c[-1] == "--check"]
+    assert not any("configure-nodes.py" in " ".join(c) for c in node.calls)
+
+
+@pytest.mark.parametrize("why", ["restore", "carrel stopped", "jump host not configured yet"])
+def test_a_jump_host_the_preflight_cannot_ask_is_asked_once_the_release_serves(
+    tmp_path, monkeypatch, capsys, why
+):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=True)
     node.restoring = why == "restore"
     node.carrel_stopped = why == "carrel stopped"
     node.jump_configured = why != "jump host not configured yet"
     node.jump_answers = False
+    # No answer after the start is a warning: the release already serves.
     module.host(staged(tmp_path), "1.0.0")
-    assert not [c for c in node.calls if c[-1] == "--check"]
-    assert not [c for c in node.calls if module.JUMP_CHECK in c]
+    asks = [i for i, c in enumerate(node.calls) if c[-1] == "--check"]
+    assert len(asks) == 1 and asks[0] > started(node)
+    assert ("pct", "exec", "102", "--", "rm", "-f", module.JUMP_CHECK) in node.calls
+    err = capsys.readouterr().err
+    assert "WARNING: the jump host (CT 102) gets no answer" in err
+    assert "no usable answer from http://10.200.0.3:8080" in err
+
+
+def test_a_site_without_a_jump_host_is_never_asked(tmp_path, monkeypatch, capsys):
+    module = load("install-control.py")
+    node = Node(module, monkeypatch, tmp_path, jump=False)
+    node.jump_answers = False
+    module.host(staged(tmp_path), "1.0.0")
+    assert not [c for c in node.calls if c[-1] == "--check" or module.JUMP_CHECK in c]
+    assert "WARNING" not in capsys.readouterr().err
+
+
+def test_a_check_that_cannot_run_after_the_start_only_warns(tmp_path, monkeypatch, capsys):
+    module = load("install-control.py")
+    Node(module, monkeypatch, tmp_path, jump=True)
+
+    def refuse(*args, **kwargs):
+        raise module.subprocess.CalledProcessError(1, "pct")
+
+    monkeypatch.setattr(module, "run", refuse)
+    module.warn_jump(tmp_path)
+    assert "the check did not run: CalledProcessError" in capsys.readouterr().err
 
 
 def test_a_restore_skips_the_config_check(tmp_path, monkeypatch):
