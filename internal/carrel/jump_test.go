@@ -131,3 +131,45 @@ func TestJumpCertificatesMapEachPrincipalToTheMachinesThatLetItIn(t *testing.T) 
 		t.Fatal("suspended tenant still reachable")
 	}
 }
+
+func TestAKeyCopiedIntoAMachineRecordOpensOnlyThatMachine(t *testing.T) {
+	p, _ := fixture(t)
+	k := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICopyCopyCopyCopyCopyCopyCopyCopyCopy"
+	a := seedMachine(p, "a", 10100)
+	a["ssh_keys"] = []any{k}
+	p.Store.Put("machines", 10100, 1, a)
+	b := seedMachine(p, "b", 10101)
+	b["ip"] = "10.200.1.11"
+	p.Store.Put("machines", 10101, 1, b)
+	text := jumpAuthorizedKeys(p.Store)
+	if !strings.Contains(text, `permitopen="10.200.1.10:22" `+k) || strings.Contains(text, "10.200.1.11") {
+		t.Fatalf("%q", text)
+	}
+	// The same key saved on the tenant opens the whole tenant.
+	p.Store.Put("keys", "1-k", 1, D{"id": "k", "key": k})
+	text = jumpAuthorizedKeys(p.Store)
+	if !strings.Contains(text, `permitopen="10.200.1.10:22",permitopen="10.200.1.11:22" `+k) {
+		t.Fatalf("%q", text)
+	}
+}
+
+// A key copied into two machine records opens both, and not a third machine
+// of the tenant whose record does not hold it.
+func TestAKeyCopiedIntoTwoMachineRecordsOpensBoth(t *testing.T) {
+	p, _ := fixture(t)
+	k := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITwoTwoTwoTwoTwoTwoTwoTwoTwoTwoTwoTwo"
+	a := seedMachine(p, "a", 10100)
+	a["ssh_keys"] = []any{k}
+	p.Store.Put("machines", 10100, 1, a)
+	b := seedMachine(p, "b", 10101)
+	b["ip"] = "10.200.1.11"
+	b["ssh_keys"] = []any{k}
+	p.Store.Put("machines", 10101, 1, b)
+	c := seedMachine(p, "c", 10102)
+	c["ip"] = "10.200.1.12"
+	p.Store.Put("machines", 10102, 1, c)
+	text := jumpAuthorizedKeys(p.Store)
+	if !strings.Contains(text, `permitopen="10.200.1.10:22",permitopen="10.200.1.11:22" `+k) || strings.Contains(text, "10.200.1.12") {
+		t.Fatalf("%q", text)
+	}
+}

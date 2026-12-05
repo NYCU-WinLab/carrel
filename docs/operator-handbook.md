@@ -1476,7 +1476,9 @@ changes.
 
 The portal key goes into the machine once, at creation. A retried creation (`operation_retry`,
 by anyone) uses the key the first attempt read. A key removed from the portal later stays on the
-machines made with it, and carrel-keys and the jump host follow the tenant's saved keys only.
+machines made with it. carrel-keys follows the tenant's saved keys only. On the jump host a saved
+key opens every machine of the tenant, and a key copied into a machine record opens only that
+machine.
 
 ## How fast access ends
 

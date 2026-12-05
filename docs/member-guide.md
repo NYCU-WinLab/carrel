@@ -141,8 +141,10 @@ passing or saving one. The portal picks which of the member's keys it serves; a 
 be reached reads as no key, and the creation asks for one.
 
 The key is copied at creation. Removing it on the portal later does not remove it from machines
-that already exist, and in a group tenant it reaches the tenant's machines through the jump host,
-as an inline key does.
+that already exist. Through the jump host, an inline or portal key reaches only the machines whose
+record holds it, the ones created with it. A key you add by hand to another machine's
+`authorized_keys`, or to a machine created with no key, gets no jump host forward to it. To reach
+every machine of the tenant through the jump host, save the key with `ssh_key_add`.
 
 With the lab SSH CA set (`ssh_user_ca`, below), every new VM and CT also trusts a lab certificate
 that names its creator: run `step ssh login --provisioner winlab` once a day (the `lab-ssh` skill in

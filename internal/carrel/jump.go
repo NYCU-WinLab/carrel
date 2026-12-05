@@ -25,25 +25,29 @@ func jumpAuthorizedKeys(s *Store) string {
 		}
 		n := integer(t["n"])
 		machines := filter(s.Objects("machines", n), func(m D) bool { return m["state"] != "deleting" })
-		keys := map[string]bool{}
+		// A saved key opens every machine of the tenant. A key copied into a
+		// machine record opens only the machines whose record holds it, so
+		// removing the saved copy does not leave a tenant wide forward.
+		// Type and key only: a comment never reaches the options line.
+		keys := map[string][]D{}
+		saved := map[string]bool{}
 		for _, k := range rowsOf[sshKey](s, "keys", n) {
-			keys[k.Key] = true
+			if key := jumpKey.FindString(strings.TrimSpace(k.Key)); key != "" {
+				keys[key], saved[key] = machines, true
+			}
 		}
 		for _, m := range machines {
 			for _, k := range arr(m["ssh_keys"]) {
-				keys[str(k)] = true
+				if key := jumpKey.FindString(strings.TrimSpace(str(k))); key != "" && !saved[key] {
+					keys[key] = append(keys[key], m)
+				}
 			}
 		}
-		for k := range keys {
-			// Type and key only: a comment never reaches the options line.
-			key := jumpKey.FindString(strings.TrimSpace(k))
-			if key == "" {
-				continue
-			}
+		for key, opens := range keys {
 			if reach[key] == nil {
 				reach[key] = map[string]bool{}
 			}
-			for _, m := range machines {
+			for _, m := range opens {
 				// A machine without SSH forwards its declared ports (#94).
 				ports := servicePortsOf(m)
 				if len(ports) == 0 {
