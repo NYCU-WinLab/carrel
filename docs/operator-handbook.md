@@ -158,7 +158,7 @@ What to run is one of 2 things:
 | Freeze | The release's `freeze.tar.gz` under `plugins` in the site file, and `/etc/carrel/plugins/freeze.env` on each node | `scripts/configure-freeze-plugin.py` on each node, then `deploy-go.py --host` (see [The freeze plugin](#the-freeze-plugin)) | A PVE storage for backups, shared on a cluster; a Proxmox Backup Server also verifies them | `sites[].features.machine_freeze` is available |
 | NetBox | `netbox` in `config.json`, with `"enabled": true` | Restart carrel | NetBox 4.5 or later with the cluster, the owner and the `vmid` custom field (see [NetBox sync](#netbox-sync)) | `control_plane.netbox` is available, and `machine_get` shows `netbox.last_synced` |
 | Telemetry | `telemetry_url`, and `telemetry_token_file` for a collector that needs a token, in `config.json` | Restart carrel | An OTLP/HTTP collector (see [Telemetry](#telemetry)) | `control_plane.telemetry` is available, and the collector receives `service.name=carrel` |
-| Lab SSH user CA | `ssh_user_ca` in `config.json` | Restart carrel; a machine made before the CA is recreated | A user CA that signs your members' keys (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.ssh_user_ca` is available, and a new machine's `machine_get` shows `ssh_user_ca` |
+| Lab SSH user CA | `ssh_user_ca` in `config.json` | Restart carrel; a VM made before the CA takes it from `machine_reset_access` | A user CA that signs your members' keys (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.ssh_user_ca` is available, and a new machine's `machine_get` shows `ssh_user_ca` |
 | Portal keys | `portal_keys_url` and `portal_keys_token_file` in `config.json` | Restart carrel | A portal that serves members' SSH keys (see [Keys from the portal](#keys-from-the-portal)) | `control_plane.portal_keys` is available, and a machine made with no key trusts the member's portal key |
 | Alumni schedule | `keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` in `config.json` | Restart carrel | A confidential Keycloak client with the `view-users` role (see [Lab SSH CA](#lab-ssh-ca)) | `control_plane.alumni_schedule` is available, and the log has no `alumni_check_unknown` |
 | IPv6 | `ipv6` in the site file and `ipv6_prefix` in `config.json`, the same prefix | `deploy-go.py --host`, then restart carrel | A routed IPv6 prefix (/32 to /52) and a WireGuard peer that routes it | `sites[].features.ipv6` is available, and `machine_create` with `ipv6=true` works |
@@ -1505,12 +1505,33 @@ access until their certificate expires (at most 24 hours). A VM gets `/etc/ssh/s
 for `root` at creation. ISO installs and images that serve their own ports get nothing. Existing
 machines are not changed. Without the setting nothing changes.
 
-A machine made before the lab CA has no CA files: the old admin backfill tool and its node op,
-which mounted a stopped VM's disk with `qemu-nbd` on the node, are gone, so the node kernel no
-longer parses a filesystem the tenant controls. The owner runs `machine_reset_access` on the VM,
-which installs the CA files on the next boot, or recreates the machine. Existing guests keep the
-old principals path until then: the `principals` answer, the carrel-keys puller and the principals
-file push stay while any machine created before the login-time helper exists.
+Carrel also writes the same drop-in as `/etc/ssh/sshd_config.d/40-carrel-guest-access.conf`, to
+replace the one a v0.36.0 template baked in. sshd takes the first value it reads, so on a guest
+made with `ssh_user_ca` Carrel's CA settings (`TrustedUserCAKeys`, `AuthorizedPrincipalsCommand`)
+win over an image drop-in sorted after `40-`, such as `45-tenant-ssh-policy.conf`. An image that
+must keep certificate login off should not be given `ssh_user_ca`. Who may log in is unchanged:
+the principals still come from Carrel at login.
+
+A VM made before the lab CA has no CA files. Its owner runs `machine_reset_access`, or recreates
+the machine. The reset writes the CA key, the 2 sshd drop-ins, `guest-access.py` and
+`/etc/carrel/guest.json` at the next boot, together with the keys. The answer then has
+`ca: installed`, and the machine record gets `ssh_user_ca`, `ca_principals` (the caller's
+principal, by the same rule as a new VM) and `ca_sync: pull`. A reset skips the CA for a VM that
+already has `ssh_user_ca` and for a caller without a portal username. A reset is only for a VM
+that Carrel configures through cloud-init, so a CT made before the CA is recreated.
+
+The old admin backfill tool and its node op, which mounted a stopped VM's disk on the node, are
+gone, so the node kernel no longer parses a filesystem the tenant controls. Existing guests keep
+the old principals path until their owners reset or recreate them: the `principals` answer, the
+carrel-keys puller and the principals file push stay while any machine created before the
+login-time helper exists.
+
+Check a reset on staging before a release that changes it. Reset a VM made without the CA, then:
+
+1. `machine_get` shows `ssh_user_ca`, `ca_principals` and `ca_sync` on the record.
+2. A lab certificate logs in as `user`.
+3. `machine_access` with `grant` lets a second member in, and `revoke` refuses the next login.
+4. The machine has a new `guest_reports` row after the boot.
 
 The alumni schedule and the portal username lookup need a Keycloak client. Prerequisite:
 `keycloak_url`, `keycloak_realm`, `keycloak_client_id` and `keycloak_client_secret_file` must be

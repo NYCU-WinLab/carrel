@@ -484,6 +484,9 @@ key), `machine_reset_access` adds keys again. Pass `ssh_keys`, or leave them out
 keys, and `confirm` with the machine's name. Carrel writes the keys into the VM's cloud-init file and
 shuts down and starts a running VM; a stopped VM takes them at its next start.
 
+A VM made before the lab SSH CA also starts to trust lab certificates after a reset: you log in with
+`step ssh login` and no saved key, as on a new VM.
+
 - Keys already on the machine stay. Remove the ones you no longer trust from `~/.ssh/authorized_keys`.
 - A key already there with `command=` or `from=` is rewritten without its options. Re-add them by hand after the reset.
 - A reset reruns the per-instance modules `lock_passwd`, `timezone` and `ssh_pwauth` with their creation values. If you changed them in the guest, you see the old values again.
