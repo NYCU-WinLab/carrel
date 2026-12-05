@@ -3592,7 +3592,7 @@ def create_from_iso(m, exists, manifest, saved, marker):
     storage = storage_id()
     if not exists:
         args = ["qm", "create", vmid, "--name", m["name"], "--description", marker, "--tags", f"carrel;tenant-{n}",
-                "--pool", TENANT_POOL, "--cores", m["cpu"], "--memory", m["memory_mb"], "--cpu", "x86-64-v3",
+                "--pool", TENANT_POOL, "--cores", m["cpu"], "--memory", m["memory_mb"], "--cpu", "host" if m.get("nested_virt") else "x86-64-v3",
                 "--net0", f"virtio={m['mac']},bridge=t{n:03d},firewall=1,mtu=1",
                 "--scsihw", "virtio-scsi-single", "--scsi0", f"{storage}:{m['disk_gb']},iothread=1,discard=on,ssd=1",
                 "--ide2", f"{iso},media=cdrom", "--boot", "order=scsi0;ide2", "--ostype", "l26",
@@ -4453,7 +4453,14 @@ def action_locked(req):
         actual = float(size[1]) * 1024 ** {"K": 1, "M": 2, "G": 3, "T": 4}[size[2]]
         if disk * 1024**3 < actual:
             raise ValueError("disk cannot shrink")
-        run(cmd, "set", vmid, "--cores", cpu, "--memory", mem)
+        cpu_type = []
+        if "nested_virt" in req:
+            if cmd != "qm" or not isinstance(req["nested_virt"], bool):
+                raise ValueError("nested_virt is a boolean for a VM")
+            # Like creation: host for nested virtualization, x86-64-v3 otherwise.
+            # A running VM picks the new type up at its next shutdown and start.
+            cpu_type = ["--cpu", "host" if req["nested_virt"] else "x86-64-v3"]
+        run(cmd, "set", vmid, "--cores", cpu, "--memory", mem, *cpu_type)
         if disk * 1024**3 > actual:
             run(cmd, "resize", vmid, volume, f"{disk}G")
     elif op in ["snapshot", "delsnapshot", "rollback"]:
