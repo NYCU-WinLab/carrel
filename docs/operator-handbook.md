@@ -1650,9 +1650,11 @@ overrides it for both users, so a line left in a keys file admits nobody.
 
 Going back to a release that pushed:
 
-- `install-control.py rollback` runs the older release's `configure-nodes.py`. It installs
-  `jump-sync.py` and `jump-cert.py` in CT 102 again, from the copies the node keeps in
-  `/usr/local/lib/carrel` (a deploy never removes them), and the older control plane pushes at its start.
+- `install-control.py rollback` puts the older binary back and runs the older release's
+  `configure-nodes.py`. That installs `jump-sync.py` and `jump-cert.py` in CT 102 again, from the copies
+  the node keeps in `/usr/local/lib/carrel` (a deploy never removes them), and the older control plane
+  pushes once they are there. Until then it logs `jump_sync_failed` (6 lines in the staging run), and
+  logins keep working through the login-time check.
 - After a failed deploy, the installer restores the older binary alone. That control plane logs
   `jump_sync_failed` and answers `jump: unavailable`, because CT 102 no longer takes its push. Logins keep
   working through the login-time check. Deploy again, or run the older stage's `configure-nodes.py`
