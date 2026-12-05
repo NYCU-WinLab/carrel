@@ -13,6 +13,7 @@ checked against its SHA256SUMS; without it the deploy is a development build.
 """
 
 import argparse
+import atexit
 import fcntl
 import hashlib
 import importlib.util
@@ -93,6 +94,8 @@ def fetch_release(tag, local=False):
     if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
         raise SystemExit("A release is a tag such as v0.11.0")
     work = Path(tempfile.mkdtemp(prefix="carrel-" + tag + "-"))
+    # About 200 MB a release: leave nothing behind, a small /tmp fills after a few deploys.
+    atexit.register(shutil.rmtree, work, ignore_errors=True)
     name = f"carrel-{tag}-linux-amd64"
     archive = work / (name + ".tar.gz")
     if local:
