@@ -183,7 +183,7 @@ Check: the console shows
 
 ```
 carrel v0.40.0 is installed on this machine, at 192.168.1.20.
-Sign in here as root with the password <6 groups of letters and digits>
+Sign in here as root with the password <4 groups of 6 letters and digits>
 Next: run carrel-setup. It asks for the name and the sign-in of this site.
 ```
 

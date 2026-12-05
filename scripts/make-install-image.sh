@@ -75,11 +75,24 @@ if [[ -z $archive_url ]]; then
 		die "$release has no SHA256SUMS line for $name.tar.gz"
 fi
 [[ $archive_sha256 =~ ^[0-9a-f]{64}$ ]] || die "the archive's SHA-256 must be 64 lowercase hex digits"
-[[ $archive_url =~ ^https?://[A-Za-z0-9._~:/?#@!$\&()*+,\;=%-]+$ ]] || die "--archive-url is not a URL"
+# The URL is written into first-boot.sh between quotes, through sed.
+[[ $archive_url =~ ^https?://[A-Za-z0-9._~:/%+=@-]+$ ]] || die "--archive-url must be a plain http or https URL, with no query"
 
 output=${output:-carrel-$release.iso}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+# The same fetch and check first-boot.sh makes, made here first: an image
+# pinned to an archive that is gone, changed or older than carrel-setup
+# would fail on every machine it installs.
+curl -fsSL -o "$work/$name.tar.gz" "$archive_url" || die "cannot fetch $archive_url"
+echo "$archive_sha256  $work/$name.tar.gz" | sha256sum -c --strict --quiet 2>/dev/null ||
+	die "the archive at $archive_url does not match the SHA-256 $archive_sha256"
+# Listed to a file: grep -q on a pipe would end tar early, which pipefail reports.
+tar -tzf "$work/$name.tar.gz" >"$work/archive.list"
+grep -qxF "$name/scripts/carrel-setup.py" "$work/archive.list" ||
+	die "$release is older than the install image: its archive has no scripts/carrel-setup.py"
+rm -f "$work/$name.tar.gz"
 
 keys=""
 if [[ -n $ssh_key ]]; then

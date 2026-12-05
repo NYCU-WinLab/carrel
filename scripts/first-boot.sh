@@ -28,7 +28,8 @@ echo "== $(date -Is) first-boot.sh $tag"
 # The console is the only screen this host has: say what is going on there.
 say() {
 	install -d -m 755 /etc/issue.d
-	printf '%s\n' "$@" "" >"$issue"
+	# It can hold the root password: the login prompt reads it as root.
+	(umask 077 && printf '%s\n' "$@" "" >"$issue")
 	agetty --reload || true
 }
 failed() {
