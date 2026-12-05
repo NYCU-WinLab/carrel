@@ -3138,9 +3138,10 @@ def test_a_database_create_adds_its_data_disk_once(monkeypatch, tmp_path):
     assert not [c for c in calls if "--scsi1" in c]
 
 
-def test_create_does_not_pin_the_instance_id_yet(monkeypatch, tmp_path):
-    # The pin waits for #1377 and #1379: migrate, thaw and reset_access do not
-    # carry the meta file yet, so a new VM must not get meta= in --cicustom.
+def test_create_pins_the_instance_id_of_a_new_vm_only(monkeypatch, tmp_path):
+    # #1375: the pin is decided with the manifest. A stale meta file from an
+    # earlier VM with this VMID goes; a half-made guest from before the pin
+    # keeps the old id on retry.
     module = load("node-agent.py")
     monkeypatch.setattr(module, "STATE", tmp_path)
     monkeypatch.setattr(module, "SNIPPETS", tmp_path)
@@ -3163,9 +3164,22 @@ def test_create_does_not_pin_the_instance_id_yet(monkeypatch, tmp_path):
         "exists",
         lambda self: False if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
     )
+    (tmp_path / "carrel-10100-meta.json").write_text("instance-id: carrel-old\n")
     assert module.create(dict(MACHINE))["state"] == "running"
-    assert calls and not any(kw.get("pin") for kw in calls)
+    assert calls and calls[-1].get("pin") is True
     assert not (tmp_path / "carrel-10100-meta.json").exists()
+    assert json.loads((tmp_path / "create-10100.json").read_text())["pin"] is True
+    # A manifest written before the pin, retried: no pin.
+    marker = module.provision_marker(MACHINE)
+    (tmp_path / "create-10100.json").write_text(json.dumps({"marker": marker, "complete": False}))
+    monkeypatch.setattr(
+        module.Path,
+        "exists",
+        lambda self: True if str(self) == "/etc/pve/qemu-server/10100.conf" else real_exists(self),
+    )
+    calls.clear()
+    module.create(dict(MACHINE))
+    assert calls and not calls[-1].get("pin")
 
 
 def test_a_container_is_created_inside_the_pool(monkeypatch, tmp_path):
