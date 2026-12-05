@@ -463,3 +463,36 @@ func TestResetAccessSendsNoCAWhenItDoesNotApply(t *testing.T) {
 		})
 	}
 }
+
+// A second reset before the first boot rebuilds the node's file without the
+// first reset's written files, so it must send the CA again (#1453).
+func TestResetAccessTwiceOnAStoppedPreCAVMResendsTheCA(t *testing.T) {
+	p, b := fixture(t)
+	p.Config.SSHUserCA = resetTestCA
+	var actions []D
+	resetNode(b, "stopped", &actions)
+	seedMachine(p, "web", 10100)
+	e := p.execution(context.Background())
+	e.ResetAccess(resetCAArgs(), D{"username": "alice"}, p.Store.TenantN(1))
+	// Another caller, and the CA config gone: the recorded values still go.
+	p.Config.SSHUserCA = ""
+	e.ResetAccess(D{"machine": "web", "confirm": "web", "ssh_keys": []any{"ssh-ed25519 AAAAb"}}, D{"username": "bob"}, p.Store.TenantN(1))
+	a := actions[1]
+	if a["ssh_user_ca"] != resetTestCA || a["readiness_token"] != "test-token" || a["ca_principal"] != "alice" {
+		t.Fatal("the second reset must carry the CA", a)
+	}
+	if m := p.Store.Get("machines", "10100"); !equal(m["ca_principals"], []any{"alice"}) || m["pending_reset_ca"] != true {
+		t.Fatal(m)
+	}
+	// A boot consumes the reset: the next one sends no CA.
+	e.PowerMachine(e.Machine(p.Store.TenantN(1), "web"), D{"action": "start"}, p.Store.TenantN(1))
+	e.PowerMachine(e.Machine(p.Store.TenantN(1), "web"), D{"action": "shutdown"}, p.Store.TenantN(1))
+	if m := p.Store.Get("machines", "10100"); m["pending_reset_ca"] != nil {
+		t.Fatal(m)
+	}
+	actions = nil
+	e.ResetAccess(D{"machine": "web", "confirm": "web", "ssh_keys": []any{"ssh-ed25519 AAAAc"}}, D{"username": "alice"}, p.Store.TenantN(1))
+	if actions[0]["ssh_user_ca"] != nil {
+		t.Fatal(actions[0])
+	}
+}

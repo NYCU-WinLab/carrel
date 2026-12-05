@@ -73,6 +73,14 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 					keys = append(keys, k)
 				}
 			}
+			// The same for the CA an earlier reset installed (#1453): the
+			// node rebuilds the file from the current one without its
+			// written files, so the CA must go again or the boot misses it.
+			if ca == nil && boolean(m["pending_reset_ca"]) && len(arr(m["pending_reset_keys"])) > 0 && str(m["ssh_user_ca"]) != "" {
+				if principals := arr(m["ca_principals"]); len(principals) > 0 {
+					ca = D{"ssh_user_ca": m["ssh_user_ca"], "readiness_token": m["readiness_token"], "ca_principal": principals[0]}
+				}
+			}
 		}
 	}
 	if power != "running" && power != "stopped" {
@@ -129,8 +137,12 @@ func (e *Execution) ResetAccess(a, w, t D) D {
 				}
 				if restart {
 					delete(cur, "pending_reset_keys")
+					delete(cur, "pending_reset_ca")
 				} else {
 					cur["pending_reset_keys"] = keys
+					if ca != nil {
+						cur["pending_reset_ca"] = true
+					}
 				}
 			}
 			tx.S.Put("machines", cur["vmid"], n, cur)
