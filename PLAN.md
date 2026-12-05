@@ -1913,7 +1913,7 @@ another site. The rest of #567 was settled on 2026-11-30:
   no op on a member's nodes. A member that uses the main site's sign-in trusts the main site
   with its accounts; a member with its own identity provider does not.
 
-  The order of work (proposed 2026-12-05):
+  The order of work (decided by Loki 2026-12-05):
   1. An install a person outside computer science can finish: an image that wraps the Proxmox
      installer, asks which disk to erase, sets the address and shows the first admin's
      credential on the console at first boot (#570).
