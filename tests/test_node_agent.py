@@ -2509,6 +2509,45 @@ def test_a_reset_keeps_the_login_and_drops_every_creation_step(monkeypatch):
     assert reset.split("\n")[1] == "# carrel reset op-00000001"
 
 
+EXTRA = [{"path": "/etc/carrel/extra.conf", "content": "a=1\n", "permissions": "0644"}]
+
+
+def reset_config(text):
+    return json.loads(text.split("\n", 1)[1].removeprefix("# carrel reset op-00000001\n"))
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_a_reset_writes_only_the_extra_files_it_is_given(monkeypatch, pinned):
+    root = Path(__file__).parents[1]
+    module = load("node-agent.py")
+    created = created_user_file(monkeypatch, module, root)
+    args = (created, [KEY], "op-00000001", pinned)
+    reset = module.reset_user_data(*args, extra_files=EXTRA)
+    assert reset_config(reset)["write_files"] == EXTRA
+    plain = module.reset_user_data(*args)
+    assert "write_files" not in reset_config(plain)
+    assert module.reset_user_data(*args, extra_files=[]) == plain
+    # A retry gives the same bytes.
+    assert module.reset_user_data(reset, [KEY], "op-00000001", pinned, EXTRA) == reset
+
+
+def test_a_reset_refuses_a_bad_extra_file():
+    module = load("node-agent.py")
+    good = EXTRA[0]
+    for bad in (
+        "x",
+        [None],
+        [{**good, "path": "relative"}],
+        [{**good, "path": "/etc/../x"}],
+        [{**good, "content": 1}],
+        [{**good, "permissions": "rw"}],
+        [{**good, "permissions": 644}],
+        [{"path": "/x", "content": ""}],
+    ):
+        with pytest.raises(ValueError):
+            module.reset_user_data(created_user_file_text(), [KEY], "op-00000001", extra_files=bad)
+
+
 def test_a_reset_drops_an_unknown_top_level_key(monkeypatch):
     root = Path(__file__).parents[1]
     module = load("node-agent.py")
