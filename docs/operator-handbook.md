@@ -1505,6 +1505,13 @@ access until their certificate expires (at most 24 hours). A VM gets `/etc/ssh/s
 for `root` at creation. ISO installs and images that serve their own ports get nothing. Existing
 machines are not changed. Without the setting nothing changes.
 
+Carrel also writes the same drop-in as `/etc/ssh/sshd_config.d/40-carrel-guest-access.conf`, to
+replace the one a v0.36.0 template baked in. sshd takes the first value it reads, so on a guest
+made with `ssh_user_ca` Carrel's CA settings (`TrustedUserCAKeys`, `AuthorizedPrincipalsCommand`)
+win over an image drop-in sorted after `40-`, such as `45-tenant-ssh-policy.conf`. An image that
+must keep certificate login off should not be given `ssh_user_ca`. Who may log in is unchanged:
+the principals still come from Carrel at login.
+
 The node op `ca_backfill` writes the same files into an existing, stopped VM's disk. It attaches the
 disk with `qemu-nbd` and mounts the root partition on the node, so the node kernel parses a
 filesystem the tenant controls. The mount is read-write only (needed for the write) with

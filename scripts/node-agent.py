@@ -2666,6 +2666,8 @@ def ca_files(m):
         ("/etc/ssh/ssh_user_ca.pub", ca + "\n"),
         # A template prepared by v0.36.0 has this file, pointing at the old
         # helper path, and sshd takes the first value it reads: overwrite it.
+        # This also means Carrel's CA settings win over an image drop-in between
+        # 40 and 50 (documented in the operator handbook).
         ("/etc/ssh/sshd_config.d/40-carrel-guest-access.conf", dropin),
         ("/etc/ssh/sshd_config.d/50-carrel-user-ca.conf", dropin),
     ]
